@@ -1,8 +1,8 @@
 name: Build MovieBox TV APK
-
+ 
 on:
   workflow_dispatch:
-
+ 
 permissions:
   contents: write
   
@@ -12,25 +12,25 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-
+ 
       - name: Install Rust for Android
         run: |
           rustup toolchain install stable --profile minimal -t armv7-linux-androideabi -t aarch64-linux-android
           rustup default stable
           rustc --version
-
+ 
       - name: Build the Rust app
         run: bash build-rust.sh
-
+ 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-
+ 
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-
+ 
       - name: Restore signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -40,12 +40,22 @@ jobs:
           else
             echo "No KEYSTORE_BASE64 secret set; using default debug key"
           fi
-
+ 
+      - name: Verify signing key
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -f android-tv/app/moviebox.keystore ]; then
+            echo "keystore size: $(stat -c %s android-tv/app/moviebox.keystore) bytes (expected 2636)"
+            echo "password length: ${#KEYSTORE_PASSWORD} (expected 11)"
+            keytool -list -keystore android-tv/app/moviebox.keystore -storepass "$KEYSTORE_PASSWORD" -alias moviebox
+          fi
+ 
       - name: Build the APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: bash build-apk.sh
-
+ 
       - uses: actions/upload-artifact@v4
         with:
           name: MovieBox-APK
@@ -53,10 +63,11 @@ jobs:
           
       - name: Rename APK
         run: cp android-tv/app/build/outputs/apk/debug/app-debug.apk MovieBox-Tv-${{ github.run_number }}.apk
-
+ 
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
           name: MovieBox TV v${{ github.run_number }}
           files: MovieBox-Tv-${{ github.run_number }}.apk
+ 

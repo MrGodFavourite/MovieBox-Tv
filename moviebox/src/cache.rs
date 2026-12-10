@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 const CACHE_EXPIRY_SECS: u64 = 24 * 60 * 60;
 const STREAM_CACHE_EXPIRY_SECS: u64 = 2 * 60 * 60;
@@ -524,9 +525,37 @@ fn check_image_file(path: &PathBuf) -> Option<Vec<u8>> {
     None
 }
 
+static IMAGE_PATH_REGISTRY: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+
+fn record_image_path(id: &str, path: &Path) {
+    let map = IMAGE_PATH_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(id.to_string(), path.to_path_buf());
+    }
+}
+
+pub fn find_cached_image_path(id: &str) -> Option<PathBuf> {
+    let map = IMAGE_PATH_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(p) = guard.get(id) {
+            if p.exists() {
+                return Some(p.clone());
+            }
+        }
+    }
+    let fallback = get_namespaced_image_path("posters", id);
+    if fallback.exists() {
+        record_image_path(id, &fallback);
+        return Some(fallback);
+    }
+    None
+}
+
 pub fn get_namespaced_image_cache(namespace: &str, id: &str) -> Option<Vec<u8>> {
     let path = get_namespaced_image_path(namespace, id);
-    check_image_file(&path)
+    let bytes = check_image_file(&path)?;
+    record_image_path(id, &path);
+    Some(bytes)
 }
 
 pub fn set_namespaced_image_cache(namespace: &str, id: &str, bytes: &[u8]) {
@@ -536,6 +565,8 @@ pub fn set_namespaced_image_cache(namespace: &str, id: &str, bytes: &[u8]) {
             "failed to commit image cache to {}: {error}",
             crate::logging::sanitize_path(&path)
         );
+    } else {
+        record_image_path(id, &path);
     }
 }
 

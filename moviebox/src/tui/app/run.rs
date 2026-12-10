@@ -130,9 +130,12 @@ impl App {
                 }
             }
             if self.state.dirty {
-                match terminal.draw(|frame| self.draw(frame)) {
-                    Ok(done) => crate::tui::native_posters::flush(done.buffer),
-                    Err(err) => log::warn!("transient draw warning: {err}"),
+                if let Err(err) = terminal.draw(|frame| self.draw(frame)) {
+                    log::warn!("transient draw warning: {err}");
+                }
+                #[cfg(target_os = "android")]
+                if self.state.native_posters {
+                    self.sync_native_posters();
                 }
                 self.state.dirty = false;
             }
@@ -548,8 +551,41 @@ impl App {
         None
     }
 
+    #[cfg(target_os = "android")]
+    fn sync_native_posters(&mut self) {
+        let (cols, rows) = self.state.native_posters_grid;
+        let mut payload = format!("{cols}\t{rows}\n");
+        for slot in &self.state.native_poster_slots {
+            use std::fmt::Write;
+            let _ = writeln!(
+                payload,
+                "{}\t{}\t{}\t{}\t{}",
+                slot.x, slot.y, slot.w, slot.h, slot.path
+            );
+        }
+        if payload == self.state.last_native_posters_payload {
+            return;
+        }
+        self.state.last_native_posters_payload = payload.clone();
+        let Ok(files_dir) = std::env::var("MOVIEBOX_FILES") else {
+            return;
+        };
+        let target = std::path::PathBuf::from(files_dir).join("posters.tsv");
+        let tmp = target.with_extension("tsv.tmp");
+        if std::fs::write(&tmp, &payload).is_ok() {
+            let _ = std::fs::rename(&tmp, &target);
+            self.state.native_posters_seq = self.state.native_posters_seq.wrapping_add(1);
+            let title = format!("mb:posters:{}", self.state.native_posters_seq);
+            let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
+        }
+    }
+
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
+        if self.state.native_posters {
+            self.state.native_poster_slots.clear();
+            self.state.native_posters_grid = (area.width, area.height);
+        }
 
         if self.draw_resize_badge(frame, area) {
             return;
@@ -590,6 +626,9 @@ impl App {
         self.draw_subtitle_picker(frame, area);
         self.draw_update_modal(frame, area);
         self.draw_updating_modal(frame, area);
+        if self.state.native_posters && (self.state.has_active_modal() || self.state.show_help) {
+            self.state.native_poster_slots.clear();
+        }
         crate::tui::overlay::notifications(
             frame,
             area,

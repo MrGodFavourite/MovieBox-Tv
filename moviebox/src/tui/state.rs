@@ -160,6 +160,15 @@ pub fn result_columns_for(width: u16) -> u16 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativePosterSlot {
+    pub path: String,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
 pub struct AppState {
     pub active_provider: ProviderKind,
     pub provider_generation: u64,
@@ -342,6 +351,11 @@ pub struct AppState {
     pub exit_armed_at: Option<std::time::Instant>,
     /// Whether the Android wrapper has been asked to show its soft keyboard.
     pub ime_shown: bool,
+    pub native_posters: bool,
+    pub native_poster_slots: Vec<NativePosterSlot>,
+    pub native_posters_grid: (u16, u16),
+    pub last_native_posters_payload: String,
+    pub native_posters_seq: u64,
     /// D-pad / keyboard focus on the "Discover Categories" rows of the empty home screen.
     pub discover_focus: Option<usize>,
     /// D-pad focus on the top search bar or provider pill on the home screen.
@@ -523,6 +537,13 @@ impl Default for AppState {
             favorites_focus: false,
             exit_armed_at: None,
             ime_shown: false,
+            native_posters: std::env::var("MOVIEBOX_NATIVE_POSTERS")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+            native_poster_slots: Vec::new(),
+            native_posters_grid: (0, 0),
+            last_native_posters_payload: String::new(),
+            native_posters_seq: 0,
             discover_focus: None,
             home_top_focus: HomeTopFocus::None,
             home_deck_tab: HomeDeckTab::default(),

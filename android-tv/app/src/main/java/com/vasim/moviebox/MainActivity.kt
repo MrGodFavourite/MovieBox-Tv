@@ -11,6 +11,9 @@ import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -18,17 +21,24 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
+import android.util.LruCache
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.WindowManager
+import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
+import java.util.concurrent.Executors
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -42,18 +52,27 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     }
 
     private lateinit var terminalView: TerminalView
+    private lateinit var posterOverlay: FrameLayout
     private var session: TerminalSession? = null
     private var sessionDone = false
     private var textPx = 28
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var playFile: File
+    private lateinit var postersFile: File
     private lateinit var prefs: SharedPreferences
     private var isTvDevice = false
     private var kbdShown = false
     private var asked = false
     private var menuDialog: AlertDialog? = null
-    private var typeDialog: AlertDialog? = null
-    private lateinit var posters: PosterOverlay
+    private var tvInputDialog: AlertDialog? = null
+    private var tvInputDismissedByApp = false
+    private var posterRenderGen = 0L
+    private val posterExecutor = Executors.newSingleThreadExecutor()
+    private val bitmapCache = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 1024 / 12).toInt().coerceIn(4 * 1024, 24 * 1024)
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
 
     // Catppuccin Mocha colours, to match the app's own theme.
     private val colBase = 0xFF1E1E2E.toInt()
@@ -97,23 +116,36 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         }
         window.statusBarColor = colBase
         window.navigationBarColor = colMantle
-        root.addView(terminalView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val termStack = FrameLayout(this)
+        termStack.addView(
+            terminalView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        posterOverlay = FrameLayout(this).apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isClickable = false
+        }
+        termStack.addView(
+            posterOverlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        root.addView(termStack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         if (!isTv) {
             root.addView(
                 buildKeyRow(),
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             )
         }
-        posters = PosterOverlay(this, terminalView)
-        val screen = FrameLayout(this)
-        screen.addView(root)
-        // The overlay shares the terminal's origin: offset it by the root padding.
-        screen.addView(posters, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ).apply { setMargins(root.paddingLeft, root.paddingTop, 0, 0) })
-        setContentView(screen)
+        setContentView(root)
 
         playFile = File(filesDir, "play-request.txt")
+        postersFile = File(filesDir, "posters.tsv")
+        terminalView.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) {
+                handler.post { updatePosters() }
+            }
+        }
         writeOpenScript()
         restoreSettings()
         session = startSession()
@@ -123,7 +155,6 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         terminalView.animate().alpha(1f).setDuration(350).start()
 
         handler.post(pollForPlayRequest)
-        handler.post(pollPosters)
         askStoragePermission()
         if (!prefs.getBoolean("hint_shown", false)) {
             prefs.edit().putBoolean("hint_shown", true).apply()
@@ -152,8 +183,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         val input = EditText(this).apply {
             hint = "Type text or /command"
             setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         }
-        AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("Type text")
             .setView(input)
             .setPositiveButton("Send") { _, _ ->
@@ -161,7 +194,219 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 if (txt.isNotEmpty()) send(txt + "\r")
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        input.setOnEditorActionListener { _, actionId, event ->
+            val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE || isEnter) {
+                val txt = input.text.toString()
+                dlg.dismiss()
+                if (txt.isNotEmpty()) send(txt + "\r")
+                true
+            } else {
+                false
+            }
+        }
+        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dlg.show()
+        input.postDelayed({
+            input.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(input, InputMethodManager.SHOW_FORCED)
+        }, 120)
+    }
+
+    // Fire TV / Android TV native search dialog: Fire OS ignores showSoftInput on TerminalView,
+    // so we open a real EditText dialog that reliably brings up the TV on-screen keypad.
+    private fun showTvInputDialog() {
+        if (tvInputDialog?.isShowing == true) return
+        val input = EditText(this).apply {
+            hint = "Search or type /command"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setTextColor(colText)
+            setHintTextColor(0xFF9399B2.toInt())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                setColor(colSurface)
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), colAccent)
+            }
+        }
+        val box = FrameLayout(this).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+            addView(
+                input,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        var submitted = false
+        lateinit var dlg: AlertDialog
+        fun submit() {
+            if (submitted) return
+            submitted = true
+            val txt = input.text.toString()
+            tvInputDismissedByApp = true
+            dlg.dismiss()
+            tvInputDialog = null
+            kbdShown = false
+            hideKeyboard()
+            terminalView.requestFocus()
+            if (txt.isNotEmpty()) send(txt + "\r") else send("\u001b")
+        }
+        input.setOnEditorActionListener { _, actionId, event ->
+            val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                isEnter
+            ) {
+                submit()
+                true
+            } else {
+                false
+            }
+        }
+        dlg = AlertDialog.Builder(this)
+            .setTitle("Search")
+            .setView(box)
+            .setPositiveButton("Search") { _, _ -> submit() }
+            .setNegativeButton("Cancel", null)
+            .create()
+        dlg.setOnDismissListener {
+            tvInputDialog = null
+            val byApp = tvInputDismissedByApp
+            tvInputDismissedByApp = false
+            if (!submitted && !byApp) {
+                kbdShown = false
+                hideKeyboard()
+                terminalView.requestFocus()
+                send("\u001b")
+            }
+        }
+        tvInputDismissedByApp = false
+        tvInputDialog = dlg
+        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dlg.show()
+        input.postDelayed({
+            if (dlg.isShowing) {
+                input.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(input, InputMethodManager.SHOW_FORCED)
+            }
+        }, 120)
+    }
+
+    private fun dismissTvInputDialog() {
+        val dlg = tvInputDialog ?: return
+        tvInputDismissedByApp = true
+        tvInputDialog = null
+        if (dlg.isShowing) dlg.dismiss()
+    }
+
+    // ---------- native HD poster overlay ----------
+
+    private fun decodeScaledBitmap(path: String, reqW: Int, reqH: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            val targetW = reqW.coerceIn(120, 640)
+            val targetH = reqH.coerceIn(160, 960)
+            while (bounds.outWidth / (sample * 2) >= targetW && bounds.outHeight / (sample * 2) >= targetH) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(path, opts)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun updatePosters() {
+        posterRenderGen++
+        val gen = posterRenderGen
+        if (!postersFile.exists()) {
+            posterOverlay.removeAllViews()
+            return
+        }
+        val tw = terminalView.width
+        val th = terminalView.height
+        if (tw <= 0 || th <= 0) return
+        val lines = try {
+            postersFile.readLines()
+        } catch (_: Exception) {
+            return
+        }
+        if (lines.isEmpty()) {
+            posterOverlay.removeAllViews()
+            return
+        }
+        val grid = lines[0].split("\t")
+        val cols = grid.getOrNull(0)?.toIntOrNull() ?: 0
+        val rows = grid.getOrNull(1)?.toIntOrNull() ?: 0
+        posterOverlay.removeAllViews()
+        if (cols <= 0 || rows <= 0 || lines.size <= 1) return
+
+        val cellW = tw.toFloat() / cols
+        val cellH = th.toFloat() / rows
+        val radiusPx = dp(6).toFloat()
+
+        for (i in 1 until lines.size) {
+            val parts = lines[i].split("\t", limit = 5)
+            if (parts.size < 5) continue
+            val x = parts[0].toIntOrNull() ?: continue
+            val y = parts[1].toIntOrNull() ?: continue
+            val w = parts[2].toIntOrNull() ?: continue
+            val h = parts[3].toIntOrNull() ?: continue
+            val path = parts[4]
+            if (w <= 0 || h <= 0 || path.isEmpty()) continue
+
+            val pxLeft = (x * cellW).toInt()
+            val pxTop = (y * cellH).toInt()
+            val pxW = (w * cellW).toInt().coerceAtLeast(1)
+            val pxH = (h * cellH).toInt().coerceAtLeast(1)
+
+            val iv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                isFocusable = false
+                isFocusableInTouchMode = false
+                isClickable = false
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                    }
+                }
+            }
+            val lp = FrameLayout.LayoutParams(pxW, pxH).apply {
+                leftMargin = pxLeft
+                topMargin = pxTop
+            }
+            posterOverlay.addView(iv, lp)
+
+            val cached = bitmapCache.get(path)
+            if (cached != null) {
+                iv.setImageBitmap(cached)
+            } else {
+                posterExecutor.execute {
+                    val bmp = decodeScaledBitmap(path, pxW, pxH) ?: return@execute
+                    bitmapCache.put(path, bmp)
+                    handler.post {
+                        if (gen == posterRenderGen) {
+                            iv.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun buildKeyRow(): HorizontalScrollView {
@@ -290,6 +535,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     }
 
     private fun restartSession(restore: Boolean = false) {
+        posterOverlay.removeAllViews()
+        postersFile.delete()
         session?.finishIfRunning()
         if (restore) restoreSettings()
         sessionDone = false
@@ -328,66 +575,13 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         env["MOVIEBOX_DOWNLOAD_DIR"] = (if (hasStorage()) publicDl else appDl).absolutePath
         if (chosen != null) env["MOVIEBOX_DOWNLOAD_DIR_FORCE"] = chosen
         env["MOVIEBOX_IMAGE_PROTOCOL"] = "halfblocks"
-        val posterDir = File(cacheDir, "native-posters")
-        posterDir.deleteRecursively()
-        posterDir.mkdirs()
-        env["MOVIEBOX_NATIVE_POSTERS"] = posterDir.absolutePath
+        env["MOVIEBOX_NATIVE_POSTERS"] = "1"
         env["MOVIEBOX_PLAYER"] = "android"
         env["MOVIEBOX_ANDROID_PLAYER_PATH"] = File(filesDir, "open.sh").absolutePath
         val envArray = env.map { "${it.key}=${it.value}" }.toTypedArray()
 
         val bin = File(applicationInfo.nativeLibraryDir, "libmoviebox.so").absolutePath
         return TerminalSession(bin, filesDir.absolutePath, arrayOf("moviebox-tui"), envArray, 2000, this)
-    }
-
-    private val pollPosters = object : Runnable {
-        override fun run() {
-            posters.refresh(File(cacheDir, "native-posters/manifest.txt"))
-            handler.postDelayed(this, 150)
-        }
-    }
-
-    // On a TV the keyboard cannot open on the terminal itself (Fire TV ignores the
-    // request), so typing goes through a normal text box, which every TV supports.
-    private fun showSearchDialog() {
-        if (typeDialog?.isShowing == true) return
-        var sent = false
-        val input = EditText(this).apply {
-            hint = "Type here"
-            setSingleLine(true)
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-        }
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("Search")
-            .setView(input)
-            .setPositiveButton("OK", null)
-            .setNegativeButton("Cancel", null)
-            .create()
-        fun submit() {
-            val txt = input.text.toString().trim()
-            if (txt.isEmpty()) return
-            sent = true
-            send("\u0017".repeat(20)) // delete old words (Ctrl+W)
-            send(txt)
-            // Enter goes separately so it is not read as part of a paste.
-            handler.postDelayed({ send("\r") }, 150)
-            dlg.dismiss()
-        }
-        input.setOnEditorActionListener { _, _, _ -> submit(); true }
-        dlg.setOnDismissListener {
-            typeDialog = null
-            if (!sent && kbdShown) send("\u001b")
-            terminalView.requestFocus()
-        }
-        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        typeDialog = dlg
-        dlg.show()
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit() }
-        input.requestFocus()
-        input.postDelayed({
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-        }, 200)
     }
 
     // ---------- play videos: the app writes a link, we open the video player ----------
@@ -677,7 +871,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         addAction("Default video player") { pickPlayer(null) }
         addAction("Download folder") { pickDownloadFolder() }
         addAction("Text bigger") { setTextSize(textPx + 2) }
-        addAction("Text smaller (sharper posters)") { setTextSize(textPx - 2) }
+        addAction("Text smaller") { setTextSize(textPx - 2) }
         addAction("Exit app") { finish() }
 
         dlg.show()
@@ -725,9 +919,9 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     // activity is really finishing, together with its proxy children.
     override fun onDestroy() {
         handler.removeCallbacks(pollForPlayRequest)
-        handler.removeCallbacks(pollPosters)
         stopKeepAlive()
         if (isFinishing) {
+            posterExecutor.shutdownNow()
             backupSettings()
             session?.finishIfRunning()
             super.onDestroy()
@@ -799,10 +993,6 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val code = e.keyCode
         if (code == KeyEvent.KEYCODE_DPAD_CENTER && !kbdShown) return handleRemoteOk(e)
-        if (code == KeyEvent.KEYCODE_DPAD_CENTER && isTvDevice) {
-            if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) showSearchDialog()
-            return true
-        }
         val isBack = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE
         val seq = sequenceFor(code)
         if (!isBack && seq == null) return super.dispatchKeyEvent(e)
@@ -876,16 +1066,24 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     // The Rust app sets the terminal title to mb:kbd:on / mb:kbd:off while a text box
     // has focus, so the soft keyboard opens for typing and closes on Enter / Back.
     override fun onTitleChanged(changedSession: TerminalSession) {
-        when (changedSession.title) {
-            "mb:kbd:on" -> handler.post {
+        val title = changedSession.title ?: return
+        when {
+            title == "mb:kbd:on" -> handler.post {
                 kbdShown = true
-                if (isTvDevice) showSearchDialog() else showKeyboard()
+                if (isTvDevice) showTvInputDialog() else showKeyboard()
             }
-            "mb:kbd:off" -> handler.post { kbdShown = false; hideKeyboard(); terminalView.requestFocus() }
+            title == "mb:kbd:off" -> handler.post {
+                kbdShown = false
+                dismissTvInputDialog()
+                hideKeyboard()
+                terminalView.requestFocus()
+            }
+            title.startsWith("mb:posters:") -> handler.post { updatePosters() }
         }
     }
     override fun onSessionFinished(finishedSession: TerminalSession) {
         // Keep the screen open so any error message stays readable. Press Back to leave.
+        posterOverlay.removeAllViews()
         sessionDone = true
         if (finishedSession.exitStatus == 0) {
             finish() // normal exit after "Press Back again to exit"

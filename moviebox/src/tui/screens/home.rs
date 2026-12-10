@@ -1643,7 +1643,22 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                     ..poster_area
                 };
                 if state.image_supported && poster_area.width > 0 {
-                    if let Some(img) = state.search_posters.peek(&res.id) {
+                    if state.native_posters && state.search_posters.peek(&res.id).is_some() {
+                        if !state.has_active_modal() && p_area.width > 0 && p_area.height > 0 {
+                            if let Some(path) = crate::cache::find_cached_image_path(&res.id) {
+                                crate::tui::clear_area(frame, p_area, theme);
+                                state.native_poster_slots.push(
+                                    crate::tui::state::NativePosterSlot {
+                                        path: path.to_string_lossy().into_owned(),
+                                        x: p_area.x,
+                                        y: p_area.y,
+                                        w: p_area.width,
+                                        h: p_area.height,
+                                    },
+                                );
+                            }
+                        }
+                    } else if let Some(img) = state.search_posters.peek(&res.id) {
                         let target_dims = (poster_area.width, state.poster_rows);
                         let needs_protocol =
                             state.search_poster_protocols.peek(&res.id).map(|(d, _)| *d)
@@ -1665,7 +1680,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                         if let Some((_, proto)) = state.search_poster_protocols.peek(&res.id) {
                             if !state.has_active_modal() {
                                 frame.render_widget(ratatui_image::Image::new(proto), p_area);
-                                crate::tui::native_posters::record(frame, p_area, img);
                             }
                         }
                     } else {

@@ -762,7 +762,26 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             .split(inner_area);
 
         let poster_area = chunks[0];
-        if let Some(img) = &state.poster_image {
+        if state.native_posters && state.poster_image.is_some() {
+            if !modal_active && poster_area.width > 0 && poster_area.height > 0 {
+                if let Some(path) = state
+                    .active_subject_id
+                    .as_deref()
+                    .and_then(crate::cache::find_cached_image_path)
+                {
+                    crate::tui::clear_area(frame, poster_area, theme);
+                    state.native_poster_slots.push(
+                        crate::tui::state::NativePosterSlot {
+                            path: path.to_string_lossy().into_owned(),
+                            x: poster_area.x,
+                            y: poster_area.y,
+                            w: poster_area.width,
+                            h: poster_area.height,
+                        },
+                    );
+                }
+            }
+        } else if let Some(img) = &state.poster_image {
             if !modal_active {
                 if let Some(picker) = &mut state.image_picker {
                     let img_width = poster_area.width;
@@ -795,7 +814,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                                 frame.render_widget(image_widget, poster_area);
                             }
                         }
-                        crate::tui::native_posters::record(frame, poster_area, img);
                     }
                 }
             }

@@ -3,6 +3,7 @@ pub mod app;
 pub mod commands;
 pub use crate::config;
 pub mod event;
+pub mod native_posters;
 pub mod overlay;
 pub use crate::player;
 pub mod state;

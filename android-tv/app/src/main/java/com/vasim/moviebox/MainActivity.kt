@@ -25,6 +25,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -51,6 +52,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private var kbdShown = false
     private var asked = false
     private var menuDialog: AlertDialog? = null
+    private var typeDialog: AlertDialog? = null
+    private lateinit var posters: PosterOverlay
 
     // Catppuccin Mocha colours, to match the app's own theme.
     private val colBase = 0xFF1E1E2E.toInt()
@@ -68,7 +71,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("moviebox", MODE_PRIVATE)
 
-        val isTv = packageManager.hasSystemFeature("android.software.leanback")
+        val isTv = packageManager.hasSystemFeature("android.software.leanback") ||
+            packageManager.hasSystemFeature("amazon.hardware.fire_tv")
         isTvDevice = isTv
         terminalView = TerminalView(this, null)
         terminalView.setTerminalViewClient(this)
@@ -100,7 +104,14 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             )
         }
-        setContentView(root)
+        posters = PosterOverlay(this, terminalView)
+        val screen = FrameLayout(this)
+        screen.addView(root)
+        // The overlay shares the terminal's origin: offset it by the root padding.
+        screen.addView(posters, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ).apply { setMargins(root.paddingLeft, root.paddingTop, 0, 0) })
+        setContentView(screen)
 
         playFile = File(filesDir, "play-request.txt")
         writeOpenScript()
@@ -112,6 +123,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         terminalView.animate().alpha(1f).setDuration(350).start()
 
         handler.post(pollForPlayRequest)
+        handler.post(pollPosters)
         askStoragePermission()
         if (!prefs.getBoolean("hint_shown", false)) {
             prefs.edit().putBoolean("hint_shown", true).apply()
@@ -316,12 +328,66 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         env["MOVIEBOX_DOWNLOAD_DIR"] = (if (hasStorage()) publicDl else appDl).absolutePath
         if (chosen != null) env["MOVIEBOX_DOWNLOAD_DIR_FORCE"] = chosen
         env["MOVIEBOX_IMAGE_PROTOCOL"] = "halfblocks"
+        val posterDir = File(cacheDir, "native-posters")
+        posterDir.deleteRecursively()
+        posterDir.mkdirs()
+        env["MOVIEBOX_NATIVE_POSTERS"] = posterDir.absolutePath
         env["MOVIEBOX_PLAYER"] = "android"
         env["MOVIEBOX_ANDROID_PLAYER_PATH"] = File(filesDir, "open.sh").absolutePath
         val envArray = env.map { "${it.key}=${it.value}" }.toTypedArray()
 
         val bin = File(applicationInfo.nativeLibraryDir, "libmoviebox.so").absolutePath
         return TerminalSession(bin, filesDir.absolutePath, arrayOf("moviebox-tui"), envArray, 2000, this)
+    }
+
+    private val pollPosters = object : Runnable {
+        override fun run() {
+            posters.refresh(File(cacheDir, "native-posters/manifest.txt"))
+            handler.postDelayed(this, 150)
+        }
+    }
+
+    // On a TV the keyboard cannot open on the terminal itself (Fire TV ignores the
+    // request), so typing goes through a normal text box, which every TV supports.
+    private fun showSearchDialog() {
+        if (typeDialog?.isShowing == true) return
+        var sent = false
+        val input = EditText(this).apply {
+            hint = "Type here"
+            setSingleLine(true)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Search")
+            .setView(input)
+            .setPositiveButton("OK", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        fun submit() {
+            val txt = input.text.toString().trim()
+            if (txt.isEmpty()) return
+            sent = true
+            send("\u0017".repeat(20)) // delete old words (Ctrl+W)
+            send(txt)
+            // Enter goes separately so it is not read as part of a paste.
+            handler.postDelayed({ send("\r") }, 150)
+            dlg.dismiss()
+        }
+        input.setOnEditorActionListener { _, _, _ -> submit(); true }
+        dlg.setOnDismissListener {
+            typeDialog = null
+            if (!sent && kbdShown) send("\u001b")
+            terminalView.requestFocus()
+        }
+        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        typeDialog = dlg
+        dlg.show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit() }
+        input.requestFocus()
+        input.postDelayed({
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }, 200)
     }
 
     // ---------- play videos: the app writes a link, we open the video player ----------
@@ -659,6 +725,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     // activity is really finishing, together with its proxy children.
     override fun onDestroy() {
         handler.removeCallbacks(pollForPlayRequest)
+        handler.removeCallbacks(pollPosters)
         stopKeepAlive()
         if (isFinishing) {
             backupSettings()
@@ -732,6 +799,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val code = e.keyCode
         if (code == KeyEvent.KEYCODE_DPAD_CENTER && !kbdShown) return handleRemoteOk(e)
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER && isTvDevice) {
+            if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) showSearchDialog()
+            return true
+        }
         val isBack = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE
         val seq = sequenceFor(code)
         if (!isBack && seq == null) return super.dispatchKeyEvent(e)
@@ -806,7 +877,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     // has focus, so the soft keyboard opens for typing and closes on Enter / Back.
     override fun onTitleChanged(changedSession: TerminalSession) {
         when (changedSession.title) {
-            "mb:kbd:on" -> handler.post { kbdShown = true; showKeyboard() }
+            "mb:kbd:on" -> handler.post {
+                kbdShown = true
+                if (isTvDevice) showSearchDialog() else showKeyboard()
+            }
             "mb:kbd:off" -> handler.post { kbdShown = false; hideKeyboard(); terminalView.requestFocus() }
         }
     }

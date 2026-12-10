@@ -795,6 +795,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                                 frame.render_widget(image_widget, poster_area);
                             }
                         }
+                        crate::tui::native_posters::record(frame, poster_area, img);
                     }
                 }
             }

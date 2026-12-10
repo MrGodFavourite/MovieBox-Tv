@@ -1665,6 +1665,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                         if let Some((_, proto)) = state.search_poster_protocols.peek(&res.id) {
                             if !state.has_active_modal() {
                                 frame.render_widget(ratatui_image::Image::new(proto), p_area);
+                                crate::tui::native_posters::record(frame, p_area, img);
                             }
                         }
                     } else {

@@ -130,8 +130,9 @@ impl App {
                 }
             }
             if self.state.dirty {
-                if let Err(err) = terminal.draw(|frame| self.draw(frame)) {
-                    log::warn!("transient draw warning: {err}");
+                match terminal.draw(|frame| self.draw(frame)) {
+                    Ok(done) => crate::tui::native_posters::flush(done.buffer),
+                    Err(err) => log::warn!("transient draw warning: {err}"),
                 }
                 self.state.dirty = false;
             }

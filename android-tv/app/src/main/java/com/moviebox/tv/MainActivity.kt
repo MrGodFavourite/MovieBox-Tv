@@ -46,7 +46,10 @@ import android.content.ComponentCallbacks2
 import android.util.Log
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
+import android.os.FileObserver
+import org.json.JSONObject
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -92,6 +95,9 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private var posterRenderGen = 0L
     private val posterParseExecutor = Executors.newSingleThreadExecutor()
     private val posterDecodeExecutor = Executors.newFixedThreadPool(2)
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var playObserver: FileObserver? = null
+    @Volatile private var activePlaybackStatePath: String? = null
     private val activePosters = ArrayList<ActivePoster>()
     private val posterViewPool = ArrayDeque<ImageView>()
     private val bitmapCache = object : LruCache<String, Bitmap>(
@@ -227,15 +233,20 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 handler.post { updatePosters() }
             }
         }
-        writeOpenScript()
-        restoreSettings()
-        session = startSession()
-        terminalView.attachSession(session)
-        terminalView.requestFocus()
-        terminalView.alpha = 0f
-        terminalView.animate().alpha(1f).setDuration(350).start()
-
-        handler.post(pollForPlayRequest)
+        startPlayRequestObserver()
+        ioExecutor.execute {
+            writeOpenScript()
+            restoreSettingsSync()
+            handler.post {
+                if (isFinishing || isDestroyed) return@post
+                session = startSession()
+                terminalView.attachSession(session)
+                terminalView.requestFocus()
+                terminalView.alpha = 0f
+                terminalView.animate().alpha(1f).setDuration(350).start()
+                consumePlayRequest()
+            }
+        }
         askStoragePermission()
         if (!prefs.getBoolean("hint_shown", false)) {
             prefs.edit().putBoolean("hint_shown", true).apply()
@@ -710,7 +721,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
 
     // Runs once per install (the flag is wiped by an uninstall). Copies the backup into the
     // app's private folders before the Rust app starts. Only possible once storage is granted.
-    private fun restoreSettings() {
+    private fun restoreSettingsSync() {
         if (prefs.getBoolean("restore_checked", false) || !hasStorage()) return
         try {
             val src = backupDir()
@@ -727,7 +738,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         prefs.edit().putBoolean("restore_checked", true).apply()
     }
 
-    private fun backupSettings() {
+    private fun backupSettingsSync() {
         if (!hasStorage() || !prefs.getBoolean("restore_checked", false)) return
         try {
             val dst = backupDir()
@@ -740,8 +751,14 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         }
     }
 
+    private fun backupSettingsAsync() {
+        if (!ioExecutor.isShutdown) {
+            ioExecutor.execute { backupSettingsSync() }
+        }
+    }
+
     override fun onStop() {
-        backupSettings()
+        backupSettingsAsync()
         super.onStop()
     }
 
@@ -749,20 +766,32 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         clearAllPosters()
         postersFile.delete()
         session?.finishIfRunning()
-        if (restore) restoreSettings()
         sessionDone = false
-        session = startSession()
-        terminalView.attachSession(session)
-        terminalView.requestFocus()
+        if (restore) {
+            ioExecutor.execute {
+                restoreSettingsSync()
+                handler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    session = startSession()
+                    terminalView.attachSession(session)
+                    terminalView.requestFocus()
+                }
+            }
+        } else {
+            session = startSession()
+            terminalView.attachSession(session)
+            terminalView.requestFocus()
+        }
     }
 
     private fun writeOpenScript() {
-        // The Rust app calls this script with the video link as the last argument.
+        // The Rust app calls this script with the video link as the last argument, and
+        // passes MOVIEBOX_PLAYBACK_STATE_FILE in env for exact resume progress sync.
         val script = File(filesDir, "open.sh")
         script.writeText(
             "#!/system/bin/sh\n" +
                 "for a; do U=\"\$a\"; done\n" +
-                "printf '%s\\n' \"\$U\" > \"\$MOVIEBOX_FILES/play-request.tmp\"\n" +
+                "printf '%s\\n%s\\n' \"\$U\" \"\${MOVIEBOX_PLAYBACK_STATE_FILE:-}\" > \"\$MOVIEBOX_FILES/play-request.tmp\"\n" +
                 "mv \"\$MOVIEBOX_FILES/play-request.tmp\" \"\$MOVIEBOX_FILES/play-request.txt\"\n"
         )
         script.setExecutable(true, false)
@@ -800,19 +829,44 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         return TerminalSession(bin, filesDir.absolutePath, arrayOf("moviebox-tui"), envArray, 2000, this)
     }
 
-    // ---------- play videos: the app writes a link, we open the video player ----------
+    // ---------- play videos: kernel inotify FileObserver (zero polling) ----------
 
-    private val pollForPlayRequest = object : Runnable {
-        override fun run() {
+    @Suppress("DEPRECATION")
+    private fun startPlayRequestObserver() {
+        playObserver?.stopWatching()
+        val mask = FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE
+        val observer = if (Build.VERSION.SDK_INT >= 29) {
+            object : FileObserver(filesDir, mask) {
+                override fun onEvent(event: Int, path: String?) {
+                    if (path == playFile.name) consumePlayRequest()
+                }
+            }
+        } else {
+            object : FileObserver(filesDir.absolutePath, mask) {
+                override fun onEvent(event: Int, path: String?) {
+                    if (path == playFile.name) consumePlayRequest()
+                }
+            }
+        }
+        observer.startWatching()
+        playObserver = observer
+    }
+
+    private fun consumePlayRequest() {
+        if (ioExecutor.isShutdown) return
+        ioExecutor.execute {
             try {
-                if (playFile.exists()) {
-                    val url = playFile.readText().trim()
-                    playFile.delete()
-                    if (url.isNotEmpty()) openVideo(url)
+                if (!playFile.exists()) return@execute
+                val lines = playFile.readLines()
+                playFile.delete()
+                val url = lines.getOrNull(0)?.trim().orEmpty()
+                val statePath = lines.getOrNull(1)?.trim().orEmpty()
+                if (url.isNotEmpty()) {
+                    activePlaybackStatePath = statePath.ifEmpty { null }
+                    handler.post { openVideo(url) }
                 }
             } catch (_: Exception) {
             }
-            handler.postDelayed(this, 500)
         }
     }
 
@@ -870,26 +924,32 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         syncProgress(pos, dur, done)
     }
 
-    // Writes the player's position into the app's playback state file, then wakes the
-    // Rust app with a focus-in sequence so it reconciles watch history.
+    // Updates the explicit playback state JSON file off-thread using JSONObject, then wakes
+    // the Rust app with a focus-in sequence so it reconciles watch history.
     private fun syncProgress(posMs: Long, durMs: Long, completed: Boolean) {
-        try {
-            val dir = File(File(filesDir, "data"), "playback")
-            val f = dir.listFiles { x -> x.name.endsWith(".json") }
-                ?.maxByOrNull { it.lastModified() } ?: return
-            var t = f.readText()
-            fun setNum(key: String, v: String) {
-                t = Regex("\"" + key + "\"\\s*:\\s*(null|-?\\d+)").replace(t) { "\"" + key + "\":" + v }
+        val explicitPath = activePlaybackStatePath
+        if (ioExecutor.isShutdown) return
+        ioExecutor.execute {
+            try {
+                val target = explicitPath?.let { File(it) }?.takeIf { it.isFile }
+                    ?: File(File(filesDir, "data"), "playback")
+                        .listFiles { x -> x.name.endsWith(".json") }
+                        ?.maxByOrNull { it.lastModified() }
+                    ?: return@execute
+                val obj = JSONObject(target.readText())
+                obj.put("progress_seconds", posMs / 1000L)
+                if (durMs > 0) obj.put("duration_seconds", durMs / 1000L)
+                obj.put("timestamp", System.currentTimeMillis() / 1000L)
+                obj.put("completed", completed)
+                val tmp = File(target.parentFile, target.name + ".tmp")
+                tmp.writeText(obj.toString())
+                if (!tmp.renameTo(target)) {
+                    target.writeText(obj.toString())
+                    tmp.delete()
+                }
+                handler.post { send("\u001b[I") }
+            } catch (_: Exception) {
             }
-            setNum("progress_seconds", (posMs / 1000).toString())
-            if (durMs > 0) setNum("duration_seconds", (durMs / 1000).toString())
-            setNum("timestamp", (System.currentTimeMillis() / 1000).toString())
-            t = Regex("\"completed\"\\s*:\\s*(true|false)").replace(t, "\"completed\":" + completed)
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeText(t)
-            tmp.renameTo(f)
-            send("\u001b[I")
-        } catch (_: Exception) {
         }
     }
 
@@ -1294,13 +1354,19 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     // stay alive while the external player is in front). It is stopped only when the
     // activity is really finishing, together with its proxy children.
     override fun onDestroy() {
-        handler.removeCallbacks(pollForPlayRequest)
+        playObserver?.stopWatching()
+        playObserver = null
         stopKeepAlive()
         if (isFinishing) {
             clearAllPosters()
             posterParseExecutor.shutdownNow()
             posterDecodeExecutor.shutdownNow()
-            backupSettings()
+            backupSettingsAsync()
+            ioExecutor.shutdown()
+            try {
+                ioExecutor.awaitTermination(1500, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+            }
             session?.finishIfRunning()
             super.onDestroy()
             android.os.Process.killProcess(android.os.Process.myPid())

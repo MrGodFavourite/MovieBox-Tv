@@ -3,7 +3,8 @@ use ratatui::{
     text::Span,
 };
 
-pub const AVAILABLE_THEMES: [&str; 9] = [
+pub const AVAILABLE_THEMES: [&str; 10] = [
+    "OLED",
     "Mocha",
     "Latte",
     "Macchiato",
@@ -17,6 +18,7 @@ pub const AVAILABLE_THEMES: [&str; 9] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeKind {
+    Oled,
     Mocha,
     Latte,
     Macchiato,
@@ -29,7 +31,8 @@ pub enum ThemeKind {
 }
 
 impl ThemeKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
+        Self::Oled,
         Self::Mocha,
         Self::Latte,
         Self::Macchiato,
@@ -43,6 +46,7 @@ impl ThemeKind {
 
     pub fn parse(s: &str) -> Self {
         match s.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+            "oled" | "black" | "amoled" | "pureblack" => ThemeKind::Oled,
             "latte" | "light" => ThemeKind::Latte,
             "macchiato" => ThemeKind::Macchiato,
             "frappe" => ThemeKind::Frappe,
@@ -58,6 +62,7 @@ impl ThemeKind {
 
     pub fn as_str(&self) -> &'static str {
         match self {
+            ThemeKind::Oled => "OLED",
             ThemeKind::Mocha => "Mocha",
             ThemeKind::Latte => "Latte",
             ThemeKind::Macchiato => "Macchiato",
@@ -199,6 +204,52 @@ pub fn theme_color(style: Style, fallback: Color) -> Color {
 }
 
 impl Theme {
+    pub fn oled() -> Self {
+        Self {
+            border: Style::default().fg(cp(64, 64, 72)),
+            border_focus: Style::default()
+                .fg(cp(56, 189, 248))
+                .add_modifier(Modifier::BOLD),
+            text: Style::default().fg(cp(255, 255, 255)),
+            text_dim: Style::default().fg(cp(176, 184, 196)),
+            title: Style::default()
+                .fg(cp(192, 132, 252))
+                .add_modifier(Modifier::BOLD),
+            highlight: Style::default()
+                .fg(cp(56, 189, 248))
+                .add_modifier(Modifier::BOLD),
+            header: Style::default()
+                .fg(cp(244, 114, 182))
+                .add_modifier(Modifier::BOLD),
+            error: Style::default().fg(cp(248, 113, 113)),
+            success: Style::default().fg(cp(74, 222, 128)),
+            shortcut: Style::default().fg(cp(251, 146, 60)),
+            overlay: Style::default().fg(cp(120, 124, 136)),
+            rating: Style::default().fg(cp(250, 204, 21)),
+            accent: Style::default()
+                .fg(cp(56, 189, 248))
+                .add_modifier(Modifier::BOLD),
+            muted: Style::default().fg(cp(96, 100, 112)),
+            teal: Style::default().fg(cp(45, 212, 191)),
+            lavender: Style::default().fg(cp(165, 180, 252)),
+            sapphire: Style::default().fg(cp(56, 189, 248)),
+            subtext1: Style::default().fg(cp(216, 222, 233)),
+            base: cp(0, 0, 0),
+            rosewater: Style::default().fg(cp(253, 230, 226)),
+            flamingo: Style::default().fg(cp(252, 165, 165)),
+            maroon: Style::default().fg(cp(251, 113, 133)),
+            surface0: Style::default().fg(cp(22, 22, 26)),
+            surface1: Style::default().fg(cp(36, 36, 42)),
+            surface2: Style::default().fg(cp(54, 54, 62)),
+            overlay0: Style::default().fg(cp(108, 112, 124)),
+            overlay1: Style::default().fg(cp(136, 140, 152)),
+            overlay2: Style::default().fg(cp(168, 174, 188)),
+            mantle: Style::default().fg(cp(0, 0, 0)),
+            crust: Style::default().fg(cp(0, 0, 0)),
+            is_light: false,
+        }
+    }
+
     pub fn mocha() -> Self {
         Self {
             border: Style::default().fg(cp(88, 91, 112)),
@@ -289,6 +340,7 @@ impl Theme {
 
     pub fn from_kind(kind: ThemeKind) -> Self {
         let base = match kind {
+            ThemeKind::Oled => Self::oled(),
             ThemeKind::Latte => Self::latte(),
             ThemeKind::Macchiato => Self::macchiato(),
             ThemeKind::Frappe => Self::frappe(),

@@ -257,12 +257,21 @@ impl App {
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        let migrate_theme = std::env::var("MOVIEBOX_MIGRATE_THEME")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let default_theme = std::env::var("MOVIEBOX_DEFAULT_THEME")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         let config_theme = if state.active_theme_kind.is_empty() {
             None
         } else {
             Some(state.active_theme_kind.clone())
         };
-        let theme = match env_theme.or(config_theme) {
+        let did_migrate_theme = migrate_theme.is_some() && env_theme.is_none();
+        let theme = match env_theme.or(migrate_theme).or(config_theme).or(default_theme) {
             Some(explicit) => {
                 state.theme_is_auto = false;
                 let theme_kind = crate::tui::theme::ThemeKind::parse(&explicit);
@@ -289,6 +298,9 @@ impl App {
             action_receiver,
             request_tasks: RequestTaskHandles::default(),
         };
+        if did_migrate_theme {
+            app.persist_config();
+        }
         if app.state.is_tv_mode {
             app.load_tv_playlists_from_config();
             app.reload_tv_playlists();

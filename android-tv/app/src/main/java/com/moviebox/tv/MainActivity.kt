@@ -100,12 +100,56 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
-    // Catppuccin Mocha colours, to match the app's own theme.
-    private val colBase = 0xFF1E1E2E.toInt()
-    private val colMantle = 0xFF181825.toInt()
-    private val colSurface = 0xFF313244.toInt()
-    private val colText = 0xFFCDD6F4.toInt()
-    private val colAccent = 0xFFCBA6F7.toInt()
+    private var rootLayout: LinearLayout? = null
+    private var pendingThemeMigration: String? = null
+
+    // Dynamic palette: pure #000000 OLED (default on TV) or Catppuccin Mocha.
+    private var colBase = 0xFF000000.toInt()
+    private var colMantle = 0xFF000000.toInt()
+    private var colSurface = 0xFF161616.toInt()
+    private var colText = 0xFFFFFFFF.toInt()
+    private var colAccent = 0xFF38BDF8.toInt()
+
+    private fun applyThemePalette(themeName: String) {
+        val isOled = themeName.equals("OLED", ignoreCase = true)
+        if (isOled) {
+            colBase = 0xFF000000.toInt()
+            colMantle = 0xFF000000.toInt()
+            colSurface = 0xFF161616.toInt()
+            colText = 0xFFFFFFFF.toInt()
+            colAccent = 0xFF38BDF8.toInt()
+        } else {
+            colBase = 0xFF1E1E2E.toInt()
+            colMantle = 0xFF181825.toInt()
+            colSurface = 0xFF313244.toInt()
+            colText = 0xFFCDD6F4.toInt()
+            colAccent = 0xFFCBA6F7.toInt()
+        }
+        window.decorView.setBackgroundColor(colBase)
+        window.statusBarColor = colBase
+        window.navigationBarColor = colMantle
+        rootLayout?.setBackgroundColor(colBase)
+        if (::terminalView.isInitialized) {
+            terminalView.setBackgroundColor(colBase)
+        }
+    }
+
+    private fun styleDialogWindow(dlg: AlertDialog) {
+        dlg.window?.setBackgroundDrawable(
+            GradientDrawable().apply {
+                setColor(colBase)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), colSurface)
+            }
+        )
+    }
+
+    private fun showStyledDialog(builder: AlertDialog.Builder): AlertDialog {
+        val dlg = builder.create()
+        styleDialogWindow(dlg)
+        dlg.show()
+        return dlg
+    }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -130,7 +174,18 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         if (isTv) terminalView.setOnTouchListener { _, _ -> true }
         terminalView.isFocusableInTouchMode = true
 
+        if (isTv && !prefs.getBoolean("oled_default_migrated", false)) {
+            pendingThemeMigration = "OLED"
+            prefs.edit()
+                .putBoolean("oled_default_migrated", true)
+                .putString("ui_theme", "OLED")
+                .apply()
+        }
+        val initialTheme = prefs.getString("ui_theme", if (isTv) "OLED" else "Mocha") ?: "OLED"
+        applyThemePalette(initialTheme)
+
         val root = LinearLayout(this)
+        rootLayout = root
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(colBase)
         if (isTv) {
@@ -232,6 +287,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 false
             }
         }
+        styleDialogWindow(dlg)
         dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         dlg.show()
         input.postDelayed({
@@ -315,6 +371,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         }
         tvInputDismissedByApp = false
         tvInputDialog = dlg
+        styleDialogWindow(dlg)
         dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         dlg.show()
         input.postDelayed({
@@ -730,6 +787,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         if (chosen != null) env["MOVIEBOX_DOWNLOAD_DIR_FORCE"] = chosen
         env["MOVIEBOX_IMAGE_PROTOCOL"] = "halfblocks"
         env["MOVIEBOX_NATIVE_POSTERS"] = "1"
+        if (isTvDevice) env["MOVIEBOX_DEFAULT_THEME"] = "OLED"
+        pendingThemeMigration?.let {
+            env["MOVIEBOX_MIGRATE_THEME"] = it
+            pendingThemeMigration = null
+        }
         env["MOVIEBOX_PLAYER"] = "android"
         env["MOVIEBOX_ANDROID_PLAYER_PATH"] = File(filesDir, "open.sh").absolutePath
         val envArray = env.map { "${it.key}=${it.value}" }.toTypedArray()
@@ -850,7 +912,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             return
         }
         val labels = apps.map { it.loadLabel(packageManager).toString() }.toTypedArray()
-        AlertDialog.Builder(this)
+        showStyledDialog(AlertDialog.Builder(this)
             .setTitle(if (url != null) "Play with" else "Choose default player")
             .setItems(labels) { _, i ->
                 val pkg = apps[i].activityInfo.packageName
@@ -858,7 +920,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                     prefs.edit().putString("player_pkg", pkg).apply()
                     Toast.makeText(this, "Default player: " + labels[i], Toast.LENGTH_SHORT).show()
                 } else {
-                    AlertDialog.Builder(this)
+                    showStyledDialog(AlertDialog.Builder(this)
                         .setTitle("Use " + labels[i] + " every time?")
                         .setPositiveButton("Always") { _, _ ->
                             prefs.edit().putString("player_pkg", pkg).apply()
@@ -866,14 +928,12 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                         }
                         .setNegativeButton("Just once") { _, _ ->
                             launchPlayer(videoIntent(url).setPackage(pkg))
-                        }
-                        .show()
+                        })
                 }
             }
             .setNeutralButton(if (url == null) "Ask every time" else "Cancel") { _, _ ->
                 if (url == null) prefs.edit().remove("player_pkg").apply()
-            }
-            .show()
+            })
     }
 
     // ---------- download folder (with StorageManager USB detection) ----------
@@ -1008,7 +1068,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         }
 
         val labels = choices.map { it.label }.toTypedArray()
-        AlertDialog.Builder(this)
+        showStyledDialog(AlertDialog.Builder(this)
             .setTitle("Download folder")
             .setItems(labels) { _, i ->
                 val choice = choices[i]
@@ -1020,7 +1080,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 if (probeWritable(primary)) {
                     if (choice.isRemovable) {
                         val freeNote = formatFreeSpace(choice.freeBytes)
-                        AlertDialog.Builder(this)
+                        showStyledDialog(AlertDialog.Builder(this)
                             .setTitle("USB download folder ready")
                             .setMessage(
                                 "Saving to ${primary.absolutePath} ($freeNote).\n\n" +
@@ -1030,8 +1090,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                             .setPositiveButton("Use this folder") { _, _ ->
                                 saveDownloadDir(primary.absolutePath)
                             }
-                            .setNegativeButton("Cancel", null)
-                            .show()
+                            .setNegativeButton("Cancel", null))
                     } else {
                         saveDownloadDir(primary.absolutePath)
                     }
@@ -1041,7 +1100,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 val fallback = choice.fallbackAppDir
                 if (fallback != null && probeWritable(fallback)) {
                     val freeNote = formatFreeSpace(choice.freeBytes)
-                    AlertDialog.Builder(this)
+                    showStyledDialog(AlertDialog.Builder(this)
                         .setTitle("Using app folder on USB drive")
                         .setMessage(
                             "Android blocked writing to the public MovieBox folder on this drive.\n\n" +
@@ -1052,21 +1111,19 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                         .setPositiveButton("Use app folder") { _, _ ->
                             saveDownloadDir(fallback.absolutePath)
                         }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                        .setNegativeButton("Cancel", null))
                     return@setItems
                 }
 
-                AlertDialog.Builder(this)
+                showStyledDialog(AlertDialog.Builder(this)
                     .setTitle("Folder not writable")
                     .setMessage(
                         "MovieBox could not write to ${primary.absolutePath}. " +
                             "Check storage permissions or try another folder."
                     )
-                    .setPositiveButton("OK", null)
-                    .show()
+                    .setPositiveButton("OK", null))
             }
-            .show()
+            )
     }
 
     // ---------- menu (Menu / Info key on the remote) ----------
@@ -1400,6 +1457,15 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 terminalView.requestFocus()
             }
             title.startsWith("mb:posters:") -> handler.post { updatePosters() }
+            title.startsWith("mb:theme:") -> {
+                val themeName = title.removePrefix("mb:theme:").trim()
+                if (themeName.isNotEmpty()) {
+                    handler.post {
+                        prefs.edit().putString("ui_theme", themeName).apply()
+                        applyThemePalette(themeName)
+                    }
+                }
+            }
         }
     }
     override fun onSessionFinished(finishedSession: TerminalSession) {

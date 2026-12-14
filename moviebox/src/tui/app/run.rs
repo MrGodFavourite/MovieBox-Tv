@@ -88,6 +88,8 @@ impl App {
             self.state.available_players.insert(0, kind);
         }
         let mut last_window_title = String::new();
+        #[cfg(target_os = "android")]
+        let mut last_android_theme = String::new();
 
         loop {
             let want_beam =
@@ -121,6 +123,17 @@ impl App {
             }
             #[cfg(target_os = "android")]
             {
+                let cur_theme = if self.state.active_theme_kind.is_empty() {
+                    "Mocha"
+                } else {
+                    self.state.active_theme_kind.as_str()
+                };
+                if cur_theme != last_android_theme {
+                    last_android_theme.clear();
+                    last_android_theme.push_str(cur_theme);
+                    let title = format!("mb:theme:{cur_theme}");
+                    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
+                }
                 let want = self.state.input_mode == crate::tui::state::InputMode::Editing
                     || self.state.settings_download_dir_input.is_some();
                 if want != self.state.ime_shown {

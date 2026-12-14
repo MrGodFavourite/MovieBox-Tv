@@ -644,6 +644,26 @@ pub fn find_cached_image_path(id: &str) -> Option<PathBuf> {
     None
 }
 
+pub fn has_namespaced_image_cache(namespace: &str, id: &str) -> bool {
+    let path = get_namespaced_image_path(namespace, id);
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if metadata.len() == 0 {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+    if let Ok(modified) = metadata.modified()
+        && let Ok(elapsed) = modified.elapsed()
+        && elapsed.as_secs() > IMAGE_CACHE_EXPIRY_SECS
+    {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+    record_image_path(id, &path);
+    true
+}
+
 pub fn get_namespaced_image_cache(namespace: &str, id: &str) -> Option<Vec<u8>> {
     let path = get_namespaced_image_path(namespace, id);
     let bytes = check_image_file(&path)?;

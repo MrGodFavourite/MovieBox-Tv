@@ -378,9 +378,10 @@ impl MovieBoxService {
     }
     pub async fn fetch_poster_bytes(&self, url: &str) -> Option<Vec<u8>> {
         const MAX_POSTER_BYTES: usize = 5 * 1024 * 1024;
+        let resolved_url = upgrade_poster_url(url);
         let mut response = self
             .http_client
-            .get(url)
+            .get(resolved_url.as_ref())
             .header("User-Agent", crate::net::APP_HTTP_USER_AGENT)
             .send()
             .await
@@ -407,7 +408,16 @@ impl MovieBoxService {
             }
             buf.extend_from_slice(&chunk);
         }
-        if buf.is_empty() { None } else { Some(buf) }
+        if buf.is_empty() {
+            None
+        } else {
+            log::debug!(
+                "poster fetched: {} ({} bytes)",
+                crate::logging::sanitize_url(resolved_url.as_ref()),
+                buf.len()
+            );
+            Some(buf)
+        }
     }
 
     pub async fn fetch_and_decode_cached_poster(
@@ -416,6 +426,30 @@ impl MovieBoxService {
         id: &str,
         url: &str,
     ) -> Option<Arc<image::DynamicImage>> {
+        if native_posters_enabled() {
+            let ns = namespace.to_string();
+            let id_owned = id.to_string();
+            if tokio::task::spawn_blocking(move || {
+                crate::cache::has_namespaced_image_cache(&ns, &id_owned)
+            })
+            .await
+            .unwrap_or(false)
+            {
+                return Some(native_poster_placeholder());
+            }
+            let bytes = self.fetch_poster_bytes(url).await?;
+            if !looks_like_image(&bytes) {
+                return None;
+            }
+            let ns = namespace.to_string();
+            let id_owned = id.to_string();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::cache::set_namespaced_image_cache(&ns, &id_owned, &bytes);
+            })
+            .await;
+            return Some(native_poster_placeholder());
+        }
+
         let ns = namespace.to_string();
         let id_owned = id.to_string();
         if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || {
@@ -500,6 +534,48 @@ impl MovieBoxService {
 
         Ok(path)
     }
+}
+
+pub fn native_posters_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("MOVIEBOX_NATIVE_POSTERS")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    })
+}
+
+pub fn native_poster_placeholder() -> Arc<image::DynamicImage> {
+    static PLACEHOLDER: std::sync::OnceLock<Arc<image::DynamicImage>> = std::sync::OnceLock::new();
+    Arc::clone(PLACEHOLDER.get_or_init(|| Arc::new(image::DynamicImage::new_rgb8(1, 1))))
+}
+
+pub fn looks_like_image(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    // JPEG, PNG, GIF, BMP, WebP (RIFF....WEBP), or AVIF/HEIF (....ftyp)
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"BM")
+        || (&bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || &bytes[4..8] == b"ftyp"
+}
+
+pub fn upgrade_poster_url(url: &str) -> std::borrow::Cow<'_, str> {
+    if url.contains("image.tmdb.org/t/p/") {
+        for small in ["/t/p/w92/", "/t/p/w154/", "/t/p/w185/", "/t/p/w300/", "/t/p/w342/"] {
+            if url.contains(small) {
+                return std::borrow::Cow::Owned(url.replacen(small, "/t/p/w500/", 1));
+            }
+        }
+    }
+    if url.contains("metahub.space/poster/small/") {
+        return std::borrow::Cow::Owned(url.replacen("/poster/small/", "/poster/medium/", 1));
+    }
+    std::borrow::Cow::Borrowed(url)
 }
 
 pub async fn decode_poster(bytes: Vec<u8>) -> Option<Arc<image::DynamicImage>> {

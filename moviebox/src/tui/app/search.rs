@@ -789,7 +789,22 @@ impl App {
                         return;
                     }
                     let id_clone = id.clone();
-                    if let Ok(Some(bytes)) = tokio::task::spawn_blocking({
+                    if crate::service::native_posters_enabled() {
+                        if tokio::task::spawn_blocking({
+                            let id_c = id_clone.clone();
+                            move || crate::cache::has_namespaced_image_cache("posters", &id_c)
+                        })
+                        .await
+                        .unwrap_or(false)
+                        {
+                            tx.send(Action::SearchPosterLoaded(
+                                id_clone,
+                                Some(crate::service::native_poster_placeholder()),
+                            ))
+                            .ok();
+                            return;
+                        }
+                    } else if let Ok(Some(bytes)) = tokio::task::spawn_blocking({
                         let id_c = id_clone.clone();
                         move || crate::cache::get_namespaced_image_cache("posters", &id_c)
                     })
@@ -830,7 +845,16 @@ impl App {
                                     return;
                                 }
 
-                                if let Some(img) = crate::service::decode_poster(bytes).await {
+                                if crate::service::native_posters_enabled() {
+                                    if crate::service::looks_like_image(&bytes) {
+                                        tx.send(Action::SearchPosterLoaded(
+                                            id,
+                                            Some(crate::service::native_poster_placeholder()),
+                                        ))
+                                        .ok();
+                                        return;
+                                    }
+                                } else if let Some(img) = crate::service::decode_poster(bytes).await {
                                     tx.send(Action::SearchPosterLoaded(id, Some(img))).ok();
                                     return;
                                 }

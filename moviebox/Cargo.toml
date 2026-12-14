@@ -71,7 +71,7 @@ manual_is_multiple_of = "allow"
 nonminimal_bool = "allow"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"

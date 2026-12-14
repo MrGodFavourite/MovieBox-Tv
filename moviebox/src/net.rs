@@ -46,6 +46,10 @@ fn fallback_config() -> ResolverConfig {
 }
 
 fn build_resolver() -> TokioResolver {
+    #[cfg(target_os = "android")]
+    let mut builder = TokioResolver::builder_with_config(fallback_config(), Default::default());
+
+    #[cfg(not(target_os = "android"))]
     let mut builder = match TokioResolver::builder_tokio() {
         Ok(builder) => builder,
         Err(e) => {

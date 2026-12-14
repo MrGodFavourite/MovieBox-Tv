@@ -41,15 +41,16 @@ pub fn safe_file_stem(value: &str) -> String {
         return DEFAULT_STREAM_NAME.into();
     }
     let upper = stem.to_ascii_uppercase();
-    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || upper
+    let device_prefix = upper.split('.').next().unwrap_or("");
+    let reserved = matches!(device_prefix, "CON" | "PRN" | "AUX" | "NUL")
+        || device_prefix
             .strip_prefix("COM")
-            .or_else(|| upper.strip_prefix("LPT"))
+            .or_else(|| device_prefix.strip_prefix("LPT"))
             .is_some_and(|number| {
-                number.len() == 1 && number.bytes().all(|byte| matches!(byte, b'1'..=b'9'))
+                number.len() == 1 && number.bytes().all(|byte: u8| byte.is_ascii_digit())
             });
     if reserved {
-        stem.push('_');
+        stem.insert(device_prefix.len(), '_');
     }
     stem
 }
@@ -106,6 +107,8 @@ pub enum DownloadError {
     Incomplete { downloaded: u64, expected: u64 },
     #[error("download paused")]
     Paused,
+    #[error("another download of this file is already in progress")]
+    AlreadyInProgress,
 }
 
 impl DownloadError {
@@ -149,6 +152,9 @@ impl DownloadError {
                 *expected as f64 / 1_048_576.0
             ),
             Self::Paused => "Download paused.".to_string(),
+            Self::AlreadyInProgress => {
+                "Another download of this file is already in progress.".to_string()
+            }
         }
     }
 }
@@ -163,7 +169,100 @@ struct ResumeMetadata {
     segment_progress: Vec<u64>,
 }
 
+struct DownloadLockGuard(std::path::PathBuf);
+
+impl Drop for DownloadLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub async fn download<F>(
+    client: &Client,
+    url: &str,
+    destination: &Path,
+    cancel: Arc<AtomicBool>,
+    report: F,
+) -> Result<DownloadOutcome, DownloadError>
+where
+    F: FnMut(DownloadProgress),
+{
+    let lock_path = sidecar_path(destination, "part.lock");
+    acquire_download_lock(&lock_path).await?;
+    let _lock_guard = DownloadLockGuard(lock_path);
+    download_inner(client, url, destination, cancel, report).await
+}
+
+async fn acquire_download_lock(lock_path: &Path) -> Result<(), DownloadError> {
+    for _ in 0..3 {
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock_path)
+            .await
+        {
+            Ok(mut file) => {
+                use tokio::io::AsyncWriteExt;
+                let _ = file
+                    .write_all(format!("{}", std::process::id()).as_bytes())
+                    .await;
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = tokio::fs::metadata(lock_path)
+                    .await
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| {
+                        t.elapsed()
+                            .is_ok_and(|d| d >= std::time::Duration::from_secs(7 * 24 * 3600))
+                    });
+                if stale {
+                    let _ = tokio::fs::remove_file(lock_path).await;
+                    continue;
+                }
+                return Err(DownloadError::AlreadyInProgress);
+            }
+            Err(e) => return Err(DownloadError::File(e)),
+        }
+    }
+    Err(DownloadError::AlreadyInProgress)
+}
+
+pub fn sweep_stale_partials() {
+    let base = crate::service::resolve_download_dir(None);
+    let mut stack = vec![base];
+    let cutoff = std::time::Duration::from_secs(30 * 24 * 3600);
+    let mut depth = 0usize;
+    while let Some(dir) = stack.pop() {
+        depth += 1;
+        if depth > 4096 {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let is_partial =
+                name.ends_with(".part") || name.ends_with(".part.json") || name.contains(".tmp-");
+            if is_partial
+                && entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|d| d >= cutoff))
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+async fn download_inner<F>(
     client: &Client,
     url: &str,
     destination: &Path,
@@ -194,6 +293,7 @@ where
     let mut last_report = Instant::now() - Duration::from_secs(1);
     let mut last_error = None;
     let mut segmented_disabled = is_torrent_gateway;
+    let mut unknown_total_resume = false;
 
     for attempt in 1..=MAX_ATTEMPTS {
         let is_segmented_state = metadata.segments.is_some();
@@ -232,10 +332,21 @@ where
             }
         };
 
-        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE && metadata.total == Some(offset)
+        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE
+            && (metadata.total == Some(offset) || (unknown_total_resume && offset > 0))
         {
             finalize(&partial, &metadata_path, destination).await?;
             return Ok(DownloadOutcome::Completed { bytes: offset });
+        }
+        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
+            truncate(&partial).await?;
+            metadata = ResumeMetadata::default();
+            write_metadata(&metadata_path, &metadata).await?;
+            last_error = Some(DownloadError::InvalidRange(
+                "range not satisfiable with unknown total; partial reset".into(),
+            ));
+            retry_delay(attempt).await;
+            continue;
         }
         if !response.status().is_success() {
             last_error = Some(DownloadError::Http(response.status()));
@@ -259,7 +370,7 @@ where
                     .get(CONTENT_RANGE)
                     .and_then(|value| value.to_str().ok())
                     .and_then(|cr| parse_content_range(cr).ok())
-                    .and_then(|(_, t)| t)
+                    .and_then(|(_, _, t)| t)
             } else {
                 response.content_length()
             };
@@ -291,9 +402,15 @@ where
                 )
                 .await
                 {
-                    Err(DownloadError::InvalidRange(_))
-                    | Err(DownloadError::Http(_))
-                    | Err(DownloadError::Network(_)) => {
+                    Err(
+                        e @ (DownloadError::InvalidRange(_)
+                        | DownloadError::Http(_)
+                        | DownloadError::Network(_)),
+                    ) => {
+                        log::warn!(
+                            "segmented download failed ({e}); discarding partial and falling back to sequential"
+                        );
+                        last_error = Some(e);
                         let _ = tokio::fs::remove_file(&partial).await;
                         metadata = ResumeMetadata::default();
                         write_metadata(&metadata_path, &metadata).await?;
@@ -309,17 +426,24 @@ where
                 continue;
             }
         }
+        let mut expected_final: Option<u64> = None;
+        let mut unknown_total_partial = false;
         let response_total = if response.status() == StatusCode::PARTIAL_CONTENT {
             let content_range = response
                 .headers()
                 .get(CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| DownloadError::InvalidRange("Content-Range missing".into()))?;
-            let (start, total) = parse_content_range(content_range)?;
+            let (start, range_end, total) = parse_content_range(content_range)?;
             if start != offset {
                 return Err(DownloadError::InvalidRange(format!(
                     "requested byte {offset}, received {start}"
                 )));
+            }
+            if total.is_some_and(|t| range_end.checked_add(1) == Some(t)) {
+                expected_final = total;
+            } else if total.is_none() {
+                unknown_total_partial = true;
             }
             total
         } else {
@@ -329,6 +453,25 @@ where
             }
             response.content_length()
         };
+
+        let cur_etag = header_string(&response, ETAG);
+        let cur_last_modified = header_string(&response, LAST_MODIFIED);
+        let validators_untrusted = metadata.etag.is_none() && metadata.last_modified.is_none();
+        let validator_changed =
+            (metadata.etag.is_some() && cur_etag.is_some() && metadata.etag != cur_etag)
+                || (metadata.last_modified.is_some()
+                    && cur_last_modified.is_some()
+                    && metadata.last_modified != cur_last_modified);
+        if offset > 0 && (validator_changed || validators_untrusted) {
+            truncate(&partial).await?;
+            metadata = ResumeMetadata::default();
+            write_metadata(&metadata_path, &metadata).await?;
+            last_error = Some(DownloadError::InvalidRange(
+                "remote file changed or has no validators to verify resume; partial reset".into(),
+            ));
+            retry_delay(attempt).await;
+            continue;
+        }
 
         if offset > 0
             && let (Some(previous), Some(current)) = (metadata.total, response_total)
@@ -359,6 +502,7 @@ where
             .open(&partial)
             .await?;
         let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, raw_file);
+        let this_response_len = response.content_length();
         let mut response = response;
         let mut downloaded = offset;
         let transfer_started = Instant::now();
@@ -392,12 +536,22 @@ where
                 Ok(Ok(None)) => {
                     file.flush().await?;
                     file.get_mut().sync_data().await?;
-                    if let Some(expected) = metadata.total
-                        && downloaded != expected
-                    {
+                    if unknown_total_partial && metadata.total.is_none() {
+                        unknown_total_resume = true;
                         last_error = Some(DownloadError::Incomplete {
                             downloaded,
-                            expected,
+                            expected: downloaded.saturating_add(1),
+                        });
+                        break;
+                    }
+                    let expected = metadata.total.or(expected_final);
+                    let len_mismatch =
+                        this_response_len.is_some_and(|cl| downloaded.saturating_sub(offset) != cl);
+                    if len_mismatch || expected.is_some_and(|exp| downloaded != exp) {
+                        last_error = Some(DownloadError::Incomplete {
+                            downloaded,
+                            expected: expected
+                                .unwrap_or_else(|| offset + this_response_len.unwrap_or(0)),
                         });
                         break;
                     }
@@ -673,7 +827,7 @@ async fn download_segment(
             .get(CONTENT_RANGE)
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| DownloadError::InvalidRange("Content-Range missing".into()))?;
-        let (received_start, received_total) = parse_content_range(content_range)?;
+        let (received_start, _received_end, received_total) = parse_content_range(content_range)?;
         if received_start != requested_start || received_total != Some(total) {
             return Err(DownloadError::InvalidRange(format!(
                 "worker requested {requested_start}-{end}/{total}, received {content_range}"
@@ -723,6 +877,7 @@ async fn download_segment(
                             let _ = progress.send((unbatched_bytes, attempt)).await;
                         }
                         file.flush().await?;
+                        segment_written.store(written, Ordering::Relaxed);
                         return Ok(());
                     }
                 }
@@ -808,24 +963,30 @@ fn metadata_matches(previous: &ResumeMetadata, current: &ResumeMetadata) -> bool
 
     match (&previous.last_modified, &current.last_modified) {
         (Some(a), Some(b)) => a == b,
-        (None, None) => previous.etag.is_none() && current.etag.is_none(),
+        (None, None) => true,
         _ => false,
     }
 }
 
-fn parse_content_range(value: &str) -> Result<(u64, Option<u64>), DownloadError> {
+fn parse_content_range(value: &str) -> Result<(u64, u64, Option<u64>), DownloadError> {
     let value = value
         .strip_prefix("bytes ")
         .ok_or_else(|| DownloadError::InvalidRange(value.into()))?;
     let (range, total) = value
         .split_once('/')
         .ok_or_else(|| DownloadError::InvalidRange(value.into()))?;
-    let (start, _) = range
+    let (start, end) = range
         .split_once('-')
         .ok_or_else(|| DownloadError::InvalidRange(value.into()))?;
     let start = start
         .parse()
         .map_err(|_| DownloadError::InvalidRange(value.into()))?;
+    let end = end
+        .parse()
+        .map_err(|_| DownloadError::InvalidRange(value.into()))?;
+    if end < start {
+        return Err(DownloadError::InvalidRange(value.into()));
+    }
     let total = if total == "*" {
         None
     } else {
@@ -835,7 +996,7 @@ fn parse_content_range(value: &str) -> Result<(u64, Option<u64>), DownloadError>
                 .map_err(|_| DownloadError::InvalidRange(value.into()))?,
         )
     };
-    Ok((start, total))
+    Ok((start, end, total))
 }
 
 fn sidecar_path(destination: &Path, suffix: &str) -> PathBuf {
@@ -867,10 +1028,29 @@ async fn finalize(
     metadata: &Path,
     destination: &Path,
 ) -> Result<(), std::io::Error> {
-    if tokio::fs::rename(partial, destination).await.is_err() {
-        let _ = tokio::fs::remove_file(destination).await;
-        tokio::fs::rename(partial, destination).await?;
+    if tokio::fs::rename(partial, destination).await.is_ok() {
+        let _ = tokio::fs::remove_file(metadata).await;
+        return Ok(());
     }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = destination.with_extension(format!("tmp-{}-{stamp}", std::process::id()));
+    if let Err(e) = tokio::fs::copy(partial, &tmp).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+    if let Ok(mut tmp_file) = tokio::fs::OpenOptions::new().write(true).open(&tmp).await {
+        use tokio::io::AsyncWriteExt;
+        let _ = tmp_file.flush().await;
+        let _ = tmp_file.sync_data().await;
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, destination).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+    let _ = tokio::fs::remove_file(partial).await;
     let _ = tokio::fs::remove_file(metadata).await;
     Ok(())
 }
@@ -884,7 +1064,13 @@ async fn read_metadata(path: &Path) -> ResumeMetadata {
 
 async fn write_metadata(path: &Path, metadata: &ResumeMetadata) -> Result<(), std::io::Error> {
     let bytes = serde_json::to_vec(metadata).map_err(std::io::Error::other)?;
-    tokio::fs::write(path, bytes).await
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    tokio::fs::write(&tmp, &bytes).await?;
+    if tokio::fs::rename(&tmp, path).await.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+        tokio::fs::rename(&tmp, path).await?;
+    }
+    Ok(())
 }
 
 fn header_string(
@@ -910,12 +1096,14 @@ mod tests {
 
     #[test]
     fn test_parse_content_range_valid() {
-        let (start, total) = parse_content_range("bytes 0-1023/2048").unwrap();
+        let (start, end, total) = parse_content_range("bytes 0-1023/2048").unwrap();
         assert_eq!(start, 0);
+        assert_eq!(end, 1023);
         assert_eq!(total, Some(2048));
 
-        let (start, total) = parse_content_range("bytes 500-999/*").unwrap();
+        let (start, end, total) = parse_content_range("bytes 500-999/*").unwrap();
         assert_eq!(start, 500);
+        assert_eq!(end, 999);
         assert_eq!(total, None);
     }
 
@@ -1182,6 +1370,8 @@ mod tests {
         assert_eq!(safe_file_stem("NUL"), "NUL_");
         assert_eq!(safe_file_stem("COM1"), "COM1_");
         assert_eq!(safe_file_stem("LPT9"), "LPT9_");
+        assert_eq!(safe_file_stem("CON.2024"), "CON_.2024");
+        assert_eq!(safe_file_stem("nul.part1"), "nul_.part1");
         assert_eq!(
             safe_file_stem("Normal Title: Special"),
             "Normal Title_ Special"
@@ -1389,6 +1579,93 @@ mod tests {
         let meta = tokio::fs::metadata(&dest_file).await.unwrap();
         assert_eq!(meta.len(), 5 * 1024 * 1024);
 
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    }
+
+    #[tokio::test]
+    async fn test_segmented_corrupt_metadata_restarts_and_completes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let total_size: usize = 9 * 1024 * 1024;
+        let payload: Arc<Vec<u8>> = Arc::new(vec![7u8; total_size]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/movie.mp4");
+        let server_payload = Arc::clone(&payload);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let data = Arc::clone(&server_payload);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let total = data.len();
+                    let range = req.lines().find_map(|line| {
+                        line.strip_prefix("Range: bytes=")
+                            .or_else(|| line.strip_prefix("range: bytes="))
+                            .map(|v| v.trim().to_string())
+                    });
+                    match range {
+                        Some(r) => {
+                            let (s_str, e_str) = r.split_once('-').unwrap();
+                            let start: usize = s_str.parse().unwrap();
+                            if start >= total {
+                                let resp = format!(
+                                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                );
+                                let _ = socket.write_all(resp.as_bytes()).await;
+                                return;
+                            }
+                            let end: usize = if e_str.is_empty() {
+                                total - 1
+                            } else {
+                                e_str.parse().unwrap()
+                            };
+                            let slice = &data[start..=end];
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                slice.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(slice).await;
+                        }
+                        None => {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(&data).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!("mbx_seg_corrupt_{}", std::process::id()));
+        tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+        let dest = temp_dir.join("movie.mp4");
+        let part = sidecar_path(&dest, "part");
+        let meta = sidecar_path(&dest, "part.json");
+        {
+            let f = tokio::fs::File::create(&part).await.unwrap();
+            f.set_len(total_size as u64).await.unwrap();
+        }
+        tokio::fs::write(&meta, b"{").await.unwrap();
+
+        let client = crate::net::http_client_builder_base().build().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let res = download(&client, &url, &dest, cancel, |_| {}).await;
+        server.abort();
+        assert!(
+            matches!(res, Ok(DownloadOutcome::Completed { bytes }) if bytes == total_size as u64)
+        );
+        let saved = tokio::fs::read(&dest).await.unwrap();
+        assert_eq!(saved, *payload);
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
 }

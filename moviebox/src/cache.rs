@@ -10,10 +10,6 @@ use std::sync::{Mutex, OnceLock};
 
 const CACHE_EXPIRY_SECS: u64 = 24 * 60 * 60;
 const STREAM_CACHE_EXPIRY_SECS: u64 = 2 * 60 * 60;
-// A cached stream is only reused if its signed cookie stays valid for a whole film.
-// Before, 60 s of cookie life was enough, so playback could start on a nearly expired
-// cookie and the video stopped when the CDN began answering 403.
-const MIN_COOKIE_REMAINING_SECS: u64 = 4 * 60 * 60;
 const HOMEPAGE_CACHE_EXPIRY_SECS: u64 = 60 * 60;
 pub const CACHE_MAGIC: [u8; 4] = *b"MBC1";
 
@@ -28,13 +24,27 @@ pub fn get_typed_cache<T: DeserializeOwned + Serialize>(
     path: &Path,
     expiry_secs: u64,
 ) -> Option<T> {
+    get_typed_cache_inner(path, expiry_secs, false)
+}
+
+pub fn get_typed_cache_stale<T: DeserializeOwned + Serialize>(
+    path: &Path,
+    expiry_secs: u64,
+) -> Option<T> {
+    get_typed_cache_inner(path, expiry_secs, true)
+}
+
+fn get_typed_cache_inner<T: DeserializeOwned + Serialize>(
+    path: &Path,
+    expiry_secs: u64,
+    allow_expired: bool,
+) -> Option<T> {
     use std::io::Read;
     let mut file = fs::File::open(path).ok()?;
     let mut file_len = 0;
     if let Ok(metadata) = file.metadata() {
         if let Some(elapsed) = metadata.modified().ok().and_then(|m| m.elapsed().ok()) {
-            if elapsed.as_secs() > expiry_secs {
-                let _ = fs::remove_file(path);
+            if elapsed.as_secs() > expiry_secs && !allow_expired {
                 return None;
             }
         }
@@ -46,16 +56,18 @@ pub fn get_typed_cache<T: DeserializeOwned + Serialize>(
     }
     if bytes.len() >= 4 && bytes[0..4] == CACHE_MAGIC {
         if let Ok(envelope) = rmp_serde::from_slice::<CacheEnvelope<T>>(&bytes[4..]) {
+            if envelope.version != 1 {
+                let _ = fs::remove_file(path);
+                return None;
+            }
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?
                 .as_secs();
-            if now < envelope.expires_at {
+            if allow_expired || now < envelope.expires_at {
                 return Some(envelope.data);
-            } else {
-                let _ = fs::remove_file(path);
-                return None;
             }
+            return None;
         }
     }
     if let Ok(content) = String::from_utf8(bytes) {
@@ -114,10 +126,29 @@ pub fn md5_hex(value: &str) -> String {
     md5_hex_bytes(value.as_bytes())
 }
 
-pub fn atomic_write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+fn ensure_private_parent(path: &std::path::Path) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).ok();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
     }
+}
+
+fn restrict_file_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+pub fn atomic_write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    ensure_private_parent(path);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -134,15 +165,14 @@ pub fn atomic_write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Resul
 }
 
 pub fn atomic_write_cache_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).ok();
-    }
+    ensure_private_parent(path);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let temporary = path.with_extension(format!("tmp-{}-{stamp}", std::process::id()));
     fs::write(&temporary, bytes)?;
+    restrict_file_permissions(&temporary);
     if fs::rename(&temporary, path).is_ok() {
         return Ok(());
     }
@@ -160,7 +190,10 @@ fn write_durable(target: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> 
     use std::io::Write;
     let mut file = fs::File::create(target)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    file.sync_all()?;
+    drop(file);
+    restrict_file_permissions(target);
+    Ok(())
 }
 
 fn durable_replace(
@@ -182,6 +215,9 @@ fn durable_replace(
         .and_then(|_| {
             let file = fs::File::open(&copy_target)?;
             file.sync_all()
+        })
+        .map(|_| {
+            restrict_file_permissions(&copy_target);
         })
         .and_then(|_| {
             let _ = fs::remove_file(path);
@@ -220,10 +256,34 @@ pub async fn atomic_write_file_async(path: &std::path::Path, bytes: &[u8]) -> st
         .map_err(|err| std::io::Error::other(format!("atomic write task failed: {err}")))?
 }
 
+pub fn get_provider_cache_dir_in(
+    cache_root: &Path,
+    provider: ProviderKind,
+    subdir: &str,
+) -> PathBuf {
+    cache_root.join(provider.cache_key()).join(subdir)
+}
+
 pub fn get_provider_cache_dir(provider: ProviderKind, subdir: &str) -> PathBuf {
-    crate::config::cache_dir()
-        .join(provider.cache_key())
-        .join(subdir)
+    get_provider_cache_dir_in(&crate::config::cache_dir(), provider, subdir)
+}
+
+pub fn get_provider_stream_path_in(
+    cache_root: &Path,
+    provider: ProviderKind,
+    subject_id: &str,
+    season: usize,
+    episode: usize,
+) -> PathBuf {
+    let mut path = get_provider_cache_dir_in(cache_root, provider, "streams");
+    let schema = match provider {
+        ProviderKind::FourKHdHub => "v4_",
+        ProviderKind::MovieBox => "v2_",
+        _ => "",
+    };
+    let hashed_id = md5_hex(subject_id);
+    path.push(format!("{schema}{hashed_id}_{season}_{episode}.cache"));
+    path
 }
 
 pub fn get_provider_stream_path(
@@ -232,17 +292,13 @@ pub fn get_provider_stream_path(
     season: usize,
     episode: usize,
 ) -> PathBuf {
-    let mut path = get_provider_cache_dir(provider, "streams");
-    let schema = match provider {
-        ProviderKind::FourKHdHub => "v4_",
-        ProviderKind::MovieBox => "v2_",
-        // Discard addon streams cached before torrent streams were supported.
-        ProviderKind::Addons => "v2_",
-        _ => "",
-    };
-    let hashed_id = md5_hex(subject_id);
-    path.push(format!("{schema}{hashed_id}_{season}_{episode}.cache"));
-    path
+    get_provider_stream_path_in(
+        &crate::config::cache_dir(),
+        provider,
+        subject_id,
+        season,
+        episode,
+    )
 }
 
 pub fn get_provider_stream_cache_typed(
@@ -261,7 +317,7 @@ pub fn get_provider_stream_cache_typed(
         .unwrap_or_default()
         .as_secs();
     if let Some(min_exp) = min_stream_cookie_expiry(&releases) {
-        if min_exp <= now.saturating_add(MIN_COOKIE_REMAINING_SECS) {
+        if min_exp <= now.saturating_add(60) {
             let _ = fs::remove_file(&path);
             return None;
         }
@@ -405,7 +461,8 @@ pub fn invalidate_provider_details_cache(provider: ProviderKind, subject_id: &st
 
 pub fn get_provider_search_path(provider: ProviderKind, query: &str, page: usize) -> PathBuf {
     let mut path = get_provider_cache_dir(provider, "search");
-    let hashed = md5_hex(query);
+    let normalized = query.trim().to_lowercase();
+    let hashed = md5_hex(&normalized);
     path.push(format!("{hashed}_{page}.cache"));
     path
 }
@@ -433,6 +490,32 @@ pub fn set_provider_search_cache_typed(
     set_typed_cache(&path, CACHE_EXPIRY_SECS, items);
 }
 
+pub fn get_provider_search_cache_stale(
+    provider: ProviderKind,
+    query: &str,
+    page: usize,
+) -> Option<Vec<CatalogItem>> {
+    let path = get_provider_search_path(provider, query, page);
+    let items: Vec<CatalogItem> = get_typed_cache_stale(&path, CACHE_EXPIRY_SECS)?;
+    (!items.is_empty()).then_some(items)
+}
+
+pub fn get_provider_details_cache_stale(
+    provider: ProviderKind,
+    subject_id: &str,
+) -> Option<MediaDetails> {
+    let path = get_provider_details_path(provider, subject_id);
+    get_typed_cache_stale(&path, CACHE_EXPIRY_SECS)
+}
+
+pub fn get_homepage_cache_stale(
+    tab_id: &str,
+    page: usize,
+) -> Option<(Vec<CatalogItem>, HashMap<String, BrowseMetrics>)> {
+    let path = get_homepage_path(tab_id, page);
+    get_typed_cache_stale(&path, HOMEPAGE_CACHE_EXPIRY_SECS)
+}
+
 pub fn get_homepage_path(tab_id: &str, page: usize) -> PathBuf {
     let mut path = get_provider_cache_dir(ProviderKind::MovieBox, "homepage");
     path.push(format!("home_{tab_id}_{page}.cache"));
@@ -456,9 +539,17 @@ pub fn set_homepage_cache_typed(
     set_typed_cache(&path, HOMEPAGE_CACHE_EXPIRY_SECS, data);
 }
 
-pub fn get_addon_catalog_path(manifest_url: &str, r_type: &str, catalog_id: &str) -> PathBuf {
+pub fn get_addon_catalog_path(
+    manifest_url: &str,
+    r_type: &str,
+    catalog_id: &str,
+    extra: Option<&str>,
+) -> PathBuf {
     let mut path = get_provider_cache_dir(ProviderKind::Addons, "catalogs");
-    let hashed = md5_hex(&format!("{manifest_url}_{r_type}_{catalog_id}"));
+    let extra_key = extra.unwrap_or("");
+    let hashed = md5_hex(&format!(
+        "{manifest_url}\u{1f}{r_type}\u{1f}{catalog_id}\u{1f}{extra_key}"
+    ));
     path.push(format!("catalog_{hashed}.cache"));
     path
 }
@@ -467,8 +558,9 @@ pub fn get_addon_catalog_cache_typed(
     manifest_url: &str,
     r_type: &str,
     catalog_id: &str,
+    extra: Option<&str>,
 ) -> Option<Vec<CatalogItem>> {
-    let path = get_addon_catalog_path(manifest_url, r_type, catalog_id);
+    let path = get_addon_catalog_path(manifest_url, r_type, catalog_id, extra);
     get_typed_cache(&path, HOMEPAGE_CACHE_EXPIRY_SECS)
 }
 
@@ -476,9 +568,10 @@ pub fn set_addon_catalog_cache_typed(
     manifest_url: &str,
     r_type: &str,
     catalog_id: &str,
+    extra: Option<&str>,
     items: &[CatalogItem],
 ) {
-    let path = get_addon_catalog_path(manifest_url, r_type, catalog_id);
+    let path = get_addon_catalog_path(manifest_url, r_type, catalog_id, extra);
     set_typed_cache(&path, HOMEPAGE_CACHE_EXPIRY_SECS, items);
 }
 
@@ -572,7 +665,7 @@ pub fn set_namespaced_image_cache(namespace: &str, id: &str, bytes: &[u8]) {
 
 pub fn get_captions_path(subject_id: &str, resource_id: &str) -> PathBuf {
     let mut path = get_provider_cache_dir(ProviderKind::MovieBox, "captions");
-    let hashed_id = md5_hex(&format!("{}_{}", subject_id, resource_id));
+    let hashed_id = md5_hex(&format!("{subject_id}\u{1f}{resource_id}"));
     path.push(format!("captions_{}.cache", hashed_id));
     path
 }
@@ -736,71 +829,63 @@ pub fn clear_all_cache() -> Result<(), String> {
 }
 
 pub fn clean_old_cache_background() {
-    tokio::task::spawn_blocking(|| {
-        let path = crate::config::cache_dir();
-        if !path.exists() {
-            return;
-        }
-
-        let max_age = 7 * 24 * 60 * 60;
-
-        let mut dirs_to_check = vec![path];
-        while let Some(dir) = dirs_to_check.pop() {
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    if let Ok(metadata) = entry.metadata() {
-                        if metadata.is_dir() {
-                            dirs_to_check.push(entry.path());
-                        } else if metadata.is_file() {
-                            if let Ok(modified) = metadata.modified() {
-                                if let Ok(elapsed) = modified.elapsed() {
-                                    if elapsed.as_secs() > max_age {
-                                        let _ = fs::remove_file(entry.path());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // Android: keep the cache under a fixed budget (oldest files go first)
-        // so a small eMMC is never filled up.
-        #[cfg(target_os = "android")]
-        evict_lru(&crate::config::cache_dir(), 192 * 1024 * 1024);
-    });
+    tokio::task::spawn_blocking(sweep_cache_dir);
 }
 
-/// Deletes least-recently-modified files until the folder is under `max_bytes`.
-#[cfg(target_os = "android")]
-pub fn evict_lru(root: &std::path::Path, max_bytes: u64) {
-    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
+fn sweep_cache_dir() {
+    let root = crate::config::cache_dir();
+    if !root.exists() {
+        return;
+    }
+    const MAX_AGE_SECS: u64 = 31 * 24 * 60 * 60;
+    const POSTER_MAX_FILES: usize = 500;
+    const POSTER_MAX_BYTES: u64 = 200 * 1024 * 1024;
+
+    let mut poster_files: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
+    let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                stack.push(entry.path());
-            } else if meta.is_file() {
-                let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                files.push((modified, meta.len(), entry.path()));
+            let path = entry.path();
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if entry.file_name() == "moviebox_session.bin" {
+                continue;
+            }
+            let modified = metadata.modified().ok();
+            let expired =
+                modified.is_some_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > MAX_AGE_SECS));
+            if expired {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            let in_posters = path.starts_with(root.join("posters"));
+            if in_posters && let Some(mtime) = modified {
+                poster_files.push((path, mtime, metadata.len()));
             }
         }
     }
-    let mut total: u64 = files.iter().map(|f| f.1).sum();
-    if total <= max_bytes {
-        return;
-    }
-    files.sort_by_key(|f| f.0);
-    for (_, size, path) in files {
-        if total <= max_bytes {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            total = total.saturating_sub(size);
+
+    if poster_files.len() > POSTER_MAX_FILES
+        || poster_files.iter().map(|f| f.2).sum::<u64>() > POSTER_MAX_BYTES
+    {
+        poster_files.sort_by_key(|f| f.1);
+        let mut kept_files = 0usize;
+        let mut kept_bytes: u64 = 0;
+        for (path, _, len) in poster_files.iter().rev() {
+            if kept_files >= POSTER_MAX_FILES || kept_bytes + len > POSTER_MAX_BYTES {
+                let _ = fs::remove_file(path);
+            } else {
+                kept_files += 1;
+                kept_bytes += len;
+            }
         }
     }
 }
@@ -846,6 +931,25 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_cache_write_restricts_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = unique_dir("perms");
+        let sub = dir.join("sub");
+        let cache_file = sub.join("item.cache");
+        set_typed_cache(&cache_file, 3600, &"x".to_string());
+        assert_eq!(
+            fs::metadata(&cache_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&sub).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn test_legacy_json_cache_auto_migration_to_msgpack() {
         let dir = unique_dir("legacy_json");
@@ -884,7 +988,9 @@ mod tests {
         let loaded: Option<String> = get_typed_cache(&cache_file, 0);
 
         assert_eq!(loaded, None);
-        assert!(!cache_file.exists());
+        assert!(cache_file.exists());
+        let stale: Option<String> = get_typed_cache_stale(&cache_file, 0);
+        assert_eq!(stale, Some("secret_data".to_string()));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1026,5 +1132,14 @@ mod tests {
             resource_id: Some("res1".to_string()),
         };
         assert_eq!(min_stream_cookie_expiry(&[release]), Some(1899999999));
+    }
+
+    #[test]
+    fn test_get_provider_stream_path_in_uses_explicit_root() {
+        let root = Path::new("/tmp/custom_cache_root");
+        let path = get_provider_stream_path_in(root, ProviderKind::MovieBox, "subj_42", 1, 2);
+        assert!(path.starts_with(root));
+        assert!(path.to_string_lossy().contains("streams"));
+        assert!(path.to_string_lossy().ends_with("_1_2.cache"));
     }
 }

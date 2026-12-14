@@ -103,7 +103,12 @@ impl MovieBoxService {
         let type_clone = r#type.to_string();
         let cat_id_clone = catalog_id.to_string();
         if let Ok(Some(cached)) = tokio::task::spawn_blocking(move || {
-            crate::cache::get_addon_catalog_cache_typed(&manifest_clone, &type_clone, &cat_id_clone)
+            crate::cache::get_addon_catalog_cache_typed(
+                &manifest_clone,
+                &type_clone,
+                &cat_id_clone,
+                None,
+            )
         })
         .await
         {
@@ -131,6 +136,7 @@ impl MovieBoxService {
                 &manifest_clone,
                 &type_clone,
                 &cat_id_clone,
+                None,
                 &items_clone,
             );
         });
@@ -150,12 +156,18 @@ impl MovieBoxService {
                 .fetch_addon_catalog(manifest_url, r#type, catalog_id)
                 .await;
         }
-        let paged_id = format!("{catalog_id}_skip_{skip}");
+        let extra = format!("skip={skip}");
         let manifest_clone = manifest_url.to_string();
         let type_clone = r#type.to_string();
-        let cat_id_clone = paged_id.clone();
+        let cat_id_clone = catalog_id.to_string();
+        let extra_clone = extra.clone();
         if let Ok(Some(cached)) = tokio::task::spawn_blocking(move || {
-            crate::cache::get_addon_catalog_cache_typed(&manifest_clone, &type_clone, &cat_id_clone)
+            crate::cache::get_addon_catalog_cache_typed(
+                &manifest_clone,
+                &type_clone,
+                &cat_id_clone,
+                Some(&extra_clone),
+            )
         })
         .await
         {
@@ -163,7 +175,6 @@ impl MovieBoxService {
         }
 
         let base_url = crate::providers::addons::AddonClient::base_addon_url(manifest_url);
-        let extra = format!("skip={skip}");
         let metas = self
             .addon_client
             .fetch_catalog(&base_url, r#type, catalog_id, Some(&extra))
@@ -177,13 +188,15 @@ impl MovieBoxService {
 
         let manifest_clone = manifest_url.to_string();
         let type_clone = r#type.to_string();
-        let cat_id_clone = paged_id;
+        let cat_id_clone = catalog_id.to_string();
+        let extra_clone = extra;
         let items_clone = items.clone();
         tokio::task::spawn_blocking(move || {
             crate::cache::set_addon_catalog_cache_typed(
                 &manifest_clone,
                 &type_clone,
                 &cat_id_clone,
+                Some(&extra_clone),
                 &items_clone,
             );
         });

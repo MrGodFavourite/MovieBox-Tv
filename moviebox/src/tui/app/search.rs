@@ -360,14 +360,33 @@ impl App {
                         .ok();
                 }
                 Err(error) => {
-                    sender
-                        .send(Action::SearchFailure(
-                            context,
-                            request_id,
-                            page,
-                            error.user_message(context.provider),
-                        ))
-                        .ok();
+                    let q = query.clone();
+                    let stale = tokio::task::spawn_blocking(move || {
+                        crate::cache::get_provider_search_cache_stale(context.provider, &q, page)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(cached) = stale {
+                        sender
+                            .send(Action::SearchSuccess {
+                                context,
+                                request_id,
+                                query,
+                                page,
+                                items: cached,
+                            })
+                            .ok();
+                    } else {
+                        sender
+                            .send(Action::SearchFailure(
+                                context,
+                                request_id,
+                                page,
+                                error.user_message(context.provider),
+                            ))
+                            .ok();
+                    }
                 }
             }
         }));
@@ -484,13 +503,34 @@ impl App {
                         .ok();
                 }
                 Err(error) => {
-                    sender
-                        .send(Action::DetailsFailure(
-                            context,
-                            request_id,
-                            error.user_message(context.provider),
-                        ))
-                        .ok();
+                    let id_for_stale = id.clone();
+                    let stale = tokio::task::spawn_blocking(move || {
+                        crate::cache::get_provider_details_cache_stale(
+                            context.provider,
+                            &id_for_stale,
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(cached) = stale {
+                        sender
+                            .send(Action::DetailsSuccess(
+                                context,
+                                request_id,
+                                id,
+                                Box::new(cached),
+                            ))
+                            .ok();
+                    } else {
+                        sender
+                            .send(Action::DetailsFailure(
+                                context,
+                                request_id,
+                                error.user_message(context.provider),
+                            ))
+                            .ok();
+                    }
                 }
             }
         }));
@@ -560,7 +600,26 @@ impl App {
                         .ok();
                 }
                 Err(error) => {
-                    sender.send(Action::HomepageFailure(request_id, error)).ok();
+                    let t_stale = tab_id.clone();
+                    let stale = tokio::task::spawn_blocking(move || {
+                        crate::cache::get_homepage_cache_stale(&t_stale, page)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some((items, metrics)) = stale {
+                        sender
+                            .send(Action::HomepageSuccess {
+                                request_id,
+                                tab_id,
+                                page,
+                                items,
+                                metrics,
+                            })
+                            .ok();
+                    } else {
+                        sender.send(Action::HomepageFailure(request_id, error)).ok();
+                    }
                 }
             }
         }));

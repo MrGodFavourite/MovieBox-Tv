@@ -341,22 +341,24 @@ fn append_android_intent_extras(
     headers: &[(String, String)],
 ) {
     if let Some(sub) = subtitle {
-        cmd.arg("-e").arg("subtitles_location").arg(sub);
         cmd.arg("--eu").arg("subtitles_location").arg(sub);
-        cmd.arg("-e").arg("subs").arg(sub);
         cmd.arg("--esal").arg("subs").arg(sub);
-        cmd.arg("-e").arg("subs.enable").arg(sub);
         cmd.arg("--esal").arg("subs.enable").arg(sub);
-        cmd.arg("-e").arg("sub").arg(sub);
         cmd.arg("--eu").arg("sub").arg(sub);
         cmd.arg("-e").arg("title_subtitle").arg(sub);
     }
+    let mut header_pairs = Vec::new();
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("user-agent") {
-            cmd.arg("-e").arg("User-Agent").arg(value);
+            header_pairs.push("User-Agent".to_string());
+            header_pairs.push(value.replace(',', ""));
         } else if name.eq_ignore_ascii_case("referer") {
-            cmd.arg("-e").arg("Referer").arg(value);
+            header_pairs.push("Referer".to_string());
+            header_pairs.push(value.replace(',', ""));
         }
+    }
+    if !header_pairs.is_empty() {
+        cmd.arg("--esa").arg("headers").arg(header_pairs.join(","));
     }
 }
 

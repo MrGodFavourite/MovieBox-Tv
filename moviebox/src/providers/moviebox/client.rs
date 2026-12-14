@@ -341,6 +341,17 @@ impl MovieBoxClient {
         clear_persisted_session();
     }
 
+    fn invalidate_if_matches(&self, expected_token: &str) {
+        let mut write_guard = self.session.write().unwrap_or_else(|e| e.into_inner());
+        if write_guard
+            .as_ref()
+            .is_some_and(|session| session.token == expected_token)
+        {
+            *write_guard = None;
+            clear_persisted_session();
+        }
+    }
+
     async fn absorb_x_user(&self, headers: &reqwest::header::HeaderMap) {
         let Some(x_user_val) = headers.get("x-user") else {
             return;
@@ -411,7 +422,7 @@ impl MovieBoxClient {
             .await
         {
             Err(ScraperError::ApiStatus(401 | 403)) | Err(ScraperError::HostsExhausted) => {
-                self.invalidate_session();
+                self.invalidate_if_matches(&token);
                 let fresh_token = self.ensure_session().await?;
                 self.dispatch_request(method, path_and_query, body, Some(&fresh_token))
                     .await

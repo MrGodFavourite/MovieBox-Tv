@@ -493,6 +493,27 @@ where
         metadata.etag = header_string(&response, ETAG).or(metadata.etag);
         metadata.last_modified = header_string(&response, LAST_MODIFIED).or(metadata.last_modified);
         metadata.total = response_total.or(metadata.total);
+        if let Some(total_bytes) = metadata.total {
+            if let Some(parent) = partial.parent() {
+                if total_bytes > crate::service::FAT32_MAX_FILE_BYTES
+                    && crate::service::is_fat32_filesystem(parent)
+                {
+                    return Err(DownloadError::Io(std::io::Error::other(
+                        "File exceeds FAT32's 4 GB file size limit. Format the USB drive as exFAT or choose another folder.",
+                    )));
+                }
+                let needed = total_bytes.saturating_sub(offset);
+                if let Some(avail) = crate::service::available_disk_bytes(parent)
+                    && needed > avail
+                {
+                    return Err(DownloadError::Io(std::io::Error::other(format!(
+                        "Not enough free space on drive: need {:.2} GB, only {:.2} GB available.",
+                        needed as f64 / (1024.0 * 1024.0 * 1024.0),
+                        avail as f64 / (1024.0 * 1024.0 * 1024.0),
+                    ))));
+                }
+            }
+        }
         metadata.segments = None;
         metadata.segment_progress.clear();
         write_metadata(&metadata_path, &metadata).await?;

@@ -703,6 +703,84 @@ pub fn ensure_moviebox_subdir(path: &Path) -> PathBuf {
     }
 }
 
+pub const FAT32_MAX_FILE_BYTES: u64 = 4_294_967_295; // 4 GiB - 1 byte
+
+/// Resolves the download directory, refusing to silently fall back to internal storage
+/// when an explicit `MOVIEBOX_DOWNLOAD_DIR_FORCE` (e.g., USB drive) is configured but
+/// disconnected or unwritable.
+pub fn resolve_download_dir_checked(custom_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if let Ok(forced) = std::env::var("MOVIEBOX_DOWNLOAD_DIR_FORCE") {
+        let forced = PathBuf::from(forced);
+        if !forced.as_os_str().is_empty() {
+            if std::fs::create_dir_all(&forced).is_ok() {
+                let probe = forced.join(format!(".mb_probe_{}", std::process::id()));
+                if std::fs::write(&probe, b"ok").is_ok() {
+                    let _ = std::fs::remove_file(&probe);
+                    return Ok(ensure_moviebox_subdir(&forced));
+                }
+            }
+            return Err(format!(
+                "Download drive is disconnected or unwritable ({}). Reconnect the USB drive or pick another Download folder.",
+                crate::logging::sanitize_path(&forced)
+            ));
+        }
+    }
+    Ok(resolve_download_dir(custom_dir))
+}
+
+#[cfg(unix)]
+pub fn available_disk_bytes(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.exists() {
+            let c_path = CString::new(p.as_os_str().as_bytes()).ok()?;
+            let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } == 0 {
+                return Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64));
+            }
+            return None;
+        }
+        cur = p.parent();
+    }
+    None
+}
+
+#[cfg(not(unix))]
+pub fn available_disk_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn is_fat32_filesystem(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    const MSDOS_SUPER_MAGIC: i64 = 0x4d44;
+
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.exists() {
+            let Ok(c_path) = CString::new(p.as_os_str().as_bytes()) else {
+                return false;
+            };
+            let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } == 0 {
+                return (stat.f_type as i64) == MSDOS_SUPER_MAGIC;
+            }
+            return false;
+        }
+        cur = p.parent();
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn is_fat32_filesystem(_path: &Path) -> bool {
+    false
+}
+
 pub fn resolve_download_dir(custom_dir: Option<&Path>) -> PathBuf {
     // Android wrapper: a folder the user picked in the wrapper's menu always wins.
     if let Ok(forced) = std::env::var("MOVIEBOX_DOWNLOAD_DIR_FORCE") {

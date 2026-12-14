@@ -9,6 +9,10 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
+import android.text.format.Formatter
 import android.os.SystemClock
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
@@ -872,30 +876,195 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             .show()
     }
 
-    // ---------- download folder ----------
+    // ---------- download folder (with StorageManager USB detection) ----------
+
+    private data class DownloadChoice(
+        val label: String,
+        val primaryDir: File?,
+        val fallbackAppDir: File? = null,
+        val isRemovable: Boolean = false,
+        val freeBytes: Long = -1L
+    )
+
+    private fun resolveVolumeRoot(vol: StorageVolume): File? {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return vol.directory
+        }
+        return try {
+            val m = vol.javaClass.getMethod("getPathFile")
+            m.invoke(vol) as? File
+        } catch (_: Exception) {
+            try {
+                val m = vol.javaClass.getMethod("getPath")
+                (m.invoke(vol) as? String)?.let { File(it) }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun freeSpaceBytes(dir: File): Long {
+        var cur: File? = dir
+        while (cur != null && !cur.exists()) {
+            cur = cur.parentFile
+        }
+        val target = cur ?: return -1L
+        return try {
+            StatFs(target.absolutePath).availableBytes
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    private fun formatFreeSpace(bytes: Long): String =
+        if (bytes >= 0L) Formatter.formatShortFileSize(this, bytes) + " free" else "size unknown"
+
+    private fun probeWritable(dir: File): Boolean {
+        return try {
+            if (!dir.exists() && !dir.mkdirs()) return false
+            val probe = File(dir, ".mb_write_probe_${System.currentTimeMillis()}")
+            probe.writeText("ok")
+            val ok = probe.isFile && probe.length() > 0
+            probe.delete()
+            ok
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun saveDownloadDir(path: String?, toastNote: String? = null) {
+        if (path == null) {
+            prefs.edit().remove("download_dir").apply()
+        } else {
+            prefs.edit().putString("download_dir", path).apply()
+        }
+        restartSession()
+        val msg = toastNote ?: ("Downloads: " + (path ?: "default"))
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
 
     private fun pickDownloadFolder() {
-        val names = ArrayList<String>()
-        val paths = ArrayList<String?>()
-        names.add("Default (reset)"); paths.add(null)
+        val choices = ArrayList<DownloadChoice>()
+        choices.add(DownloadChoice("Default (reset)", null))
+
         if (hasStorage()) {
-            names.add("Downloads folder")
-            paths.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath)
-            names.add("Movies folder")
-            paths.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES).absolutePath)
+            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val dlFree = freeSpaceBytes(dl)
+            choices.add(DownloadChoice("Downloads folder (${formatFreeSpace(dlFree)})", dl, freeBytes = dlFree))
+
+            val mv = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            val mvFree = freeSpaceBytes(mv)
+            choices.add(DownloadChoice("Movies folder (${formatFreeSpace(mvFree)})", mv, freeBytes = mvFree))
         }
-        getExternalFilesDirs(null).filterNotNull().forEachIndexed { i, d ->
-            names.add(if (i == 0) "App storage (internal)" else "SD card / USB: " + d.absolutePath.substringBefore("/Android"))
-            paths.add(File(d, "Download").absolutePath)
+
+        val extAppDirs = getExternalFilesDirs(null).filterNotNull()
+        extAppDirs.firstOrNull()?.let { internalApp ->
+            val appDl = File(internalApp, "Download")
+            val free = freeSpaceBytes(internalApp)
+            choices.add(DownloadChoice("App storage (internal, ${formatFreeSpace(free)})", appDl, freeBytes = free))
         }
+
+        val seenRoots = HashSet<String>()
+        val sm = getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+        if (sm != null && Build.VERSION.SDK_INT >= 24) {
+            for (vol in sm.storageVolumes) {
+                if (!vol.isRemovable || vol.state != Environment.MEDIA_MOUNTED) continue
+                val root = resolveVolumeRoot(vol) ?: continue
+                val rootPath = root.absolutePath
+                if (!seenRoots.add(rootPath)) continue
+                val desc = vol.getDescription(this)?.takeIf { it.isNotBlank() } ?: root.name
+                val free = freeSpaceBytes(root)
+                val publicDir = File(root, "MovieBox")
+                val matchingAppDir = extAppDirs.drop(1)
+                    .firstOrNull { it.absolutePath.startsWith(rootPath) }
+                    ?.let { File(it, "Download") }
+                choices.add(
+                    DownloadChoice(
+                        label = "USB: $desc (${formatFreeSpace(free)})",
+                        primaryDir = publicDir,
+                        fallbackAppDir = matchingAppDir,
+                        isRemovable = true,
+                        freeBytes = free
+                    )
+                )
+            }
+        }
+
+        // Catch any removable external app dirs not surfaced by StorageManager
+        for (d in extAppDirs.drop(1)) {
+            val rootPath = d.absolutePath.substringBefore("/Android")
+            if (rootPath.isNotEmpty() && !seenRoots.add(rootPath)) continue
+            val free = freeSpaceBytes(d)
+            val publicDir = File(rootPath, "MovieBox")
+            choices.add(
+                DownloadChoice(
+                    label = "USB / SD: ${File(rootPath).name} (${formatFreeSpace(free)})",
+                    primaryDir = publicDir,
+                    fallbackAppDir = File(d, "Download"),
+                    isRemovable = true,
+                    freeBytes = free
+                )
+            )
+        }
+
+        val labels = choices.map { it.label }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Download folder")
-            .setItems(names.toTypedArray()) { _, i ->
-                val p = paths[i]
-                if (p == null) prefs.edit().remove("download_dir").apply()
-                else prefs.edit().putString("download_dir", p).apply()
-                restartSession()
-                Toast.makeText(this, "Downloads: " + (p ?: "default"), Toast.LENGTH_LONG).show()
+            .setItems(labels) { _, i ->
+                val choice = choices[i]
+                val primary = choice.primaryDir
+                if (primary == null) {
+                    saveDownloadDir(null)
+                    return@setItems
+                }
+                if (probeWritable(primary)) {
+                    if (choice.isRemovable) {
+                        val freeNote = formatFreeSpace(choice.freeBytes)
+                        AlertDialog.Builder(this)
+                            .setTitle("USB download folder ready")
+                            .setMessage(
+                                "Saving to ${primary.absolutePath} ($freeNote).\n\n" +
+                                    "Note: FAT32 USB drives cannot store single files larger than 4 GB. " +
+                                    "If the drive is unplugged, downloads will pause instead of switching to internal storage."
+                            )
+                            .setPositiveButton("Use this folder") { _, _ ->
+                                saveDownloadDir(primary.absolutePath)
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    } else {
+                        saveDownloadDir(primary.absolutePath)
+                    }
+                    return@setItems
+                }
+
+                val fallback = choice.fallbackAppDir
+                if (fallback != null && probeWritable(fallback)) {
+                    val freeNote = formatFreeSpace(choice.freeBytes)
+                    AlertDialog.Builder(this)
+                        .setTitle("Using app folder on USB drive")
+                        .setMessage(
+                            "Android blocked writing to the public MovieBox folder on this drive.\n\n" +
+                                "Fallback folder: ${fallback.absolutePath} ($freeNote).\n\n" +
+                                "Warning: Uninstalling MovieBox will delete files in this folder. " +
+                                "FAT32 drives also have a 4 GB per-file limit."
+                        )
+                        .setPositiveButton("Use app folder") { _, _ ->
+                            saveDownloadDir(fallback.absolutePath)
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                    return@setItems
+                }
+
+                AlertDialog.Builder(this)
+                    .setTitle("Folder not writable")
+                    .setMessage(
+                        "MovieBox could not write to ${primary.absolutePath}. " +
+                            "Check storage permissions or try another folder."
+                    )
+                    .setPositiveButton("OK", null)
+                    .show()
             }
             .show()
     }

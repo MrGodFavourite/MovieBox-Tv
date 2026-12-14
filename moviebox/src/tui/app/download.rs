@@ -59,7 +59,20 @@ impl App {
             .unwrap_or("mp4")
             .to_ascii_lowercase();
 
-        let base_dir = crate::service::resolve_download_dir(self.state.download_dir.as_deref());
+        let base_dir = match crate::service::resolve_download_dir_checked(self.state.download_dir.as_deref()) {
+            Ok(dir) => dir,
+            Err(err) => {
+                self.state.is_waiting_for_download_stream = false;
+                self.state.download_queue.clear();
+                self.state.download_queue_total = 0;
+                self.state.notify(
+                    NotificationKind::Warning,
+                    "Download paused",
+                    err,
+                );
+                return;
+            }
+        };
         let (target_dir, base_name) = crate::download::resolve_media_target(
             &base_dir,
             &safe_title,
@@ -775,8 +788,22 @@ impl App {
                     let clean_title = crate::providers::moviebox::clean_moviebox_title(raw_title);
                     let safe_title = crate::download::safe_file_stem(clean_title);
 
-                    let base_dir =
-                        crate::service::resolve_download_dir(self.state.download_dir.as_deref());
+                    let base_dir = match crate::service::resolve_download_dir_checked(
+                        self.state.download_dir.as_deref(),
+                    ) {
+                        Ok(dir) => dir,
+                        Err(err) => {
+                            self.state.is_waiting_for_download_stream = false;
+                            self.state.download_queue.clear();
+                            self.state.download_queue_total = 0;
+                            self.state.notify(
+                                NotificationKind::Warning,
+                                "Download paused",
+                                err,
+                            );
+                            return None;
+                        }
+                    };
                     let (target_dir, base_name) = crate::download::resolve_media_target(
                         &base_dir,
                         &safe_title,

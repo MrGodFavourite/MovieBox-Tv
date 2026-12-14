@@ -38,7 +38,11 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
+import android.content.ComponentCallbacks2
+import android.util.Log
+import java.util.ArrayDeque
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -66,10 +70,28 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private var menuDialog: AlertDialog? = null
     private var tvInputDialog: AlertDialog? = null
     private var tvInputDismissedByApp = false
+    private data class PosterSlot(
+        val left: Int,
+        val top: Int,
+        val width: Int,
+        val height: Int,
+        val path: String
+    )
+
+    private class ActivePoster(
+        val view: ImageView,
+        var slot: PosterSlot,
+        var cacheKey: String? = null,
+        var job: Future<*>? = null
+    )
+
     private var posterRenderGen = 0L
-    private val posterExecutor = Executors.newSingleThreadExecutor()
+    private val posterParseExecutor = Executors.newSingleThreadExecutor()
+    private val posterDecodeExecutor = Executors.newFixedThreadPool(2)
+    private val activePosters = ArrayList<ActivePoster>()
+    private val posterViewPool = ArrayDeque<ImageView>()
     private val bitmapCache = object : LruCache<String, Bitmap>(
-        (Runtime.getRuntime().maxMemory() / 1024 / 12).toInt().coerceIn(4 * 1024, 24 * 1024)
+        (Runtime.getRuntime().maxMemory() / 1024 / 10).toInt().coerceIn(6 * 1024, 32 * 1024)
     ) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
@@ -309,56 +331,124 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
 
     // ---------- native HD poster overlay ----------
 
+    private fun quantizeDim(px: Int, maxPx: Int): Int {
+        val clamped = px.coerceIn(64, maxPx.coerceAtLeast(64))
+        return ((clamped + 31) / 32) * 32
+    }
+
+    private fun posterCacheKey(path: String, reqW: Int, reqH: Int): String {
+        val dm = resources.displayMetrics
+        val bw = quantizeDim(reqW, dm.widthPixels)
+        val bh = quantizeDim(reqH, dm.heightPixels)
+        return "$path@${bw}x$bh"
+    }
+
     private fun decodeScaledBitmap(path: String, reqW: Int, reqH: Int): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            val dm = resources.displayMetrics
+            val targetW = reqW.coerceIn(64, dm.widthPixels.coerceAtLeast(64))
+            val targetH = reqH.coerceIn(64, dm.heightPixels.coerceAtLeast(64))
+
             var sample = 1
-            val targetW = reqW.coerceIn(120, 640)
-            val targetH = reqH.coerceIn(160, 960)
-            while (bounds.outWidth / (sample * 2) >= targetW && bounds.outHeight / (sample * 2) >= targetH) {
+            while (srcW / (sample * 2) >= targetW && srcH / (sample * 2) >= targetH) {
                 sample *= 2
             }
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inScaled = false
             }
-            BitmapFactory.decodeFile(path, opts)
+            val raw = BitmapFactory.decodeFile(path, opts) ?: return null
+            val finalBmp = if (raw.width > targetW * 3 / 2 && raw.height > targetH * 3 / 2) {
+                val scale = minOf(targetW.toFloat() / raw.width, targetH.toFloat() / raw.height)
+                val sw = (raw.width * scale).toInt().coerceAtLeast(1)
+                val sh = (raw.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(raw, sw, sh, true)
+                if (scaled !== raw) raw.recycle()
+                scaled
+            } else {
+                raw
+            }
+            Log.d(
+                "MovieBoxPosters",
+                "file=${File(path).name} src=${srcW}x${srcH} sample=$sample dec=${finalBmp.width}x${finalBmp.height} view=${reqW}x${reqH}"
+            )
+            finalBmp
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun updatePosters() {
-        posterRenderGen++
-        val gen = posterRenderGen
-        if (!postersFile.exists()) {
-            posterOverlay.removeAllViews()
-            return
+    private fun acquirePosterView(radiusPx: Float): ImageView {
+        val recycled = posterViewPool.pollFirst()
+        if (recycled != null) {
+            recycled.setImageDrawable(null)
+            return recycled
         }
+        return ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isClickable = false
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                }
+            }
+        }
+    }
+
+    private fun clearAllPosters() {
+        posterRenderGen++
+        for (item in activePosters) {
+            item.job?.cancel(true)
+            item.view.setImageDrawable(null)
+            posterOverlay.removeView(item.view)
+            if (posterViewPool.size < 24) posterViewPool.addLast(item.view)
+        }
+        activePosters.clear()
+    }
+
+    private fun updatePosters() {
         val tw = terminalView.width
         val th = terminalView.height
         if (tw <= 0 || th <= 0) return
+        val gen = ++posterRenderGen
+        val file = postersFile
+
+        posterParseExecutor.execute {
+            val slots = parsePosterSlots(file, tw, th)
+            handler.post {
+                if (gen == posterRenderGen) {
+                    applyPosterSlots(slots, gen)
+                }
+            }
+        }
+    }
+
+    private fun parsePosterSlots(file: File, tw: Int, th: Int): List<PosterSlot> {
+        if (!file.exists()) return emptyList()
         val lines = try {
-            postersFile.readLines()
+            file.readLines()
         } catch (_: Exception) {
-            return
+            return emptyList()
         }
-        if (lines.isEmpty()) {
-            posterOverlay.removeAllViews()
-            return
-        }
+        if (lines.size <= 1) return emptyList()
         val grid = lines[0].split("\t")
         val cols = grid.getOrNull(0)?.toIntOrNull() ?: 0
         val rows = grid.getOrNull(1)?.toIntOrNull() ?: 0
-        posterOverlay.removeAllViews()
-        if (cols <= 0 || rows <= 0 || lines.size <= 1) return
+        if (cols <= 0 || rows <= 0) return emptyList()
 
         val cellW = tw.toFloat() / cols
         val cellH = th.toFloat() / rows
-        val radiusPx = dp(6).toFloat()
-
+        val result = ArrayList<PosterSlot>(lines.size - 1)
         for (i in 1 until lines.size) {
             val parts = lines[i].split("\t", limit = 5)
             if (parts.size < 5) continue
@@ -368,44 +458,104 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             val h = parts[3].toIntOrNull() ?: continue
             val path = parts[4]
             if (w <= 0 || h <= 0 || path.isEmpty()) continue
+            result.add(
+                PosterSlot(
+                    left = (x * cellW).toInt(),
+                    top = (y * cellH).toInt(),
+                    width = (w * cellW).toInt().coerceAtLeast(1),
+                    height = (h * cellH).toInt().coerceAtLeast(1),
+                    path = path
+                )
+            )
+        }
+        return result
+    }
 
-            val pxLeft = (x * cellW).toInt()
-            val pxTop = (y * cellH).toInt()
-            val pxW = (w * cellW).toInt().coerceAtLeast(1)
-            val pxH = (h * cellH).toInt().coerceAtLeast(1)
+    private fun applyPosterSlots(slots: List<PosterSlot>, gen: Long) {
+        if (slots.isEmpty()) {
+            clearAllPosters()
+            return
+        }
+        val radiusPx = dp(6).toFloat()
+        val reusableByPath = HashMap<String, ArrayDeque<ActivePoster>>()
+        for (active in activePosters) {
+            reusableByPath.getOrPut(active.slot.path) { ArrayDeque() }.addLast(active)
+        }
+        val nextActive = ArrayList<ActivePoster>(slots.size)
 
-            val iv = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                isFocusable = false
-                isFocusableInTouchMode = false
-                isClickable = false
-                clipToOutline = true
-                outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-                    }
+        for (slot in slots) {
+            val key = posterCacheKey(slot.path, slot.width, slot.height)
+            val existing = reusableByPath[slot.path]?.pollFirst()
+            val item = if (existing != null) {
+                val lp = existing.view.layoutParams as FrameLayout.LayoutParams
+                if (lp.width != slot.width || lp.height != slot.height ||
+                    lp.leftMargin != slot.left || lp.topMargin != slot.top
+                ) {
+                    lp.width = slot.width
+                    lp.height = slot.height
+                    lp.leftMargin = slot.left
+                    lp.topMargin = slot.top
+                    existing.view.layoutParams = lp
                 }
-            }
-            val lp = FrameLayout.LayoutParams(pxW, pxH).apply {
-                leftMargin = pxLeft
-                topMargin = pxTop
-            }
-            posterOverlay.addView(iv, lp)
-
-            val cached = bitmapCache.get(path)
-            if (cached != null) {
-                iv.setImageBitmap(cached)
+                existing.slot = slot
+                existing
             } else {
-                posterExecutor.execute {
-                    val bmp = decodeScaledBitmap(path, pxW, pxH) ?: return@execute
-                    bitmapCache.put(path, bmp)
-                    handler.post {
-                        if (gen == posterRenderGen) {
-                            iv.setImageBitmap(bmp)
+                val iv = acquirePosterView(radiusPx)
+                val lp = FrameLayout.LayoutParams(slot.width, slot.height).apply {
+                    leftMargin = slot.left
+                    topMargin = slot.top
+                }
+                posterOverlay.addView(iv, lp)
+                ActivePoster(iv, slot)
+            }
+
+            if (item.cacheKey != key) {
+                item.job?.cancel(true)
+                item.job = null
+                val cached = bitmapCache.get(key)
+                if (cached != null) {
+                    item.cacheKey = key
+                    item.view.setImageBitmap(cached)
+                } else {
+                    if (existing == null) item.view.setImageDrawable(null)
+                    item.cacheKey = null
+                    item.job = posterDecodeExecutor.submit {
+                        if (Thread.currentThread().isInterrupted) return@submit
+                        val bmp = decodeScaledBitmap(slot.path, slot.width, slot.height) ?: return@submit
+                        bitmapCache.put(key, bmp)
+                        handler.post {
+                            if (gen == posterRenderGen && item.slot.path == slot.path) {
+                                item.cacheKey = key
+                                item.job = null
+                                item.view.setImageBitmap(bmp)
+                            }
                         }
                     }
                 }
             }
+            nextActive.add(item)
+        }
+
+        for (queue in reusableByPath.values) {
+            while (queue.isNotEmpty()) {
+                val stale = queue.removeFirst()
+                stale.job?.cancel(true)
+                stale.view.setImageDrawable(null)
+                posterOverlay.removeView(stale.view)
+                if (posterViewPool.size < 24) posterViewPool.addLast(stale.view)
+            }
+        }
+        activePosters.clear()
+        activePosters.addAll(nextActive)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> bitmapCache.evictAll()
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ->
+                bitmapCache.trimToSize(bitmapCache.maxSize() / 2)
         }
     }
 
@@ -535,7 +685,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     }
 
     private fun restartSession(restore: Boolean = false) {
-        posterOverlay.removeAllViews()
+        clearAllPosters()
         postersFile.delete()
         session?.finishIfRunning()
         if (restore) restoreSettings()
@@ -921,7 +1071,9 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         handler.removeCallbacks(pollForPlayRequest)
         stopKeepAlive()
         if (isFinishing) {
-            posterExecutor.shutdownNow()
+            clearAllPosters()
+            posterParseExecutor.shutdownNow()
+            posterDecodeExecutor.shutdownNow()
             backupSettings()
             session?.finishIfRunning()
             super.onDestroy()
@@ -1083,7 +1235,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     }
     override fun onSessionFinished(finishedSession: TerminalSession) {
         // Keep the screen open so any error message stays readable. Press Back to leave.
-        posterOverlay.removeAllViews()
+        clearAllPosters()
         sessionDone = true
         if (finishedSession.exitStatus == 0) {
             finish() // normal exit after "Press Back again to exit"

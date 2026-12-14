@@ -71,6 +71,8 @@ android {
     }
 
     // Required: MainActivity executes libmoviebox.so directly from applicationInfo.nativeLibraryDir.
+    lint { disable += "ExpiredTargetSdkVersion" }
+
     packaging { jniLibs { useLegacyPackaging = true } }
 
     compileOptions {

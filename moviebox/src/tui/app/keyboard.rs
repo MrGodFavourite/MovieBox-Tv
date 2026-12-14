@@ -1335,7 +1335,17 @@ impl App {
                                 && !self.state.player_picker_popup
                                 && !self.state.is_download_subtitle_popup
                             {
-                                self.action_sender.send(Action::BackTabPane).ok();
+                                if self.state.details_pane
+                                    == crate::tui::state::DetailsPane::Streams
+                                    && crate::tui::screens::details::addon_filter_bar_visible(
+                                        &self.state,
+                                    )
+                                    && self.state.addon_stream_filter.is_some()
+                                {
+                                    self.state.cycle_addon_filter(false);
+                                } else {
+                                    self.action_sender.send(Action::BackTabPane).ok();
+                                }
                             }
                         }
                         KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('L') => {
@@ -1343,7 +1353,16 @@ impl App {
                                 && !self.state.player_picker_popup
                                 && !self.state.is_download_subtitle_popup
                             {
-                                self.action_sender.send(Action::TabPane).ok();
+                                if self.state.details_pane
+                                    == crate::tui::state::DetailsPane::Streams
+                                    && crate::tui::screens::details::addon_filter_bar_visible(
+                                        &self.state,
+                                    )
+                                {
+                                    self.state.cycle_addon_filter(true);
+                                } else {
+                                    self.action_sender.send(Action::TabPane).ok();
+                                }
                             }
                         }
                         KeyCode::Enter => {
@@ -1359,9 +1378,13 @@ impl App {
                                     }
                                     crate::tui::state::DetailsPane::Seasons => {
                                         self.trigger_episode_fetch();
+                                        self.state.details_pane =
+                                            crate::tui::state::DetailsPane::Episodes;
                                     }
                                     crate::tui::state::DetailsPane::Episodes => {
                                         self.trigger_episode_fetch();
+                                        self.state.details_pane =
+                                            crate::tui::state::DetailsPane::Streams;
                                     }
                                     crate::tui::state::DetailsPane::Languages => {
                                         let idx =

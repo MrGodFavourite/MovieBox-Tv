@@ -678,6 +678,15 @@ impl App {
                             let current = self.state.resource_list_state.selected().unwrap_or(0);
                             if current > 0 {
                                 self.state.resource_list_state.select(Some(current - 1));
+                            } else if !self.state.available_seasons.is_empty() {
+                                self.state.details_pane = crate::tui::state::DetailsPane::Episodes;
+                            } else if self
+                                .state
+                                .selected_details
+                                .as_ref()
+                                .is_some_and(|details| details.has_languages())
+                            {
+                                self.state.details_pane = crate::tui::state::DetailsPane::Languages;
                             }
                         }
                         crate::tui::state::DetailsPane::Seasons => {
@@ -829,6 +838,8 @@ impl App {
                                 self.state.season_list_state.select(Some(current + 1));
                                 self.state.episode_list_state.select(Some(0));
                                 self.trigger_episode_fetch();
+                            } else {
+                                self.state.details_pane = crate::tui::state::DetailsPane::Streams;
                             }
                         }
                         crate::tui::state::DetailsPane::Episodes => {
@@ -840,6 +851,9 @@ impl App {
                                     if current + 1 < ep_numbers.len() {
                                         self.state.episode_list_state.select(Some(current + 1));
                                         self.trigger_episode_fetch();
+                                    } else {
+                                        self.state.details_pane =
+                                            crate::tui::state::DetailsPane::Streams;
                                     }
                                 }
                             }

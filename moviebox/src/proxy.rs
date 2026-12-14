@@ -989,7 +989,6 @@ async fn fetch_range_chunk(
     start: usize,
     end: usize,
 ) -> Result<Vec<u8>, reqwest::Error> {
-    let mut last_err = None;
     for attempt in 0..4u32 {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(300 * u64::from(attempt))).await;
@@ -1012,11 +1011,13 @@ async fn fetch_range_chunk(
                 proxy_log(&format!(
                     "range {start}-{end} attempt {attempt} failed for {url}: {e:?}"
                 ));
-                last_err = Some(e);
+                if attempt == 3 {
+                    return Err(e);
+                }
             }
         }
     }
-    Err(last_err.expect("at least one attempt ran"))
+    unreachable!("loop always returns on attempt 3")
 }
 
 /// Streams a segment that is not cached to the player while it downloads: the first bytes

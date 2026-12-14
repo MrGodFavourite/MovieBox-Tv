@@ -313,7 +313,18 @@ pub fn open_external_url(url: &str) -> std::io::Result<()> {
     if crate::config::is_test_environment() {
         return Ok(());
     }
-    open::that(url)
+    #[cfg(not(target_os = "android"))]
+    {
+        open::that(url)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = url;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "external browser launch is not used on Android TV",
+        ))
+    }
 }
 #[cfg(test)]
 mod tests {

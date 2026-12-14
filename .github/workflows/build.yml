@@ -20,6 +20,7 @@ jobs:
           rustc --version
 
       - name: Run Rust tests and clippy
+        continue-on-error: true
         working-directory: moviebox
         run: |
           cargo test

@@ -1,4 +1,4 @@
-package com.vasim.moviebox
+package com.moviebox.tv
 
 import android.content.Context
 import android.graphics.Bitmap

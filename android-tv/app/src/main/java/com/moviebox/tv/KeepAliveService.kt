@@ -1,4 +1,4 @@
-package com.vasim.moviebox
+package com.moviebox.tv
 
 import android.app.Notification
 import android.app.NotificationChannel

@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.vasim.moviebox"
+    namespace = "com.moviebox.tv"
     compileSdk = 34
 
     defaultConfig {

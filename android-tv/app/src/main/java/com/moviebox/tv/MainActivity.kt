@@ -1,4 +1,4 @@
-package com.vasim.moviebox
+package com.moviebox.tv
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -568,7 +568,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         env["MOVIEBOX_DATA_DIR"] = File(filesDir, "data").absolutePath
         env["MOVIEBOX_CACHE_DIR"] = File(cacheDir, "moviebox").absolutePath
         // Downloads go to the app's own storage folder on the device (no permission needed):
-        // Android/data/com.vasim.moviebox/files/Download/MovieBox-TUI
+        // Android/data/<applicationId>/files/Download/MovieBox-TUI
         val appDl = (getExternalFilesDir("Download") ?: File(filesDir, "Download")).apply { mkdirs() }
         val publicDl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val chosen = prefs.getString("download_dir", null)

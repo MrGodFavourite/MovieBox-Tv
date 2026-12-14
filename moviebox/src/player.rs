@@ -192,7 +192,16 @@ pub fn command(
             max_height,
         ),
         PlayerKind::Vlc => vlc_command(url, subtitle, headers, window, resume_seconds, max_height),
-        PlayerKind::AndroidIntent => android_intent_command(url, subtitle, headers),
+        PlayerKind::AndroidIntent => {
+            let mut cmd = android_intent_command(url, subtitle, headers);
+            if let Some((provider, subject_id, season, episode)) = tracker
+                && let Some(state_file) =
+                    tracker::state_file_path(provider, subject_id, season, episode)
+            {
+                cmd.env("MOVIEBOX_PLAYBACK_STATE_FILE", state_file);
+            }
+            cmd
+        }
     }
 }
 

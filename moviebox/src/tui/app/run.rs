@@ -153,6 +153,8 @@ impl App {
                 self.state.dirty = false;
             }
 
+            events.set_tick_active(self.needs_tick());
+
             tokio::select! {
                 Some(action) = events.next() => {
                     if let Some(quit) = self.handle_action(action).await {
@@ -386,6 +388,20 @@ impl App {
                 "MovieBox-Tui — Details".to_string()
             }
         }
+    }
+
+    fn needs_tick(&self) -> bool {
+        self.state.is_loading
+            || self.state.tick_count < 15
+            || !self.state.notifications.is_empty()
+            || self.state.status_timer > 0
+            || self.state.last_resize_time.is_some()
+            || self.state.pending_preview_fetch.is_some()
+            || self.state.pending_episode_fetch.is_some()
+            || (self.state.input_mode == InputMode::Editing
+                && self.state.active_screen == Screen::Home
+                && self.state.search_query.as_str().trim()
+                    != self.state.last_suggest_query.as_str())
     }
 
     pub async fn handle_action(&mut self, action: Action) -> Option<()> {

@@ -10,22 +10,25 @@ impl App {
                 self.state.tick_count = self.state.tick_count.wrapping_add(1);
                 self.tick_torrent_notice();
                 if !self.state.notifications.is_empty() {
-                    needs_redraw = true;
+                    let before = self.state.notifications.len();
                     self.state.expire_notifications();
+                    if self.state.notifications.len() != before {
+                        needs_redraw = true;
+                    }
                 }
                 if self.state.status_timer > 0 {
-                    needs_redraw = true;
                     self.state.status_timer -= 1;
                     if self.state.status_timer == 0 {
                         self.state.status_message.clear();
+                        needs_redraw = true;
                     }
                 }
                 if let Some((time, _, _)) = self.state.last_resize_time {
-                    needs_redraw = true;
                     if time.elapsed() >= std::time::Duration::from_millis(300) {
                         self.state.last_resize_time = None;
                         self.state.clear_terminal_before_draw = true;
                         self.state.clear_poster_protocols();
+                        needs_redraw = true;
                     }
                 }
                 if let Some(id) = self.state.pending_preview_fetch.clone() {

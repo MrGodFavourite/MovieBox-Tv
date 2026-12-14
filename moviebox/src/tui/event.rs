@@ -1,16 +1,26 @@
 use crate::tui::action::Action;
 use crossterm::event::{Event as CrosstermEvent, KeyEventKind};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 pub struct EventHandler {
     receiver: mpsc::Receiver<Action>,
+    tick_active: Arc<AtomicBool>,
+    tick_wake: Arc<Notify>,
 }
 
 impl EventHandler {
     pub fn new(tick_rate: Duration) -> Self {
         let (sender, receiver) = mpsc::channel(128);
         let event_sender = sender.clone();
+        let tick_active = Arc::new(AtomicBool::new(true));
+        let tick_wake = Arc::new(Notify::new());
+        let tick_active_bg = Arc::clone(&tick_active);
+        let tick_wake_bg = Arc::clone(&tick_wake);
 
         tokio::spawn({
             let signal_sender = sender.clone();
@@ -45,16 +55,21 @@ impl EventHandler {
 
         tokio::spawn(async move {
             let mut tick_interval = tokio::time::interval(tick_rate);
+            tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut reader = crossterm::event::EventStream::new();
             use futures::StreamExt;
 
             loop {
+                let active = tick_active_bg.load(Ordering::Relaxed);
                 tokio::select! {
-                    _ = tick_interval.tick() => {
+                    _ = tick_interval.tick(), if active => {
                         if event_sender.is_closed() {
                             break;
                         }
                         let _ = event_sender.try_send(Action::Tick);
+                    }
+                    _ = tick_wake_bg.notified(), if !active => {
+                        tick_interval.reset();
                     }
                     event_opt = reader.next() => {
                         let Some(event) = event_opt else { break; };
@@ -105,7 +120,18 @@ impl EventHandler {
             }
         });
 
-        Self { receiver }
+        Self {
+            receiver,
+            tick_active,
+            tick_wake,
+        }
+    }
+
+    pub fn set_tick_active(&self, active: bool) {
+        let prev = self.tick_active.swap(active, Ordering::Relaxed);
+        if active && !prev {
+            self.tick_wake.notify_one();
+        }
     }
 
     pub async fn next(&mut self) -> Option<Action> {

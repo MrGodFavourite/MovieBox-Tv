@@ -227,7 +227,7 @@ impl MovieBoxClient {
             .build()
             .unwrap_or_default();
 
-        let cfg_region = crate::config::load_config().moviebox_region;
+        let cfg_region = crate::config::load().moviebox_region;
         let initial_region = crate::config::resolved_moviebox_region(cfg_region.as_deref());
         let (user_agent, client_info) =
             crate::providers::moviebox::crypto::generate_client_info_and_ua_for_region(

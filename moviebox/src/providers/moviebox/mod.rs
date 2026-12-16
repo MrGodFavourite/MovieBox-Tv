@@ -980,27 +980,41 @@ mod tests {
 
     #[test]
     fn test_sort_releases_prefers_h264_over_h265_at_same_resolution() {
-        let mut h265 = Release::new("Movie 1080p HEVC");
-        h265.resolution = Some("1080p".to_string());
-        h265.codec = Some("H.265".to_string());
-        h265.size_bytes = Some(2_000_000);
-        h265.mirrors.push(SourceMirror {
-            label: "1080p H.265".to_string(),
-            resolver_url: "https://cdn.example.com/hevc.mp4".to_string(),
-            headers: vec![],
-            direct_file: true,
-        });
+        let h265 = Release {
+            provider: ProviderKind::MovieBox,
+            filename: "Movie 1080p HEVC".to_string(),
+            quality: Some("1080p".to_string()),
+            codec: Some("H.265".to_string()),
+            language: None,
+            size_bytes: Some(2_000_000),
+            season: None,
+            episode: None,
+            mirrors: vec![SourceMirror {
+                label: "1080p H.265".to_string(),
+                resolver_url: "https://cdn.example.com/hevc.mp4".to_string(),
+                headers: vec![],
+                direct_file: true,
+            }],
+            resource_id: None,
+        };
 
-        let mut h264 = Release::new("Movie 1080p H264");
-        h264.resolution = Some("1080p".to_string());
-        h264.codec = Some("H.264".to_string());
-        h264.size_bytes = Some(1_500_000);
-        h264.mirrors.push(SourceMirror {
-            label: "1080p H.264".to_string(),
-            resolver_url: "https://cdn.example.com/avc.mp4".to_string(),
-            headers: vec![],
-            direct_file: true,
-        });
+        let h264 = Release {
+            provider: ProviderKind::MovieBox,
+            filename: "Movie 1080p H264".to_string(),
+            quality: Some("1080p".to_string()),
+            codec: Some("H.264".to_string()),
+            language: None,
+            size_bytes: Some(1_500_000),
+            season: None,
+            episode: None,
+            mirrors: vec![SourceMirror {
+                label: "1080p H.264".to_string(),
+                resolver_url: "https://cdn.example.com/avc.mp4".to_string(),
+                headers: vec![],
+                direct_file: true,
+            }],
+            resource_id: None,
+        };
 
         let mut releases = vec![h265, h264];
         sort_releases(&mut releases);

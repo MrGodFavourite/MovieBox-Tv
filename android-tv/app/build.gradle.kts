@@ -70,10 +70,23 @@ android {
         }
     }
 
+    buildFeatures {
+        compose = true
+    }
+
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
+    }
+
     // Required: MainActivity executes libmoviebox.so directly from applicationInfo.nativeLibraryDir.
     lint { disable += "ExpiredTargetSdkVersion" }
 
-    packaging { jniLibs { useLegacyPackaging = true } }
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -86,4 +99,26 @@ dependencies {
     val termuxVer = "v0.118.0"
     implementation("com.github.termux.termux-app:terminal-view:$termuxVer")
     implementation("com.github.termux.termux-app:terminal-emulator:$termuxVer")
+
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.0")
+
+    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+    implementation(composeBom)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+
+    val media3Ver = "1.4.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Ver")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Ver")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Ver")
+    implementation("androidx.media3:media3-ui:$media3Ver")
+
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
+    implementation("com.squareup.moshi:moshi-kotlin:1.15.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }

@@ -123,6 +123,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             onPickPlayer = { player.pickPlayer(null) },
             onAdjustTextSize = { delta -> setTextSize(textPx + delta) },
             onRestartSession = { restartSession() },
+            onOpenLiveTv = ::openLiveTv,
             onExitApp = { finish() }
         )
         input = InputController(
@@ -133,7 +134,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             onBack = ::handleBack,
             onShowMenu = { dialogs.showMenu() },
             onShowKeyboard = ::showKeyboard,
-            onShowTypeDialog = { dialogs.showTypeDialog() }
+            onShowTypeDialog = { dialogs.showTypeDialog() },
+            onOpenLiveTv = ::openLiveTv
         )
 
         if (!isTv) {
@@ -174,6 +176,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
 
     private fun send(s: String) {
         session?.write(s)
+    }
+
+    private fun openLiveTv() {
+        startActivity(Intent(this, LiveTvActivity::class.java))
     }
 
     private fun showKeyboard() {
@@ -350,6 +356,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             dialogs.showTypeDialog()
             return true
         }
+        if (keyCode == KeyEvent.KEYCODE_TV || keyCode == KeyEvent.KEYCODE_GUIDE || keyCode == KeyEvent.KEYCODE_PROG_GREEN) {
+            openLiveTv()
+            return true
+        }
         return false
     }
 
@@ -371,6 +381,9 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     override fun onTitleChanged(changedSession: TerminalSession) {
         val title = changedSession.title ?: return
         when {
+            title == "mb:livetv" -> handler.post {
+                openLiveTv()
+            }
             title == "mb:kbd:on" -> handler.post {
                 kbdShown = true
                 if (isTvDevice) dialogs.showTvInputDialog() else showKeyboard()

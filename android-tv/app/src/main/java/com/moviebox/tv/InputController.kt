@@ -21,7 +21,8 @@ class InputController(
     private val onBack: () -> Unit,
     private val onShowMenu: () -> Unit,
     private val onShowKeyboard: () -> Unit,
-    private val onShowTypeDialog: () -> Unit
+    private val onShowTypeDialog: () -> Unit,
+    private val onOpenLiveTv: () -> Unit
 ) {
     private var lastKeyAt = 0L
     private var okDown = false
@@ -123,6 +124,7 @@ class InputController(
             "/" to { send("/") },
             "Kbd" to onShowKeyboard,
             "Type" to onShowTypeDialog,
+            "Live TV" to onOpenLiveTv,
             "Menu" to onShowMenu
         )
         for ((label, action) in keys) {

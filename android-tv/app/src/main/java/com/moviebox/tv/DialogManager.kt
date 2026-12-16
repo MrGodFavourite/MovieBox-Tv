@@ -45,6 +45,7 @@ class DialogManager(
     private val onPickPlayer: () -> Unit,
     private val onAdjustTextSize: (Int) -> Unit,
     private val onRestartSession: () -> Unit,
+    private val onOpenLiveTv: () -> Unit,
     private val onExitApp: () -> Unit
 ) {
     private var menuDialog: AlertDialog? = null
@@ -475,7 +476,8 @@ class DialogManager(
         addAction("Watch history") { send("/history\r") }
         addAction("Favorites") { send("/favorites\r") }
         addAction("Addons / TV sources") { send("/config\r") }
-        addAction("Live TV") { send("/list\r") }
+        addAction("Live TV") { onOpenLiveTv() }
+        addAction("Live TV (TUI / M3U)") { send("/list\r") }
         addAction("Live TV sources") { send("/list sources\r") }
         addAction("Refresh channels") { send("/list refresh\r") }
 

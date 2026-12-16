@@ -9,13 +9,13 @@ val cargoVersion: String = run {
     val match = Regex("""(?m)^version\s*=\s*"([^"]+)"""").find(cargoToml)
     match?.groupValues?.get(1) ?: "0.1.31"
 }
+val ciRunNumber: Int = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
 val derivedVersionCode: Int = run {
     val parts = cargoVersion.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
     val semverCode = (parts.getOrElse(0) { 0 } * 10000) +
         (parts.getOrElse(1) { 0 } * 100) +
         parts.getOrElse(2) { 0 }
-    val ciRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    maxOf(semverCode, ciRun, 1)
+    maxOf(semverCode * 1000 + ciRunNumber, 1)
 }
 
 android {
@@ -28,6 +28,7 @@ android {
         targetSdk = 28
         versionCode = derivedVersionCode
         versionName = cargoVersion
+        buildConfigField("int", "RELEASE_RUN_NUMBER", ciRunNumber.toString())
     }
 
     // Signing: the key and password come from GitHub Secrets (never stored in the repo).
@@ -72,6 +73,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

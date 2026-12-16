@@ -38,6 +38,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private lateinit var player: PlayerBridge
     private lateinit var input: InputController
     private lateinit var dialogs: DialogManager
+    private lateinit var updater: UpdateManager
     private lateinit var postersFile: File
 
     private val handler = Handler(Looper.getMainLooper())
@@ -110,6 +111,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         posters = PosterManager(this, posterOverlay, postersFile, handler, palette::dp)
         backup = BackupManager(filesDir, prefs, ::hasStorage, ioExecutor)
         player = PlayerBridge(this, filesDir, prefs, palette, handler, ioExecutor, ::send)
+        updater = UpdateManager(this, prefs, palette, handler, ioExecutor)
         dialogs = DialogManager(
             activity = this,
             prefs = prefs,
@@ -124,6 +126,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             onAdjustTextSize = { delta -> setTextSize(textPx + delta) },
             onRestartSession = { restartSession() },
             onOpenLiveTv = ::openLiveTv,
+            onCheckUpdates = { updater.checkForUpdates(manual = true) },
             onExitApp = { finish() }
         )
         input = InputController(
@@ -168,6 +171,9 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         }
 
         askStoragePermission()
+        handler.postDelayed({
+            if (!isFinishing && !isDestroyed) updater.checkForUpdates(manual = false)
+        }, 3000L)
         if (!prefs.getBoolean("hint_shown", false)) {
             prefs.edit().putBoolean("hint_shown", true).apply()
             Toast.makeText(this, "Press Menu for the quick menu.", Toast.LENGTH_LONG).show()
@@ -218,6 +224,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         if (code == 77 && hasStorage() &&
             (!prefs.getBoolean("restore_checked", false) || !prefs.contains("download_dir"))
         ) restartSession(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::updater.isInitialized) updater.onResume()
     }
 
     override fun onStop() {
@@ -309,6 +320,9 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         if (::input.isInitialized && input.dispatchKeyEvent(e)) true else super.dispatchKeyEvent(e)
 
     override fun onDestroy() {
+        if (::updater.isInitialized) {
+            updater.cancel()
+        }
         if (::player.isInitialized) {
             player.stopObserver()
             player.stopKeepAlive()

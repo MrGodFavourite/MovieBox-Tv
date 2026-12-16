@@ -46,6 +46,7 @@ class DialogManager(
     private val onAdjustTextSize: (Int) -> Unit,
     private val onRestartSession: () -> Unit,
     private val onOpenLiveTv: () -> Unit,
+    private val onCheckUpdates: () -> Unit,
     private val onExitApp: () -> Unit
 ) {
     private var menuDialog: AlertDialog? = null
@@ -489,6 +490,7 @@ class DialogManager(
         addAction("Download folder") { pickDownloadFolder() }
         addAction("Text bigger") { onAdjustTextSize(2) }
         addAction("Text smaller") { onAdjustTextSize(-2) }
+        addAction("Check for updates") { onCheckUpdates() }
         addAction("Exit app") { onExitApp() }
 
         dlg.show()

@@ -1098,15 +1098,7 @@ impl App {
                         idx_opt.and_then(|idx| self.state.search_results.get(idx).cloned());
                     if let Some(item) = item_opt {
                         if self.state.is_tv_mode || item.stype == 3 {
-                            let source = crate::providers::models::PlaybackSource {
-                                provider: item.provider,
-                                url: item.id.clone(),
-                                headers: Vec::new(),
-                                subtitle: None,
-                                source_label: "Live TV".to_string(),
-                                max_height: None,
-                            };
-                            self.dispatch_playback_or_notify(source);
+                            self.launch_tv_channel_by_url(&item.id, 0);
                             return None;
                         }
                         self.state.active_screen = Screen::Details;
@@ -1186,15 +1178,7 @@ impl App {
         let item_opt = idx_opt.and_then(|idx| self.state.search_results.get(idx).cloned());
         if let Some(item) = item_opt {
             if self.state.is_tv_mode || item.stype == 3 {
-                let source = crate::providers::models::PlaybackSource {
-                    provider: item.provider,
-                    url: item.id.clone(),
-                    headers: Vec::new(),
-                    subtitle: None,
-                    source_label: "Live TV".to_string(),
-                    max_height: None,
-                };
-                self.dispatch_playback_or_notify(source);
+                self.launch_tv_channel_by_url(&item.id, 0);
                 return;
             }
             self.state.active_screen = Screen::Details;

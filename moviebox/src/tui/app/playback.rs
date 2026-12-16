@@ -1259,6 +1259,17 @@ impl App {
                 if self.state.download_progress.is_none() {
                     crate::torrent_engine::pause_all_background();
                 }
+                if self.state.is_tv_mode {
+                    if let Some(ch_idx) = self.state.tv_active_channel_idx {
+                        let next_fb = self.state.tv_active_fallback_idx + 1;
+                        if let Some(ch) = self.state.tv_channels.get(ch_idx) {
+                            if next_fb < ch.all_stream_urls().len() {
+                                self.launch_tv_channel_at_index(ch_idx, next_fb);
+                                return None;
+                            }
+                        }
+                    }
+                }
                 let code_str = code
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "unknown".into());

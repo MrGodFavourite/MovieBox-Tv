@@ -68,9 +68,6 @@ impl App {
                 } else {
                     let idx = self.state.search_list_state.selected()?;
                     let res = self.state.search_results.get(idx)?;
-                    if res.stype == 3 {
-                        return None;
-                    }
                     Some(crate::favorites::FavoriteItem {
                         provider: res.provider.cache_key().to_string(),
                         subject_id: res.id.clone(),
@@ -86,7 +83,7 @@ impl App {
     }
 
     fn toggle_current_favorite(&mut self) {
-        if !self.state.favorites_available() {
+        if !self.state.favorites_available() && !self.state.is_tv_mode {
             return;
         }
         let Some(candidate) = self.current_favorite_candidate() else {
@@ -144,6 +141,10 @@ impl App {
         else {
             return;
         };
+        if item.stype == 3 {
+            self.launch_tv_channel_by_url(&item.subject_id, 0);
+            return;
+        }
         let subject_id = item.subject_id.clone();
         let title = item.title.clone();
 

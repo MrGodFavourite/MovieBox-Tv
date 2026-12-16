@@ -18,6 +18,14 @@ const VIEWER_ADDRESS_HEADER: reqwest::header::HeaderName =
     reqwest::header::HeaderName::from_static("cloudfront-viewer-address");
 const BUILD_TAG_INFO_KEY: &str = "X-Client-Build";
 const CARRIER_INFO_KEY: &str = "sp_code";
+const REGION_INFO_KEY: &str = "region";
+
+pub const MOVIEBOX_APP_ID: &str = "4U01pxRu278GqCZKY9";
+pub const MOVIEBOX_VERSION_NAME: &str = "4.0.01.0813.03";
+pub const MOVIEBOX_PLAY_INFO_M_VERSION: &str = "4.0.02";
+pub const MOVIEBOX_SIGN_VERSION: &str = "2.0";
+pub const DEFAULT_REGION: &str = "US";
+pub const DEFAULT_LANG: &str = "en";
 
 pub const WITHHELD_FORWARDED_FOR: &str = "unknown";
 pub const BD_IP_PREFIX: &str = "114.130.128";
@@ -30,6 +38,8 @@ pub struct SignedHeaderOptions<'a> {
     pub forwarded_for: &'a str,
     pub viewer_address: Option<&'a str>,
     pub withhold_carrier: bool,
+    pub region: &'a str,
+    pub lang: &'a str,
 }
 
 fn build_tag_stamp(ts_ms: u64, rand_part: u32) -> String {
@@ -50,7 +60,12 @@ pub fn generate_x_client_build(ts_ms: u64) -> String {
     build_tag_for_cert(ts_ms, rng.random_range(0..1000), STOCK_CERT_SHA256)
 }
 
-fn client_info_with_overrides(client_info: &str, tag: &str, withhold_carrier: bool) -> String {
+fn client_info_with_overrides(
+    client_info: &str,
+    tag: &str,
+    withhold_carrier: bool,
+    region: &str,
+) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(client_info) else {
         return client_info.to_string();
     };
@@ -59,6 +74,12 @@ fn client_info_with_overrides(client_info: &str, tag: &str, withhold_carrier: bo
             BUILD_TAG_INFO_KEY.to_string(),
             serde_json::Value::String(tag.to_string()),
         );
+        if !region.is_empty() {
+            obj.insert(
+                REGION_INFO_KEY.to_string(),
+                serde_json::Value::String(region.to_string()),
+            );
+        }
         if withhold_carrier {
             obj.insert(
                 CARRIER_INFO_KEY.to_string(),
@@ -71,7 +92,7 @@ fn client_info_with_overrides(client_info: &str, tag: &str, withhold_carrier: bo
 
 #[cfg(test)]
 fn client_info_with_build_tag(client_info: &str, tag: &str) -> String {
-    client_info_with_overrides(client_info, tag, false)
+    client_info_with_overrides(client_info, tag, false, DEFAULT_REGION)
 }
 
 fn insert_header(
@@ -206,6 +227,8 @@ pub fn build_signed_headers(
             forwarded_for: spoofed_ip,
             viewer_address: None,
             withhold_carrier: false,
+            region: DEFAULT_REGION,
+            lang: DEFAULT_LANG,
         },
     )
 }
@@ -231,8 +254,28 @@ pub fn build_signed_headers_with_options(
     let signature =
         generate_x_tr_signature(method, Some(accept), Some(content_type), url, body, ts);
     let build_tag = generate_x_client_build(ts);
-    let client_info =
-        client_info_with_overrides(client_info, &build_tag, options.withhold_carrier);
+    let effective_region = if options.region.is_empty() {
+        DEFAULT_REGION
+    } else {
+        options.region
+    };
+    let effective_lang = if options.lang.is_empty() {
+        DEFAULT_LANG
+    } else {
+        options.lang
+    };
+    let client_info = client_info_with_overrides(
+        client_info,
+        &build_tag,
+        options.withhold_carrier,
+        effective_region,
+    );
+    let m_version = if url.contains("/play-info") {
+        MOVIEBOX_PLAY_INFO_M_VERSION
+    } else {
+        MOVIEBOX_VERSION_NAME
+    };
+    let ts_str = ts.to_string();
 
     let mut headers = reqwest::header::HeaderMap::new();
 
@@ -240,6 +283,26 @@ pub fn build_signed_headers_with_options(
     insert_header(&mut headers, reqwest::header::ACCEPT, accept);
     insert_header(&mut headers, reqwest::header::CONTENT_TYPE, content_type);
     insert_header(&mut headers, reqwest::header::CONNECTION, "keep-alive");
+    insert_header(
+        &mut headers,
+        reqwest::header::HeaderName::from_static("appid"),
+        MOVIEBOX_APP_ID,
+    );
+    insert_header(
+        &mut headers,
+        reqwest::header::HeaderName::from_static("region"),
+        effective_region,
+    );
+    insert_header(
+        &mut headers,
+        reqwest::header::HeaderName::from_static("lang"),
+        effective_lang,
+    );
+    insert_header(
+        &mut headers,
+        reqwest::header::HeaderName::from_static("os"),
+        "android",
+    );
     insert_header(
         &mut headers,
         reqwest::header::HeaderName::from_static("x-client-token"),
@@ -263,6 +326,26 @@ pub fn build_signed_headers_with_options(
     );
     insert_header(
         &mut headers,
+        reqwest::header::HeaderName::from_static("x-play-mode"),
+        "2",
+    );
+    insert_header(
+        &mut headers,
+        reqwest::header::HeaderName::from_static("x-m-version"),
+        m_version,
+    );
+    insert_header(
+        &mut headers,
+        reqwest::header::HeaderName::from_static("x-sign-version"),
+        MOVIEBOX_SIGN_VERSION,
+    );
+    insert_header(
+        &mut headers,
+        reqwest::header::HeaderName::from_static("x-timestamp"),
+        &ts_str,
+    );
+    insert_header(
+        &mut headers,
         reqwest::header::HeaderName::from_static("x-forwarded-for"),
         options.forwarded_for,
     );
@@ -280,6 +363,10 @@ pub fn build_signed_headers_with_options(
 }
 
 pub(crate) fn generate_client_info_and_ua() -> (String, String) {
+    generate_client_info_and_ua_for_region(&crate::config::resolved_moviebox_region(None))
+}
+
+pub(crate) fn generate_client_info_and_ua_for_region(region: &str) -> (String, String) {
     use rand::RngExt;
     let mut rng = rand::rng();
 
@@ -322,9 +409,10 @@ pub(crate) fn generate_client_info_and_ua() -> (String, String) {
         version_code, android.0, device.0, android.1
     );
 
+    let safe_region = crate::config::normalize_region_code(region).unwrap_or_else(|| DEFAULT_REGION.to_string());
     let client_info = format!(
-        r#"{{"package_name":"com.community.oneroom","version_name":"4.0.01.0813.03","version_code":{},"os":"android","os_version":"{}","install_ch":"ps","device_id":"{}","install_store":"ps","gaid":"{}","brand":"{}","model":"{}","system_language":"en","net":"{}","region":"US","timezone":"{}","sp_code":"40401","X-Play-Mode":"2"}}"#,
-        version_code, android.0, device_id, gaid, device.1, device.0, network, timezone
+        r#"{{"package_name":"com.community.oneroom","version_name":"{}","version_code":{},"os":"android","os_version":"{}","install_ch":"ps","device_id":"{}","install_store":"ps","gaid":"{}","brand":"{}","model":"{}","system_language":"en","net":"{}","region":"{}","timezone":"{}","sp_code":"40401","X-Play-Mode":"2"}}"#,
+        MOVIEBOX_VERSION_NAME, version_code, android.0, device_id, gaid, device.1, device.0, network, safe_region, timezone
     );
 
     (user_agent, client_info)
@@ -521,6 +609,8 @@ mod tests {
                 forwarded_for: WITHHELD_FORWARDED_FOR,
                 viewer_address: Some("145.112.0.42:443"),
                 withhold_carrier: true,
+                region: "IN",
+                lang: "en",
             },
         );
 
@@ -543,6 +633,46 @@ mod tests {
             .expect("x-client-info header present");
         let parsed: serde_json::Value = serde_json::from_str(info).expect("valid JSON");
         assert_eq!(parsed["sp_code"], "");
+        assert_eq!(parsed["region"], "IN");
         assert!(parsed["X-Client-Build"].as_str().is_some());
+        assert_eq!(
+            headers.get("appid").and_then(|v| v.to_str().ok()),
+            Some(MOVIEBOX_APP_ID)
+        );
+        assert_eq!(
+            headers.get("region").and_then(|v| v.to_str().ok()),
+            Some("IN")
+        );
+        assert_eq!(
+            headers.get("x-play-mode").and_then(|v| v.to_str().ok()),
+            Some("2")
+        );
+        assert_eq!(
+            headers.get("x-m-version").and_then(|v| v.to_str().ok()),
+            Some(MOVIEBOX_VERSION_NAME)
+        );
+    }
+
+    #[test]
+    fn test_play_info_uses_play_info_m_version_header() {
+        let (_, client_info) = generate_client_info_and_ua_for_region("IN");
+        let headers = build_signed_headers(
+            "GET",
+            "https://apig.inmoviebox.com/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=1",
+            None,
+            None,
+            "ua",
+            &client_info,
+            "1.2.3.4",
+        );
+        assert_eq!(
+            headers.get("x-m-version").and_then(|v| v.to_str().ok()),
+            Some(MOVIEBOX_PLAY_INFO_M_VERSION)
+        );
+        assert_eq!(
+            headers.get("x-sign-version").and_then(|v| v.to_str().ok()),
+            Some(MOVIEBOX_SIGN_VERSION)
+        );
+        assert!(headers.get("x-timestamp").is_some());
     }
 }

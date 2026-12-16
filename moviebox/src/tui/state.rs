@@ -332,7 +332,15 @@ pub struct AppState {
     pub tv_enabled: bool,
     pub tv_config_popup: bool,
     pub tv_channels: Vec<crate::providers::tv::Channel>,
-    pub tv_playlists: Vec<String>,
+    pub tv_playlists: Vec<crate::providers::tv::TvPlaylistSource>,
+    pub tv_config: crate::providers::tv::TvConfig,
+    pub tv_countries: Vec<crate::providers::tv::presets::IptvCountry>,
+    pub tv_countries_loaded: bool,
+    pub tv_preset_picker_mode: TvPresetPickerMode,
+    pub tv_preset_selected: usize,
+    pub tv_dead_streams: std::collections::HashSet<String>,
+    pub tv_active_channel_idx: Option<usize>,
+    pub tv_active_fallback_idx: usize,
     pub tv_manager_selected: usize,
     pub tv_input_active: bool,
     pub tv_input_buffer: crate::tui::text::TextInputBuffer,
@@ -522,6 +530,14 @@ impl Default for AppState {
             tv_config_popup: false,
             tv_channels: Vec::new(),
             tv_playlists: Vec::new(),
+            tv_config: crate::providers::tv::TvConfig::default(),
+            tv_countries: crate::providers::tv::presets::fallback_countries(),
+            tv_countries_loaded: false,
+            tv_preset_picker_mode: TvPresetPickerMode::None,
+            tv_preset_selected: 0,
+            tv_dead_streams: std::collections::HashSet::new(),
+            tv_active_channel_idx: None,
+            tv_active_fallback_idx: 0,
             tv_manager_selected: 0,
             tv_input_active: false,
             tv_input_buffer: crate::tui::text::TextInputBuffer::new(),
@@ -1374,9 +1390,21 @@ pub fn step_list_selection(state: &mut ListState, total_items: usize, step: isiz
     state.select(Some(next));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TvPresetPickerMode {
+    #[default]
+    None,
+    Languages,
+    Countries,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TvManagerRow {
     Playlist(usize),
+    BrowseLanguages,
+    BrowseCountries,
+    RefreshAll,
+    ToggleHealthCheck,
     AddPlaylist,
 }
 
@@ -1388,10 +1416,14 @@ pub enum AddonManagerRow {
 
 impl AppState {
     pub fn tv_manager_rows(&self) -> Vec<TvManagerRow> {
-        let mut rows = Vec::with_capacity(self.tv_playlists.len() + 1);
+        let mut rows = Vec::with_capacity(self.tv_playlists.len() + 5);
         for index in 0..self.tv_playlists.len() {
             rows.push(TvManagerRow::Playlist(index));
         }
+        rows.push(TvManagerRow::BrowseLanguages);
+        rows.push(TvManagerRow::BrowseCountries);
+        rows.push(TvManagerRow::RefreshAll);
+        rows.push(TvManagerRow::ToggleHealthCheck);
         rows.push(TvManagerRow::AddPlaylist);
         rows
     }

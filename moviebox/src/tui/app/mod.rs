@@ -379,11 +379,14 @@ impl App {
         self.state.installed_addons = crate::config::load_addons();
     }
 
-    fn save_tv_playlists(&self) {
+    pub(super) fn save_tv_playlists(&self) {
         let Some(path) = crate::config::tv_path() else {
             return;
         };
-        let Ok(json) = serde_json::to_string_pretty(&self.state.tv_playlists) else {
+        let mut cfg = self.state.tv_config.clone();
+        cfg.version = crate::providers::tv::TvConfig::CURRENT_VERSION;
+        cfg.playlists = self.state.tv_playlists.clone();
+        let Ok(json) = serde_json::to_string_pretty(&cfg) else {
             return;
         };
         tokio::task::spawn_blocking(move || {
@@ -398,62 +401,90 @@ impl App {
         });
     }
 
-    fn load_tv_playlists_from_config(&mut self) {
+    pub(super) fn load_tv_playlists_from_config(&mut self) {
         self.state.tv_playlists.clear();
         let Some(path) = crate::config::tv_path() else {
+            let mut cfg = crate::providers::tv::TvConfig::default();
+            cfg.ensure_default_seeded();
+            self.state.tv_playlists = cfg.playlists.clone();
+            self.state.tv_config = cfg;
             return;
         };
-        if path.exists() {
+        let mut needs_save = false;
+        let mut cfg = if path.exists() {
             match std::fs::read_to_string(&path) {
-                Ok(content) => match serde_json::from_str::<Vec<String>>(&content) {
-                    Ok(list) => {
-                        let mut seen = std::collections::HashSet::new();
-                        self.state.tv_playlists = list
-                            .into_iter()
-                            .map(|item| item.trim().to_string())
-                            .filter(|item| !item.is_empty() && seen.insert(item.clone()))
-                            .collect();
+                Ok(content) => {
+                    let was_legacy = content.trim_start().starts_with('[');
+                    match crate::providers::tv::TvConfig::parse_or_migrate(&content) {
+                        Ok(parsed) => {
+                            if was_legacy {
+                                needs_save = true;
+                            }
+                            parsed
+                        }
+                        Err(e) => {
+                            let stamp = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs();
+                            let corrupt_path = path.with_extension(format!("corrupt.{stamp}"));
+                            log::error!(
+                                "failed to parse tv playlists from {} ({e}), rotating to {}",
+                                crate::logging::sanitize_path(&path),
+                                crate::logging::sanitize_path(&corrupt_path)
+                            );
+                            let _ = std::fs::rename(&path, corrupt_path);
+                            needs_save = true;
+                            crate::providers::tv::TvConfig::default()
+                        }
                     }
-                    Err(e) => {
-                        let stamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs();
-                        let corrupt_path = path.with_extension(format!("corrupt.{stamp}"));
-                        log::error!(
-                            "failed to parse tv playlists from {} ({e}), rotating to {}",
-                            crate::logging::sanitize_path(&path),
-                            crate::logging::sanitize_path(&corrupt_path)
-                        );
-                        let _ = std::fs::rename(&path, corrupt_path);
-                    }
-                },
+                }
                 Err(e) => {
                     log::warn!(
                         "failed to read tv playlists from {}: {e}",
                         crate::logging::sanitize_path(&path)
                     );
+                    crate::providers::tv::TvConfig::default()
                 }
             }
+        } else {
+            needs_save = true;
+            crate::providers::tv::TvConfig::default()
+        };
+
+        if cfg.ensure_default_seeded() {
+            needs_save = true;
+        }
+        self.state.tv_playlists = cfg.playlists.clone();
+        self.state.tv_config = cfg;
+        if needs_save {
+            self.save_tv_playlists();
         }
     }
 
-    fn reload_tv_playlists(&self) {
+    pub(super) fn reload_tv_playlists(&self) {
+        self.reload_tv_playlists_force(false);
+    }
+
+    pub(super) fn reload_tv_playlists_force(&self, force_refresh: bool) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
         let playlists = self.state.tv_playlists.clone();
         let sender = self.action_sender.clone();
+        let run_health = self.state.tv_config.hide_dead_streams;
         handle.spawn(async move {
             let parser = crate::providers::tv::M3UParser::new();
             let futs = playlists.iter().map(|source| {
                 let parser = &parser;
+                let url = source.url.clone();
+                let label = source.display_label();
                 async move {
                     let res = parser
-                        .fetch_playlist(source)
+                        .fetch_playlist_with_options(&url, &label, force_refresh)
                         .await
                         .map_err(|e| e.to_string());
-                    (source, res)
+                    (url, res)
                 }
             });
             let results = futures::future::join_all(futs).await;
@@ -464,19 +495,48 @@ impl App {
                     Ok(channels) => all_channels.extend(channels),
                     Err(error) => {
                         failed += 1;
-                        let safe_source = crate::logging::sanitize_url(source);
+                        let safe_source = crate::logging::sanitize_url(&source);
                         log::warn!("tv playlist failed ({safe_source}): {error}");
                     }
                 }
             }
+            let deduped = crate::providers::tv::deduplicate_channels(all_channels);
+            let urls_for_health: Vec<String> = if run_health {
+                deduped.iter().take(200).map(|c| c.stream_url.clone()).collect()
+            } else {
+                Vec::new()
+            };
             sender
-                .send(Action::TvChannelsLoaded(all_channels, failed))
+                .send(Action::TvChannelsLoaded(deduped, failed))
                 .ok();
+            if !urls_for_health.is_empty() {
+                let health = crate::providers::tv::health::check_streams_health(urls_for_health).await;
+                sender
+                    .send(Action::TvHealthCheckComplete(health.into_iter().collect()))
+                    .ok();
+            }
+        });
+    }
+
+    pub(super) fn spawn_tv_countries_fetch(&self) {
+        if self.state.tv_countries_loaded {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let sender = self.action_sender.clone();
+        handle.spawn(async move {
+            if let Ok(countries) = crate::providers::tv::presets::fetch_iptv_countries().await {
+                if !countries.is_empty() {
+                    sender.send(Action::TvCountriesLoaded(countries)).ok();
+                }
+            }
         });
     }
 
     fn tv_manager_activate(&mut self) {
-        use crate::tui::state::TvManagerRow;
+        use crate::tui::state::{TvManagerRow, TvPresetPickerMode};
         let Some(row) = self
             .state
             .tv_manager_rows()
@@ -490,6 +550,40 @@ impl App {
                 self.action_sender
                     .send(Action::TvPlaylistRemove(index))
                     .ok();
+            }
+            TvManagerRow::BrowseLanguages => {
+                self.state.tv_preset_picker_mode = TvPresetPickerMode::Languages;
+                self.state.tv_preset_selected = 0;
+            }
+            TvManagerRow::BrowseCountries => {
+                self.state.tv_preset_picker_mode = TvPresetPickerMode::Countries;
+                self.state.tv_preset_selected = 0;
+                self.spawn_tv_countries_fetch();
+            }
+            TvManagerRow::RefreshAll => {
+                self.state.tv_config_popup = false;
+                self.action_sender.send(Action::TvForceRefreshPlaylists).ok();
+            }
+            TvManagerRow::ToggleHealthCheck => {
+                self.state.tv_config.hide_dead_streams = !self.state.tv_config.hide_dead_streams;
+                self.save_tv_playlists();
+                let label = if self.state.tv_config.hide_dead_streams {
+                    "Dead stream filter enabled. Checking streams in background..."
+                } else {
+                    "Dead stream filter disabled."
+                };
+                self.state.set_status_default(label);
+                if self.state.tv_config.hide_dead_streams {
+                    self.reload_tv_playlists_force(false);
+                } else if self.state.is_tv_mode {
+                    let q = if self.state.search_query.trim().is_empty() {
+                        "/list".to_string()
+                    } else {
+                        self.state.search_query.trim().to_string()
+                    };
+                    let lq = q.to_lowercase();
+                    self.apply_tv_search_results(&q, &lq);
+                }
             }
             TvManagerRow::AddPlaylist => {
                 self.action_sender.send(Action::TvInputToggle(false)).ok();

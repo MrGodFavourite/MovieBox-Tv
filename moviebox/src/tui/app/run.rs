@@ -135,7 +135,9 @@ impl App {
                     let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
                 }
                 let want = self.state.input_mode == crate::tui::state::InputMode::Editing
-                    || self.state.settings_download_dir_input.is_some();
+                    || self.state.settings_download_dir_input.is_some()
+                    || self.state.tv_input_active
+                    || self.state.addon_input_active;
                 if want != self.state.ime_shown {
                     self.state.ime_shown = want;
                     let title = if want { "mb:kbd:on" } else { "mb:kbd:off" };
@@ -486,8 +488,13 @@ impl App {
             Action::SwitchToTvMode
             | Action::ShowTvConfig
             | Action::TvPlaylistAdd(..)
+            | Action::TvPlaylistAddNamed(..)
             | Action::TvPlaylistRemove(..)
             | Action::TvReloadPlaylists
+            | Action::TvForceRefreshPlaylists
+            | Action::TvChannelStep(..)
+            | Action::TvCountriesLoaded(..)
+            | Action::TvHealthCheckComplete(..)
             | Action::TvInputToggle(..)
             | Action::TvChannelsLoaded(..) => {
                 self.handle_tv(action).await;

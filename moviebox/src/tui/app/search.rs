@@ -27,24 +27,112 @@ fn compare_browse_values(
 
 impl App {
     pub(super) fn apply_tv_search_results(&mut self, query: &str, lower_query: &str) {
-        self.state.search_results = self
-            .state
-            .tv_channels
-            .iter()
-            .filter(|channel| {
-                lower_query == "/list"
-                    || channel.name.to_lowercase().contains(lower_query)
-                    || channel.group.to_lowercase().contains(lower_query)
-            })
-            .map(|channel| SearchResult {
-                id: channel.stream_url.clone(),
-                title: channel.name.clone(),
-                stype: 3,
-                release_year: channel.group.clone(),
-                cover_url: Some(channel.logo.clone()),
-                season: 1,
-                episode: 1,
-                provider: ProviderKind::MovieBox,
+        let trimmed_lower = lower_query.trim();
+        let hide_dead = self.state.tv_config.hide_dead_streams;
+
+        let filter_term = trimmed_lower
+            .strip_prefix("/list")
+            .map(str::trim)
+            .unwrap_or(trimmed_lower);
+
+        let filtered: Vec<&crate::providers::tv::Channel> = if filter_term == "fav"
+            || filter_term == "favorites"
+            || trimmed_lower == "/favorites"
+        {
+            let fav_urls: std::collections::HashSet<&str> = self
+                .state
+                .favorites
+                .items
+                .iter()
+                .filter(|item| item.stype == 3)
+                .map(|item| item.subject_id.as_str())
+                .collect();
+            self.state
+                .tv_channels
+                .iter()
+                .filter(|ch| fav_urls.contains(ch.stream_url.as_str()))
+                .filter(|ch| !hide_dead || !self.state.tv_dead_streams.contains(&ch.stream_url))
+                .collect()
+        } else if filter_term == "recent" || trimmed_lower == "/history" {
+            self.state
+                .tv_config
+                .recent_channels
+                .iter()
+                .filter_map(|url| self.state.tv_channels.iter().find(|ch| ch.stream_url == *url))
+                .filter(|ch| !hide_dead || !self.state.tv_dead_streams.contains(&ch.stream_url))
+                .collect()
+        } else if let Some(group_q) = filter_term.strip_prefix("group:") {
+            let needle = group_q.trim();
+            self.state
+                .tv_channels
+                .iter()
+                .filter(|ch| !hide_dead || !self.state.tv_dead_streams.contains(&ch.stream_url))
+                .filter(|ch| {
+                    ch.group.to_ascii_lowercase().contains(needle)
+                        || ch.groups.iter().any(|g| g.to_ascii_lowercase().contains(needle))
+                })
+                .collect()
+        } else if let Some(lang_q) = filter_term.strip_prefix("lang:") {
+            let needle = lang_q.trim();
+            self.state
+                .tv_channels
+                .iter()
+                .filter(|ch| !hide_dead || !self.state.tv_dead_streams.contains(&ch.stream_url))
+                .filter(|ch| ch.language.to_ascii_lowercase().contains(needle))
+                .collect()
+        } else if let Some(src_q) = filter_term.strip_prefix("source:") {
+            let needle = src_q.trim();
+            self.state
+                .tv_channels
+                .iter()
+                .filter(|ch| !hide_dead || !self.state.tv_dead_streams.contains(&ch.stream_url))
+                .filter(|ch| ch.source.to_ascii_lowercase().contains(needle))
+                .collect()
+        } else {
+            self.state
+                .tv_channels
+                .iter()
+                .filter(|ch| !hide_dead || !self.state.tv_dead_streams.contains(&ch.stream_url))
+                .filter(|channel| {
+                    filter_term.is_empty()
+                        || channel.name.to_ascii_lowercase().contains(filter_term)
+                        || channel.group.to_ascii_lowercase().contains(filter_term)
+                        || channel
+                            .groups
+                            .iter()
+                            .any(|g| g.to_ascii_lowercase().contains(filter_term))
+                        || channel.language.to_ascii_lowercase().contains(filter_term)
+                        || channel.country.to_ascii_lowercase().contains(filter_term)
+                        || channel.source.to_ascii_lowercase().contains(filter_term)
+                })
+                .collect()
+        };
+
+        // Keep memory bounded on low-RAM TV boxes by capping rendered search results.
+        self.state.search_results = filtered
+            .into_iter()
+            .take(500)
+            .map(|channel| {
+                let mut meta_parts = Vec::new();
+                if !channel.group.is_empty() {
+                    meta_parts.push(channel.group.as_str());
+                }
+                if !channel.language.is_empty() {
+                    meta_parts.push(channel.language.as_str());
+                }
+                if !channel.source.is_empty() {
+                    meta_parts.push(channel.source.as_str());
+                }
+                SearchResult {
+                    id: channel.stream_url.clone(),
+                    title: channel.name.clone(),
+                    stype: 3,
+                    release_year: meta_parts.join(" · "),
+                    cover_url: (!channel.logo.trim().is_empty()).then(|| channel.logo.clone()),
+                    season: 1,
+                    episode: 1,
+                    provider: ProviderKind::MovieBox,
+                }
             })
             .collect();
         self.state.is_loading = false;
@@ -205,37 +293,39 @@ impl App {
             }
             crate::tui::commands::SlashCommand::History => {
                 if current_mode == crate::tui::state::AppMode::Tv {
-                    self.state.notify(
-                        NotificationKind::Info,
-                        "TV Mode",
-                        format!("Available in Streaming Mode ({ctrl_s})."),
-                    );
+                    self.apply_tv_search_results("/history", "/history");
                     Some(true)
                 } else {
+                    let _ = ctrl_s;
                     None
                 }
             }
             crate::tui::commands::SlashCommand::Favorites => {
                 if current_mode == crate::tui::state::AppMode::Tv {
-                    self.state.notify(
-                        NotificationKind::Info,
-                        "TV Mode",
-                        format!("Available in Streaming Mode ({ctrl_s})."),
-                    );
+                    self.apply_tv_search_results("/favorites", "/favorites");
                     Some(true)
                 } else {
                     None
                 }
             }
             crate::tui::commands::SlashCommand::List => {
-                if current_mode == crate::tui::state::AppMode::Tv {
-                    self.apply_tv_search_results(query, lower_query);
+                let arg = lower_query.trim().strip_prefix("/list").map(str::trim).unwrap_or("");
+                if current_mode != crate::tui::state::AppMode::Tv {
+                    let _ = ctrl_t;
+                    self.action_sender.send(Action::SwitchToTvMode).ok();
+                    if arg == "sources" {
+                        self.action_sender.send(Action::ShowTvConfig).ok();
+                    } else if arg == "refresh" {
+                        self.action_sender.send(Action::TvForceRefreshPlaylists).ok();
+                    }
+                    return Some(true);
+                }
+                if arg == "sources" {
+                    self.action_sender.send(Action::ShowTvConfig).ok();
+                } else if arg == "refresh" {
+                    self.action_sender.send(Action::TvForceRefreshPlaylists).ok();
                 } else {
-                    self.state.notify(
-                        NotificationKind::Info,
-                        "TV Mode",
-                        format!("Available in TV Mode ({ctrl_t})."),
-                    );
+                    self.apply_tv_search_results(query, lower_query);
                 }
                 Some(true)
             }

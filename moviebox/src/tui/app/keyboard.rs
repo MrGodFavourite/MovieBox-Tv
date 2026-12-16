@@ -805,6 +805,73 @@ impl App {
                     }
 
                     if self.state.tv_config_popup {
+                        if self.state.tv_preset_picker_mode != crate::tui::state::TvPresetPickerMode::None {
+                            let mode = self.state.tv_preset_picker_mode;
+                            let count = match mode {
+                                crate::tui::state::TvPresetPickerMode::Languages => {
+                                    crate::providers::tv::presets::builtin_language_presets().len()
+                                }
+                                crate::tui::state::TvPresetPickerMode::Countries => {
+                                    self.state.tv_countries.len()
+                                }
+                                crate::tui::state::TvPresetPickerMode::None => 0,
+                            };
+                            match key.code {
+                                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                                    self.state.tv_preset_picker_mode =
+                                        crate::tui::state::TvPresetPickerMode::None;
+                                    self.state.tv_preset_selected = 0;
+                                }
+                                KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+                                    self.state.tv_preset_selected =
+                                        (self.state.tv_preset_selected + count - 1) % count;
+                                }
+                                KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                                    self.state.tv_preset_selected =
+                                        (self.state.tv_preset_selected + 1) % count;
+                                }
+                                KeyCode::PageUp if count > 0 => {
+                                    self.state.tv_preset_selected =
+                                        self.state.tv_preset_selected.saturating_sub(8);
+                                }
+                                KeyCode::PageDown if count > 0 => {
+                                    self.state.tv_preset_selected =
+                                        (self.state.tv_preset_selected + 8).min(count - 1);
+                                }
+                                KeyCode::Enter | KeyCode::Char(' ') => {
+                                    match mode {
+                                        crate::tui::state::TvPresetPickerMode::Languages => {
+                                            let presets =
+                                                crate::providers::tv::presets::builtin_language_presets();
+                                            if let Some(p) = presets.get(self.state.tv_preset_selected) {
+                                                self.action_sender
+                                                    .send(Action::TvPlaylistAddNamed(
+                                                        p.name.clone(),
+                                                        p.url.clone(),
+                                                    ))
+                                                    .ok();
+                                            }
+                                        }
+                                        crate::tui::state::TvPresetPickerMode::Countries => {
+                                            if let Some(c) =
+                                                self.state.tv_countries.get(self.state.tv_preset_selected)
+                                            {
+                                                let src = c.to_playlist_source();
+                                                self.action_sender
+                                                    .send(Action::TvPlaylistAddNamed(src.name, src.url))
+                                                    .ok();
+                                            }
+                                        }
+                                        crate::tui::state::TvPresetPickerMode::None => {}
+                                    }
+                                    self.state.tv_preset_picker_mode =
+                                        crate::tui::state::TvPresetPickerMode::None;
+                                    self.state.tv_preset_selected = 0;
+                                }
+                                _ => {}
+                            }
+                            return None;
+                        }
                         if self.state.tv_input_active {
                             match key.code {
                                 KeyCode::Esc => {
@@ -927,7 +994,9 @@ impl App {
                             }
                         }
                         KeyCode::PageDown => {
-                            if self.state.favorites_focus {
+                            if self.state.is_tv_mode && (self.state.is_playing || self.state.tv_active_channel_idx.is_some()) {
+                                self.action_sender.send(Action::TvChannelStep(1)).ok();
+                            } else if self.state.favorites_focus {
                                 let total = self.state.landing_deck_items_count();
                                 crate::tui::state::step_list_selection(
                                     &mut self.state.favorites_landing_state,
@@ -955,7 +1024,9 @@ impl App {
                             }
                         }
                         KeyCode::PageUp => {
-                            if self.state.favorites_focus {
+                            if self.state.is_tv_mode && (self.state.is_playing || self.state.tv_active_channel_idx.is_some()) {
+                                self.action_sender.send(Action::TvChannelStep(-1)).ok();
+                            } else if self.state.favorites_focus {
                                 let total = self.state.landing_deck_items_count();
                                 crate::tui::state::step_list_selection(
                                     &mut self.state.favorites_landing_state,

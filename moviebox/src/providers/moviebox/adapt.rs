@@ -4,18 +4,26 @@ use crate::providers::models::{
 };
 use base64::Engine;
 pub fn captions_json_to_options(payload: &serde_json::Value) -> Vec<SubtitleOption> {
-    let Some(captions) = payload
-        .get("extCaptions")
-        .or_else(|| payload.get("data").and_then(|d| d.get("extCaptions")))
-        .and_then(|c| c.as_array())
-    else {
+    let root = payload.get("data").unwrap_or(payload);
+    let mut all_entries: Vec<&serde_json::Value> = Vec::new();
+    for key in ["extCaptions", "subTitleList", "captions"] {
+        if let Some(arr) = root.get(key).and_then(|c| c.as_array()) {
+            all_entries.extend(arr.iter());
+        } else if let Some(arr) = payload.get(key).and_then(|c| c.as_array()) {
+            all_entries.extend(arr.iter());
+        }
+    }
+    if all_entries.is_empty() {
         return Vec::new();
-    };
+    }
     let mut seen_urls = std::collections::HashSet::new();
-    captions
-        .iter()
+    all_entries
+        .into_iter()
         .filter_map(|cap| {
-            let url = cap.get("url").and_then(|u| u.as_str())?;
+            let url = cap
+                .get("url")
+                .or_else(|| cap.get("subUrl"))
+                .and_then(|u| u.as_str())?;
             if url.is_empty() || url.contains("aa348f2541d13ffe") {
                 return None;
             }
@@ -36,9 +44,16 @@ pub fn captions_json_to_options(payload: &serde_json::Value) -> Vec<SubtitleOpti
             }
             let raw_name = cap
                 .get("lanName")
+                .or_else(|| cap.get("language"))
+                .or_else(|| cap.get("name"))
                 .and_then(|n| n.as_str())
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| cap.get("lan").and_then(|l| l.as_str()))
+                .or_else(|| {
+                    cap.get("lan")
+                        .or_else(|| cap.get("lang"))
+                        .and_then(|l| l.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                })
                 .unwrap_or("Unknown");
             if raw_name.eq_ignore_ascii_case("in") && (size == 0 || size <= 100) {
                 return None;
@@ -52,6 +67,10 @@ pub fn captions_json_to_options(payload: &serde_json::Value) -> Vec<SubtitleOpti
             })
         })
         .collect()
+}
+
+pub fn play_info_subtitles(payload: &serde_json::Value) -> Vec<SubtitleOption> {
+    captions_json_to_options(payload)
 }
 
 pub fn moviebox_subject_json_to_catalog_item(s: &serde_json::Value) -> Option<CatalogItem> {
@@ -844,9 +863,17 @@ pub fn moviebox_play_info_json_to_releases(
         .and_then(|t| t.as_str())
         .unwrap_or("MovieBox Stream");
     let title_prefix = crate::providers::moviebox::title::clean_moviebox_title(raw_title_prefix);
-    let Some(streams) = data.get("streams").and_then(|s| s.as_array()) else {
+    let Some(streams) = data
+        .get("streams")
+        .or_else(|| data.get("streamList"))
+        .and_then(|s| s.as_array())
+    else {
         return Vec::new();
     };
+    let top_sign_cookie = data
+        .get("signCookie")
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
 
     let mut releases = Vec::new();
 
@@ -890,7 +917,8 @@ pub fn moviebox_play_info_json_to_releases(
         let sign_cookie = stream
             .get("signCookie")
             .and_then(|c| c.as_str())
-            .unwrap_or("");
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or(top_sign_cookie);
 
         let stream_url = stream.get("url").and_then(|u| u.as_str()).unwrap_or("");
 
@@ -992,6 +1020,139 @@ pub fn moviebox_resource_json_to_releases(payload: &serde_json::Value) -> Vec<Re
         .iter()
         .map(moviebox_resource_item_to_release)
         .filter(|r| !r.mirrors.is_empty())
+        .collect()
+}
+
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct SubjectComment {
+    pub id: String,
+    pub author: String,
+    pub content: String,
+    pub likes: u64,
+}
+
+pub fn ranking_list_json_to_catalog(payload: &serde_json::Value) -> Vec<CatalogItem> {
+    let root = payload.get("data").unwrap_or(payload);
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for key in ["subjects", "items", "list"] {
+        if let Some(arr) = root.get(key).and_then(|v| v.as_array()) {
+            for entry in arr {
+                if let Some(cat) = moviebox_subject_json_to_catalog_item(entry) {
+                    if seen.insert(cat.id.value.clone()) {
+                        items.push(cat);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(lists) = root.get("lists").and_then(|v| v.as_array()) {
+        for group in lists {
+            if let Some(arr) = group
+                .get("subjects")
+                .or_else(|| group.get("items"))
+                .and_then(|v| v.as_array())
+            {
+                for entry in arr {
+                    if let Some(cat) = moviebox_subject_json_to_catalog_item(entry) {
+                        if seen.insert(cat.id.value.clone()) {
+                            items.push(cat);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    items
+}
+
+pub fn search_rank_json_to_keywords(payload: &serde_json::Value) -> Vec<String> {
+    let root = payload.get("data").unwrap_or(payload);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for key in ["list", "items", "movie", "subjects", "everyoneSearch"] {
+        if let Some(arr) = root.get(key).and_then(|v| v.as_array()) {
+            for entry in arr {
+                let text = entry
+                    .as_str()
+                    .or_else(|| entry.get("title").and_then(|v| v.as_str()))
+                    .or_else(|| entry.get("word").and_then(|v| v.as_str()))
+                    .or_else(|| entry.get("keyword").and_then(|v| v.as_str()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(t) = text {
+                    let lower = t.to_ascii_lowercase();
+                    if seen.insert(lower) {
+                        out.push(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+pub fn subject_posts_json_to_comments(payload: &serde_json::Value) -> Vec<SubjectComment> {
+    let root = payload.get("data").unwrap_or(payload);
+    let Some(arr) = root
+        .get("list")
+        .or_else(|| root.get("posts"))
+        .or_else(|| root.get("items"))
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+
+    arr.iter()
+        .filter_map(|post| {
+            let content = post
+                .get("content")
+                .or_else(|| post.get("text"))
+                .or_else(|| post.get("title"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let id = post
+                .get("postId")
+                .or_else(|| post.get("id"))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            let author = post
+                .get("user")
+                .and_then(|u| u.get("nickname").or_else(|| u.get("name")))
+                .or_else(|| post.get("author"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Viewer")
+                .to_string();
+            let likes = post
+                .get("likeCount")
+                .or_else(|| post.get("likes"))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                .unwrap_or(0);
+            Some(SubjectComment {
+                id,
+                author,
+                content: content.to_string(),
+                likes,
+            })
+        })
         .collect()
 }
 
@@ -1766,5 +1927,96 @@ mod tests {
             }
         });
         assert_eq!(play_info_low_stream_height(&low_payload), Some(480));
+    }
+
+    #[test]
+    fn test_play_info_subtitles_and_top_level_sign_cookie() {
+        let payload = serde_json::json!({
+            "data": {
+                "title": "Sample Movie",
+                "signCookie": "CloudFront-Policy=abc;CloudFront-Signature=def;",
+                "streamList": [
+                    {
+                        "id": "99",
+                        "url": "https://cdn.example.com/movie.mp4",
+                        "resolutions": "1080,720",
+                        "codecName": "H.264",
+                        "size": 104857600
+                    }
+                ],
+                "subTitleList": [
+                    {
+                        "lanName": "English",
+                        "url": "https://cdn.example.com/en.srt",
+                        "size": 12000
+                    },
+                    {
+                        "language": "Hindi",
+                        "subUrl": "https://cdn.example.com/hi.vtt",
+                        "size": 9500
+                    }
+                ]
+            }
+        });
+
+        let releases = moviebox_play_info_json_to_releases(&payload, 0, 0, "TestUA");
+        assert_eq!(releases.len(), 2);
+        let cookie_hdr = releases[0].mirrors[0]
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Cookie")
+            .map(|(_, v)| v.as_str());
+        assert_eq!(
+            cookie_hdr,
+            Some("CloudFront-Policy=abc; CloudFront-Signature=def")
+        );
+
+        let subs = play_info_subtitles(&payload);
+        assert_eq!(subs.len(), 2);
+        assert_eq!(subs[0].name, "English");
+        assert_eq!(subs[1].name, "Hindi");
+    }
+
+    #[test]
+    fn test_ranking_search_rank_and_posts_parsers() {
+        let ranking = serde_json::json!({
+            "data": {
+                "lists": [
+                    {
+                        "subjects": [
+                            {"subjectId": "101", "title": "Top Film", "subjectType": 1}
+                        ]
+                    }
+                ]
+            }
+        });
+        let items = ranking_list_json_to_catalog(&ranking);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id.value, "101");
+
+        let rank = serde_json::json!({
+            "data": {
+                "list": [
+                    {"title": "Inception"},
+                    {"word": "inception"},
+                    {"keyword": "Interstellar"}
+                ]
+            }
+        });
+        let keywords = search_rank_json_to_keywords(&rank);
+        assert_eq!(keywords, vec!["Inception".to_string(), "Interstellar".to_string()]);
+
+        let posts = serde_json::json!({
+            "data": {
+                "list": [
+                    {"postId": 77, "content": "Great ending!", "user": {"nickname": "Asha"}, "likeCount": 12},
+                    {"postId": 78, "content": ""}
+                ]
+            }
+        });
+        let comments = subject_posts_json_to_comments(&posts);
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].author, "Asha");
+        assert_eq!(comments[0].likes, 12);
     }
 }

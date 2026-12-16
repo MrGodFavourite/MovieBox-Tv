@@ -38,6 +38,9 @@ class PlayerBridge(
             "#!/system/bin/sh\n" +
                 "for a; do U=\"\$a\"; done\n" +
                 "printf '%s\\n%s\\n' \"\$U\" \"\${MOVIEBOX_PLAYBACK_STATE_FILE:-}\" > \"\$MOVIEBOX_FILES/play-request.tmp\"\n" +
+                "if [ -n \"\${MOVIEBOX_PLAYBACK_HEADERS:-}\" ]; then\n" +
+                "  printf '%s\\n' \"\$MOVIEBOX_PLAYBACK_HEADERS\" >> \"\$MOVIEBOX_FILES/play-request.tmp\"\n" +
+                "fi\n" +
                 "mv \"\$MOVIEBOX_FILES/play-request.tmp\" \"\$MOVIEBOX_FILES/play-request.txt\"\n"
         )
         script.setExecutable(true, false)
@@ -78,20 +81,49 @@ class PlayerBridge(
                 playFile.delete()
                 val url = lines.getOrNull(0)?.trim().orEmpty()
                 val statePath = lines.getOrNull(1)?.trim().orEmpty()
+                val headers = lines.drop(2).mapNotNull { raw ->
+                    val idx = raw.indexOf(':')
+                    if (idx <= 0) null
+                    else {
+                        val k = raw.substring(0, idx).trim()
+                        val v = raw.substring(idx + 1).trim()
+                        if (k.isNotEmpty() && v.isNotEmpty()) k to v else null
+                    }
+                }
                 if (url.isNotEmpty()) {
                     activePlaybackStatePath = statePath.ifEmpty { null }
-                    handler.post { openVideo(url) }
+                    handler.post { openVideo(url, headers) }
                 }
             } catch (_: Exception) {
             }
         }
     }
 
-    private fun videoIntent(url: String): Intent =
+    private fun videoIntent(
+        url: String,
+        headers: List<Pair<String, String>> = emptyList()
+    ): Intent =
         Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse(url), "video/*")
             putExtra("return_result", true)
             putExtra("title", "MovieBox")
+            if (headers.isNotEmpty()) {
+                val flatPairs = ArrayList<String>(headers.size * 2)
+                val colonLines = ArrayList<String>(headers.size)
+                for ((k, v) in headers) {
+                    flatPairs.add(k)
+                    flatPairs.add(v)
+                    colonLines.add("$k: $v")
+                    if (k.equals("User-Agent", ignoreCase = true)) {
+                        putExtra("user_agent", v)
+                    } else if (k.equals("Referer", ignoreCase = true)) {
+                        putExtra("referer", v)
+                    }
+                }
+                // Standard MX Player / Nova / VLC / mpv-android header extras
+                putExtra("headers", flatPairs.toTypedArray())
+                putExtra("http_headers", colonLines.toTypedArray())
+            }
         }
 
     private fun startKeepAlive() {
@@ -166,17 +198,17 @@ class PlayerBridge(
         }
     }
 
-    private fun openVideo(url: String) {
+    private fun openVideo(url: String, headers: List<Pair<String, String>> = emptyList()) {
         val saved = prefs.getString("player_pkg", null)
         if (saved != null) {
-            if (launchPlayer(videoIntent(url).setPackage(saved))) return
+            if (launchPlayer(videoIntent(url, headers).setPackage(saved))) return
             prefs.edit().remove("player_pkg").apply()
         }
-        pickPlayer(url)
+        pickPlayer(url, headers)
     }
 
-    fun pickPlayer(url: String?) {
-        val probe = videoIntent(url ?: "http://example.com/video.mp4")
+    fun pickPlayer(url: String?, headers: List<Pair<String, String>> = emptyList()) {
+        val probe = videoIntent(url ?: "http://example.com/video.mp4", headers)
         val apps = activity.packageManager.queryIntentActivities(probe, 0)
             .distinctBy { it.activityInfo.packageName }
         if (apps.isEmpty()) {
@@ -198,10 +230,10 @@ class PlayerBridge(
                                 .setTitle("Use " + labels[i] + " every time?")
                                 .setPositiveButton("Always") { _, _ ->
                                     prefs.edit().putString("player_pkg", pkg).apply()
-                                    launchPlayer(videoIntent(url).setPackage(pkg))
+                                    launchPlayer(videoIntent(url, headers).setPackage(pkg))
                                 }
                                 .setNegativeButton("Just once") { _, _ ->
-                                    launchPlayer(videoIntent(url).setPackage(pkg))
+                                    launchPlayer(videoIntent(url, headers).setPackage(pkg))
                                 }
                         )
                     }

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const HOST_POOL: &[&str] = &[
+    "https://apig.inmoviebox.com",
     "https://api6.aoneroom.com",
     "https://api5.aoneroom.com",
     "https://api4.aoneroom.com",
@@ -24,12 +25,17 @@ const HOST_POOL: &[&str] = &[
     "https://api.inmoviebox.com",
 ];
 
+const FALLBACK_REGIONS: &[&str] = &["US", "SG", "GB"];
+const HOST_FAILURE_COOLDOWN: Duration = Duration::from_secs(60);
+
 const RETRY_STATUS_CODES: &[u16] = &[403, 406, 407, 429, 500, 502, 503, 504];
 const REGION_BLOCK_MESSAGE: &str = "Service not available in current region";
 const GATED_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const CLOUDFRONT_RACE_BUDGET: Duration = Duration::from_secs(5);
 const CLOUDFRONT_HOST_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const UGC_SUBJECT_CACHE_CAPACITY: usize = 64;
+const PLAY_INFO_CACHE_CAPACITY: usize = 32;
+const PLAY_INFO_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(thiserror::Error, Debug)]
 pub enum ScraperError {
@@ -174,11 +180,13 @@ impl RequestHeaderOverrides {
         }
     }
 
-    fn as_signed_options(&self) -> SignedHeaderOptions<'_> {
+    fn as_signed_options<'a>(&'a self, region: &'a str) -> SignedHeaderOptions<'a> {
         SignedHeaderOptions {
             forwarded_for: &self.forwarded_for,
             viewer_address: self.viewer_address.as_deref(),
             withhold_carrier: self.withhold_carrier,
+            region,
+            lang: crate::providers::moviebox::crypto::DEFAULT_LANG,
         }
     }
 }
@@ -195,8 +203,11 @@ pub struct MovieBoxClient {
     country_host_octet: u8,
     link_profiles: Arc<Mutex<LinkProfiles>>,
     region_blocked: Arc<AtomicBool>,
+    active_region: Arc<RwLock<String>>,
+    host_cooldowns: Arc<Mutex<HashMap<&'static str, Instant>>>,
     cloudfront_host_retry_at: Arc<Mutex<HashMap<&'static str, Instant>>>,
     ugc_uploads_cache: Arc<Mutex<lru::LruCache<String, Value>>>,
+    play_info_cache: Arc<Mutex<lru::LruCache<String, (Instant, Value)>>>,
 }
 
 impl Default for MovieBoxClient {
@@ -216,11 +227,16 @@ impl MovieBoxClient {
             .build()
             .unwrap_or_default();
 
+        let cfg_region = crate::config::load_config().moviebox_region;
+        let initial_region = crate::config::resolved_moviebox_region(cfg_region.as_deref());
         let (user_agent, client_info) =
-            crate::providers::moviebox::crypto::generate_client_info_and_ua();
+            crate::providers::moviebox::crypto::generate_client_info_and_ua_for_region(
+                &initial_region,
+            );
         let spoofed_ip = crate::providers::moviebox::crypto::random_spoofed_ip();
         let country_host_octet = random_host_octet();
         let ugc_cap = NonZeroUsize::new(UGC_SUBJECT_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
+        let play_info_cap = NonZeroUsize::new(PLAY_INFO_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
 
         Self {
             client,
@@ -233,8 +249,11 @@ impl MovieBoxClient {
             country_host_octet,
             link_profiles: Arc::new(Mutex::new(LinkProfiles::new())),
             region_blocked: Arc::new(AtomicBool::new(false)),
+            active_region: Arc::new(RwLock::new(initial_region)),
+            host_cooldowns: Arc::new(Mutex::new(HashMap::new())),
             cloudfront_host_retry_at: Arc::new(Mutex::new(HashMap::new())),
             ugc_uploads_cache: Arc::new(Mutex::new(lru::LruCache::new(ugc_cap))),
+            play_info_cache: Arc::new(Mutex::new(lru::LruCache::new(play_info_cap))),
         }
     }
 
@@ -244,6 +263,67 @@ impl MovieBoxClient {
 
     pub fn user_agent(&self) -> &str {
         &self.user_agent
+    }
+
+    pub fn active_region(&self) -> String {
+        self.active_region
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_region(&self, region: &str) {
+        if let Some(code) = crate::config::normalize_region_code(region) {
+            let mut guard = self.active_region.write().unwrap_or_else(|e| e.into_inner());
+            *guard = code;
+        }
+    }
+
+    fn advance_fallback_region(&self) -> Option<String> {
+        let mut guard = self.active_region.write().unwrap_or_else(|e| e.into_inner());
+        let current = guard.as_str();
+        let next = FALLBACK_REGIONS
+            .iter()
+            .copied()
+            .find(|&candidate| !candidate.eq_ignore_ascii_case(current))?;
+        *guard = next.to_string();
+        Some(next.to_string())
+    }
+
+    fn mark_host_unhealthy(&self, host: &'static str) {
+        self.host_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host, Instant::now() + HOST_FAILURE_COOLDOWN);
+    }
+
+    fn clear_host_cooldown(&self, host: &'static str) {
+        self.host_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(host);
+    }
+
+    fn ordered_host_indices(&self) -> Vec<usize> {
+        let start_idx = self.active_base_idx.load(Ordering::Relaxed) % HOST_POOL.len();
+        let now = Instant::now();
+        let cooldowns = self
+            .host_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut healthy = Vec::with_capacity(HOST_POOL.len());
+        let mut cooling = Vec::new();
+        for offset in 0..HOST_POOL.len() {
+            let idx = (start_idx + offset) % HOST_POOL.len();
+            let host = HOST_POOL[idx];
+            if cooldowns.get(host).is_some_and(|&until| now < until) {
+                cooling.push(idx);
+            } else {
+                healthy.push(idx);
+            }
+        }
+        healthy.extend(cooling);
+        healthy
     }
 
     pub(crate) fn cached_ugc_upload(&self, subject_id: &str) -> Option<Value> {
@@ -260,6 +340,28 @@ impl MovieBoxClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         cache.put(subject_id.to_string(), upload);
+    }
+
+    pub(crate) fn cached_play_info(&self, key: &str) -> Option<Value> {
+        let mut cache = self
+            .play_info_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((stored_at, val)) = cache.get(key) {
+            if stored_at.elapsed() < PLAY_INFO_CACHE_TTL {
+                return Some(val.clone());
+            }
+            cache.pop(key);
+        }
+        None
+    }
+
+    pub(crate) fn cache_play_info(&self, key: &str, payload: Value) {
+        let mut cache = self
+            .play_info_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.put(key.to_string(), (Instant::now(), payload));
     }
 
     pub async fn init(&self) -> Result<(), ScraperError> {
@@ -719,6 +821,7 @@ impl MovieBoxClient {
             profile,
             self.country_host_octet,
         );
+        let region = self.active_region();
         let headers = build_signed_headers_with_options(
             "GET",
             &url,
@@ -726,7 +829,7 @@ impl MovieBoxClient {
             auth_token,
             &self.user_agent,
             &self.client_info,
-            overrides.as_signed_options(),
+            overrides.as_signed_options(&region),
         );
 
         let resp = match self
@@ -805,6 +908,7 @@ impl MovieBoxClient {
         auth_token: Option<&str>,
         overrides: &RequestHeaderOverrides,
     ) -> Result<Response, reqwest::Error> {
+        let region = self.active_region();
         let headers = build_signed_headers_with_options(
             method,
             url,
@@ -812,7 +916,7 @@ impl MovieBoxClient {
             auth_token,
             &self.user_agent,
             &self.client_info,
-            overrides.as_signed_options(),
+            overrides.as_signed_options(&region),
         );
 
         let mut builder = match method {
@@ -834,15 +938,14 @@ impl MovieBoxClient {
         auth_token: Option<&str>,
         overrides: &RequestHeaderOverrides,
     ) -> Result<(Value, &'static str), ScraperError> {
-        let start_idx = self.active_base_idx.load(Ordering::Relaxed);
+        let host_order = self.ordered_host_indices();
         let mut backoff_ms: u64 = 50;
 
-        for i in 0..HOST_POOL.len() {
+        for (i, idx) in host_order.into_iter().enumerate() {
             if i > 0 {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 backoff_ms = 50;
             }
-            let idx = (start_idx + i) % HOST_POOL.len();
             let base = HOST_POOL[idx];
             let url = format!("{base}{path_and_query}");
 
@@ -873,6 +976,11 @@ impl MovieBoxClient {
                                 crate::logging::sanitize_url(&url)
                             );
                             self.region_blocked.store(true, Ordering::Relaxed);
+                            if let Some(fallback_region) = self.advance_fallback_region() {
+                                log::info!(
+                                    "moviebox: switching region header to fallback {fallback_region}"
+                                );
+                            }
 
                             if !effective_overrides.location_withheld {
                                 let retry_overrides =
@@ -916,6 +1024,7 @@ impl MovieBoxClient {
                             "moviebox host {idx} returned retryable status {status}: {}",
                             crate::logging::sanitize_url(&url)
                         );
+                        self.mark_host_unhealthy(base);
                         self.active_base_idx
                             .store((idx + 1) % HOST_POOL.len(), Ordering::Relaxed);
                         if status == 429 {
@@ -933,7 +1042,10 @@ impl MovieBoxClient {
                     self.active_base_idx.store(idx, Ordering::Relaxed);
 
                     match self.parse_response(resp).await {
-                        Ok(val) => return Ok((val, base)),
+                        Ok(val) => {
+                            self.clear_host_cooldown(base);
+                            return Ok((val, base));
+                        }
                         Err(error) => {
                             log::warn!(
                                 "moviebox host {idx} parse failed: {error} [{}]",
@@ -948,6 +1060,7 @@ impl MovieBoxClient {
                         "moviebox host {idx} request failed: {error} [{}]",
                         crate::logging::sanitize_url(&url)
                     );
+                    self.mark_host_unhealthy(base);
                     self.active_base_idx
                         .store((idx + 1) % HOST_POOL.len(), Ordering::Relaxed);
                     continue;
@@ -970,6 +1083,10 @@ impl MovieBoxClient {
             Err(e) => return Err(ScraperError::Reqwest(e)),
         };
 
+        if raw_text.trim().eq_ignore_ascii_case("ok") {
+            return Ok(serde_json::json!({ "ok": true }));
+        }
+
         let body_val: Value =
             match tokio::task::spawn_blocking(move || serde_json::from_str(&raw_text)).await {
                 Ok(Ok(v)) => v,
@@ -978,6 +1095,15 @@ impl MovieBoxClient {
                     return Err(ScraperError::HostsExhausted);
                 }
             };
+
+        if let Some(code) = body_val
+            .get("code")
+            .and_then(|c| c.as_u64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))
+        {
+            if code == 401 || code == 403 {
+                return Err(ScraperError::ApiStatus(code as u16));
+            }
+        }
 
         if let Some(data) = body_val.get("data") {
             Ok(data.clone())

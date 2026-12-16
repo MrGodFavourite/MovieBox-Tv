@@ -475,7 +475,9 @@ class DialogManager(
         addAction("Watch history") { send("/history\r") }
         addAction("Favorites") { send("/favorites\r") }
         addAction("Addons / TV sources") { send("/config\r") }
-        addAction("Live TV channels") { send("/list\r") }
+        addAction("Live TV") { send("/list\r") }
+        addAction("Live TV sources") { send("/list sources\r") }
+        addAction("Refresh channels") { send("/list refresh\r") }
 
         addSection("APP")
         addAction("Settings") { send("/settings\r") }

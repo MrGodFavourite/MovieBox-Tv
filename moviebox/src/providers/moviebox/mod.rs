@@ -285,6 +285,10 @@ impl MovieBoxClient {
         season: usize,
         episode: usize,
     ) -> Result<Value, ScraperError> {
+        let cache_key = format!("{subject_id}:{season}:{episode}");
+        if let Some(cached) = self.cached_play_info(&cache_key) {
+            return Ok(cached);
+        }
         let path = if season == 0 && episode == 0 {
             format!(
                 "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId={}",
@@ -296,7 +300,9 @@ impl MovieBoxClient {
                 subject_id, season, episode
             )
         };
-        self.get(&path).await
+        let payload = self.get(&path).await?;
+        self.cache_play_info(&cache_key, payload.clone());
+        Ok(payload)
     }
 
     pub async fn search(&self, query: &str, page: usize) -> Result<Value, ScraperError> {
@@ -459,6 +465,90 @@ impl MovieBoxClient {
         );
         self.get(&path).await
     }
+
+    pub async fn get_rankings(
+        &self,
+        tab_id: &str,
+        category_type: &str,
+        page: usize,
+        per_page: usize,
+    ) -> Result<Value, ScraperError> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("tabId", tab_id)
+            .append_pair("categoryType", category_type)
+            .append_pair("page", &page.max(1).to_string())
+            .append_pair("perPage", &per_page.clamp(1, 50).to_string())
+            .finish();
+        let path = format!("/wefeed-mobile-bff/tab/ranking-list?{query}");
+        self.get(&path).await
+    }
+
+    pub async fn get_genre_top(
+        &self,
+        category_type: &str,
+        page: usize,
+        per_page: usize,
+    ) -> Result<Value, ScraperError> {
+        let payload = json!({
+            "type": category_type,
+            "page": page.max(1),
+            "perPage": per_page.clamp(1, 50),
+        });
+        self.post("/wefeed-mobile-bff/subject-api/genre-top", &payload)
+            .await
+    }
+
+    pub async fn filter_items(
+        &self,
+        filters: &[(&str, &str)],
+        page: usize,
+        page_size: usize,
+    ) -> Result<Value, ScraperError> {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        ser.append_pair("page", &page.max(1).to_string());
+        ser.append_pair("pageSize", &page_size.clamp(1, 50).to_string());
+        for (k, v) in filters {
+            if !k.trim().is_empty() && !v.trim().is_empty() {
+                ser.append_pair(k, v);
+            }
+        }
+        let path = format!("/wefeed-mobile-bff/subject-api/filter-items?{}", ser.finish());
+        self.get(&path).await
+    }
+
+    pub async fn get_related_playback(&self, subject_id: &str) -> Result<Value, ScraperError> {
+        let payload = json!({ "subjectId": subject_id });
+        self.post("/wefeed-mobile-bff/subject-api/play-related-rec", &payload)
+            .await
+    }
+
+    pub async fn get_search_rank(
+        &self,
+        page: usize,
+        page_size: usize,
+    ) -> Result<Value, ScraperError> {
+        let path = format!(
+            "/wefeed-mobile-bff/subject-api/search-rank?page={}&pageSize={}",
+            page.max(1),
+            page_size.clamp(1, 50)
+        );
+        self.get(&path).await
+    }
+
+    pub async fn get_subject_posts(
+        &self,
+        subject_id: &str,
+        page: usize,
+        page_size: usize,
+    ) -> Result<Value, ScraperError> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("subjectId", subject_id)
+            .append_pair("page", &page.max(1).to_string())
+            .append_pair("pageSize", &page_size.clamp(1, 50).to_string())
+            .finish();
+        let path = format!("/wefeed-mobile-bff/post/list/subject?{query}");
+        self.get(&path).await
+    }
 }
 
 fn resource_position_query(subject_id: &str, resource_id: &str, failed_url: &str) -> String {
@@ -601,16 +691,33 @@ fn filter_limited_play_info_releases(
     }
 }
 
+fn is_hevc_release(release: &Release) -> bool {
+    let codec_match = release.codec.as_deref().is_some_and(|c| {
+        let lower = c.to_ascii_lowercase();
+        lower.contains("265") || lower.contains("hevc") || lower.contains("hvc1")
+    });
+    if codec_match {
+        return true;
+    }
+    let fname = release.filename.to_ascii_lowercase();
+    fname.contains("h.265") || fname.contains("h265") || fname.contains("x265") || fname.contains("hevc")
+}
+
 fn sort_releases(releases: &mut [Release]) {
     releases.sort_by(|left, right| {
         let left_preview = left.direct_url().is_some_and(adapt::is_preview_stream_url);
         let right_preview = right.direct_url().is_some_and(adapt::is_preview_stream_url);
         let left_low = left.direct_url().is_some_and(adapt::is_low_tier_stream_url);
         let right_low = right.direct_url().is_some_and(adapt::is_low_tier_stream_url);
+        let left_hevc = is_hevc_release(left);
+        let right_hevc = is_hevc_release(right);
         left_preview
             .cmp(&right_preview)
             .then_with(|| left_low.cmp(&right_low))
             .then_with(|| right.resolution_u64().cmp(&left.resolution_u64()))
+            // Prefer H.264/AVC over H.265/HEVC at equal resolution for broad TV box compatibility;
+            // H.265 remains immediately available as a fallback entry.
+            .then_with(|| left_hevc.cmp(&right_hevc))
             .then_with(|| right.size_bytes.cmp(&left.size_bytes))
     });
 }
@@ -656,9 +763,15 @@ fn episode_resource_path_with_resolution(
     episode: usize,
     resolution: u32,
 ) -> String {
-    format!(
-        "/wefeed-mobile-bff/subject-api/resource/v2?subjectId={subject_id}&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution={resolution}&se={season}&epFrom={episode}&epTo={episode}&isVip=true"
-    )
+    if season == 0 && episode == 0 {
+        format!(
+            "/wefeed-mobile-bff/subject-api/resource/v2?subjectId={subject_id}&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution={resolution}&isVip=true"
+        )
+    } else {
+        format!(
+            "/wefeed-mobile-bff/subject-api/resource/v2?subjectId={subject_id}&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution={resolution}&se={season}&epFrom={episode}&epTo={episode}&isVip=true"
+        )
+    }
 }
 
 pub fn resource_page_path(
@@ -694,7 +807,16 @@ mod tests {
 
     #[test]
     fn test_episode_resource_path_targets_exact_episode() {
-        for (season, episode) in [(0, 0), (5, 1), (2, 25)] {
+        let movie_path = episode_resource_path("123", 0, 0);
+        let movie_url = url::Url::parse(&format!("https://example.com{movie_path}")).unwrap();
+        let movie_params: std::collections::HashMap<_, _> = movie_url.query_pairs().collect();
+        assert_eq!(movie_url.path(), "/wefeed-mobile-bff/subject-api/resource/v2");
+        assert_eq!(movie_params["subjectId"], "123");
+        assert!(!movie_params.contains_key("se"));
+        assert!(!movie_params.contains_key("epFrom"));
+        assert!(!movie_params.contains_key("epTo"));
+
+        for (season, episode) in [(5, 1), (2, 25)] {
             let path = episode_resource_path("123", season, episode);
             let url = url::Url::parse(&format!("https://example.com{path}")).unwrap();
             let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
@@ -854,5 +976,35 @@ mod tests {
         );
         let err = empty_streams_error(0, None);
         assert!(err.to_string().contains("No stream sources"));
+    }
+
+    #[test]
+    fn test_sort_releases_prefers_h264_over_h265_at_same_resolution() {
+        let mut h265 = Release::new("Movie 1080p HEVC");
+        h265.resolution = Some("1080p".to_string());
+        h265.codec = Some("H.265".to_string());
+        h265.size_bytes = Some(2_000_000);
+        h265.mirrors.push(SourceMirror {
+            label: "1080p H.265".to_string(),
+            resolver_url: "https://cdn.example.com/hevc.mp4".to_string(),
+            headers: vec![],
+            direct_file: true,
+        });
+
+        let mut h264 = Release::new("Movie 1080p H264");
+        h264.resolution = Some("1080p".to_string());
+        h264.codec = Some("H.264".to_string());
+        h264.size_bytes = Some(1_500_000);
+        h264.mirrors.push(SourceMirror {
+            label: "1080p H.264".to_string(),
+            resolver_url: "https://cdn.example.com/avc.mp4".to_string(),
+            headers: vec![],
+            direct_file: true,
+        });
+
+        let mut releases = vec![h265, h264];
+        sort_releases(&mut releases);
+        assert_eq!(releases[0].codec.as_deref(), Some("H.264"));
+        assert_eq!(releases[1].codec.as_deref(), Some("H.265"));
     }
 }

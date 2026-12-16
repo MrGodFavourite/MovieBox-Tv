@@ -1274,97 +1274,207 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
         render_provider_popup(frame, area, search_bar_area, state, theme);
     }
     if state.tv_config_popup {
-        let rows = state.tv_manager_rows();
-        let total_rows = rows.len();
-        let longest_source_width = state
-            .tv_playlists
-            .iter()
-            .map(|source| crate::tui::text::width(source))
-            .max()
-            .unwrap_or(28);
-        let popup_area = crate::tui::overlay::tv_config_layout(
-            area,
-            longest_source_width,
-            total_rows,
-            state.tv_input_active,
-        );
-        let title = if state.tv_input_active {
-            "Add TV Playlist"
-        } else {
-            "TV Playlists"
-        };
-        let inner_area = crate::tui::widgets::ModalFrame::new(title, theme, state.basic_terminal)
-            .render(frame, popup_area, area);
-
-        if state.tv_input_active {
-            crate::tui::widgets::render_single_line_input(
-                frame,
-                inner_area,
-                "Enter playlist URL or file path:",
-                &state.tv_input_buffer,
-                theme,
-                state.basic_terminal,
+        if state.tv_preset_picker_mode != crate::tui::state::TvPresetPickerMode::None {
+            let (title, labels): (&str, Vec<String>) = match state.tv_preset_picker_mode {
+                crate::tui::state::TvPresetPickerMode::Languages => (
+                    "Live TV Languages (iptv-org)",
+                    crate::providers::tv::presets::builtin_language_presets()
+                        .into_iter()
+                        .map(|p| p.name)
+                        .collect(),
+                ),
+                crate::tui::state::TvPresetPickerMode::Countries => (
+                    "Live TV Countries (iptv-org)",
+                    state
+                        .tv_countries
+                        .iter()
+                        .map(|c| c.display_label())
+                        .collect(),
+                ),
+                crate::tui::state::TvPresetPickerMode::None => ("", Vec::new()),
+            };
+            let longest = labels
+                .iter()
+                .map(|l| crate::tui::text::width(l))
+                .max()
+                .unwrap_or(32)
+                .max(32);
+            let popup_area = crate::tui::overlay::tv_config_layout(
+                area,
+                longest,
+                labels.len().min(14),
+                false,
             );
-        } else {
-            let mut items = Vec::with_capacity(state.tv_playlists.len() + 1);
-
-            for (idx, source) in state.tv_playlists.iter().enumerate() {
-                let is_selected = state.tv_manager_selected == idx;
-                let (prefix, prefix_style) = if state.basic_terminal {
-                    (
-                        "* ",
-                        theme.success.add_modifier(ratatui::style::Modifier::BOLD),
-                    )
-                } else {
-                    (
-                        "✓ ",
-                        theme.success.add_modifier(ratatui::style::Modifier::BOLD),
-                    )
-                };
-                let name_style = if is_selected {
-                    theme.text.add_modifier(ratatui::style::Modifier::BOLD)
-                } else {
-                    theme.text
-                };
-                let name_budget = (inner_area.width as usize).saturating_sub(6).max(8);
-                let truncated = crate::tui::text::truncate_middle_width(source, name_budget);
-                let item = ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
-                    ratatui::text::Span::raw("  "),
-                    ratatui::text::Span::styled(prefix, prefix_style),
-                    ratatui::text::Span::styled(truncated, name_style),
-                    ratatui::text::Span::raw("  "),
-                ]));
-                items.push(item);
-            }
-
-            let is_add_selected = state.tv_manager_selected == state.tv_playlists.len();
-            let add_style = if is_add_selected {
-                theme.text.add_modifier(ratatui::style::Modifier::BOLD)
-            } else {
-                theme.sapphire
-            };
-            let add_prefix_style = if is_add_selected {
-                theme.text.add_modifier(ratatui::style::Modifier::BOLD)
-            } else {
-                theme.sapphire
-            };
-            let add_item = ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
-                ratatui::text::Span::raw("  "),
-                ratatui::text::Span::styled("+ ", add_prefix_style),
-                ratatui::text::Span::styled("Add playlist", add_style),
-                ratatui::text::Span::raw("  "),
-            ]));
-            items.push(add_item);
+            let inner_area =
+                crate::tui::widgets::ModalFrame::new(title, theme, state.basic_terminal)
+                    .render(frame, popup_area, area);
+            let name_budget = (inner_area.width as usize).saturating_sub(6).max(8);
+            let items: Vec<ratatui::widgets::ListItem> = labels
+                .iter()
+                .enumerate()
+                .map(|(idx, label)| {
+                    let is_sel = idx == state.tv_preset_selected;
+                    let style = if is_sel {
+                        theme.text.add_modifier(ratatui::style::Modifier::BOLD)
+                    } else {
+                        theme.text
+                    };
+                    let truncated = crate::tui::text::truncate_middle_width(label, name_budget);
+                    ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
+                        ratatui::text::Span::raw("  "),
+                        ratatui::text::Span::styled("+ ", theme.sapphire),
+                        ratatui::text::Span::styled(truncated, style),
+                        ratatui::text::Span::raw("  "),
+                    ]))
+                })
+                .collect();
             let list = ratatui::widgets::List::new(items)
                 .highlight_style(crate::tui::overlay::selection_style(
                     theme,
                     state.basic_terminal,
                 ))
                 .highlight_symbol("");
-
             let mut list_state = ratatui::widgets::ListState::default();
-            list_state.select(Some(state.tv_manager_selected));
+            if !labels.is_empty() {
+                list_state.select(Some(state.tv_preset_selected.min(labels.len() - 1)));
+            }
             frame.render_stateful_widget(list, inner_area, &mut list_state);
+        } else {
+            let rows = state.tv_manager_rows();
+            let total_rows = rows.len();
+            let longest_source_width = state
+                .tv_playlists
+                .iter()
+                .map(|source| crate::tui::text::width(&source.display_label()))
+                .max()
+                .unwrap_or(34)
+                .max(34);
+            let popup_area = crate::tui::overlay::tv_config_layout(
+                area,
+                longest_source_width,
+                total_rows,
+                state.tv_input_active,
+            );
+            let title = if state.tv_input_active {
+                "Add Custom TV URL / File"
+            } else {
+                "Live TV Sources"
+            };
+            let inner_area =
+                crate::tui::widgets::ModalFrame::new(title, theme, state.basic_terminal)
+                    .render(frame, popup_area, area);
+
+            if state.tv_input_active {
+                crate::tui::widgets::render_single_line_input(
+                    frame,
+                    inner_area,
+                    "Enter M3U URL or local file path:",
+                    &state.tv_input_buffer,
+                    theme,
+                    state.basic_terminal,
+                );
+            } else {
+                let mut items = Vec::with_capacity(rows.len());
+                let name_budget = (inner_area.width as usize).saturating_sub(6).max(8);
+
+                for (row_idx, row) in rows.iter().enumerate() {
+                    let is_selected = state.tv_manager_selected == row_idx;
+                    let text_style = if is_selected {
+                        theme.text.add_modifier(ratatui::style::Modifier::BOLD)
+                    } else {
+                        theme.text
+                    };
+                    let action_style = if is_selected {
+                        theme.text.add_modifier(ratatui::style::Modifier::BOLD)
+                    } else {
+                        theme.sapphire
+                    };
+
+                    let item = match row {
+                        crate::tui::state::TvManagerRow::Playlist(idx) => {
+                            let label = state
+                                .tv_playlists
+                                .get(*idx)
+                                .map(|s| s.display_label())
+                                .unwrap_or_default();
+                            let prefix = if state.basic_terminal { "* " } else { "✓ " };
+                            let prefix_style =
+                                theme.success.add_modifier(ratatui::style::Modifier::BOLD);
+                            let truncated =
+                                crate::tui::text::truncate_middle_width(&label, name_budget);
+                            ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
+                                ratatui::text::Span::raw("  "),
+                                ratatui::text::Span::styled(prefix, prefix_style),
+                                ratatui::text::Span::styled(truncated, text_style),
+                                ratatui::text::Span::raw("  "),
+                            ]))
+                        }
+                        crate::tui::state::TvManagerRow::BrowseLanguages => {
+                            ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
+                                ratatui::text::Span::raw("  "),
+                                ratatui::text::Span::styled("+ ", action_style),
+                                ratatui::text::Span::styled(
+                                    "Add language preset (iptv-org)",
+                                    action_style,
+                                ),
+                                ratatui::text::Span::raw("  "),
+                            ]))
+                        }
+                        crate::tui::state::TvManagerRow::BrowseCountries => {
+                            ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
+                                ratatui::text::Span::raw("  "),
+                                ratatui::text::Span::styled("+ ", action_style),
+                                ratatui::text::Span::styled(
+                                    "Add country preset (iptv-org)",
+                                    action_style,
+                                ),
+                                ratatui::text::Span::raw("  "),
+                            ]))
+                        }
+                        crate::tui::state::TvManagerRow::RefreshAll => {
+                            ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
+                                ratatui::text::Span::raw("  "),
+                                ratatui::text::Span::styled("↻ ", action_style),
+                                ratatui::text::Span::styled("Refresh channels", action_style),
+                                ratatui::text::Span::raw("  "),
+                            ]))
+                        }
+                        crate::tui::state::TvManagerRow::ToggleHealthCheck => {
+                            let label = if state.tv_config.hide_dead_streams {
+                                "Hide dead streams: ON"
+                            } else {
+                                "Hide dead streams: OFF"
+                            };
+                            ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
+                                ratatui::text::Span::raw("  "),
+                                ratatui::text::Span::styled("• ", action_style),
+                                ratatui::text::Span::styled(label, text_style),
+                                ratatui::text::Span::raw("  "),
+                            ]))
+                        }
+                        crate::tui::state::TvManagerRow::AddPlaylist => {
+                            ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
+                                ratatui::text::Span::raw("  "),
+                                ratatui::text::Span::styled("+ ", action_style),
+                                ratatui::text::Span::styled("Add custom URL / file", action_style),
+                                ratatui::text::Span::raw("  "),
+                            ]))
+                        }
+                    };
+                    items.push(item);
+                }
+
+                let list = ratatui::widgets::List::new(items)
+                    .highlight_style(crate::tui::overlay::selection_style(
+                        theme,
+                        state.basic_terminal,
+                    ))
+                    .highlight_symbol("");
+
+                let mut list_state = ratatui::widgets::ListState::default();
+                list_state.select(Some(state.tv_manager_selected));
+                frame.render_stateful_widget(list, inner_area, &mut list_state);
+            }
         }
     }
 

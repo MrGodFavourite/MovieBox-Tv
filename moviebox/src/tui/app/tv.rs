@@ -1,5 +1,7 @@
 use super::App;
+use crate::providers::tv::TvPlaylistSource;
 use crate::tui::action::Action;
+use crate::tui::state::TvPresetPickerMode;
 
 impl App {
     pub(super) fn reset_transient_overlays(&mut self) {
@@ -24,6 +26,8 @@ impl App {
         self.state.tv_input_active = false;
         self.state.tv_input_buffer.clear();
         self.state.tv_input_is_file = false;
+        self.state.tv_preset_picker_mode = TvPresetPickerMode::None;
+        self.state.tv_preset_selected = 0;
         self.state.show_overview_modal = false;
         self.state.overview_modal_scroll = 0;
     }
@@ -61,6 +65,73 @@ impl App {
         }
     }
 
+    pub(super) fn launch_tv_channel_by_url(&mut self, stream_url: &str, fallback_idx: usize) {
+        let Some(pos) = self
+            .state
+            .tv_channels
+            .iter()
+            .position(|c| c.stream_url == stream_url)
+        else {
+            let source = crate::providers::models::PlaybackSource {
+                provider: crate::providers::models::ProviderKind::MovieBox,
+                url: stream_url.to_string(),
+                headers: Vec::new(),
+                subtitle: None,
+                source_label: "Live TV".to_string(),
+                max_height: None,
+            };
+            self.dispatch_playback_or_notify(source);
+            return;
+        };
+        self.launch_tv_channel_at_index(pos, fallback_idx);
+    }
+
+    pub(super) fn launch_tv_channel_at_index(&mut self, channel_idx: usize, fallback_idx: usize) {
+        let Some(channel) = self.state.tv_channels.get(channel_idx).cloned() else {
+            return;
+        };
+        let urls = channel.all_stream_urls();
+        let Some(chosen_url) = urls.get(fallback_idx).copied() else {
+            return;
+        };
+
+        self.state.tv_active_channel_idx = Some(channel_idx);
+        self.state.tv_active_fallback_idx = fallback_idx;
+        self.state.tv_config.record_watched(&channel.stream_url);
+        self.save_tv_playlists();
+
+        let status = if fallback_idx == 0 {
+            format!("Playing Live TV: {}", channel.name)
+        } else {
+            format!(
+                "Playing backup stream ({}/{}) for {}",
+                fallback_idx + 1,
+                urls.len(),
+                channel.name
+            )
+        };
+        self.state.set_status_long(status);
+
+        #[cfg(target_os = "android")]
+        {
+            let toast_title = format!("mb:toast:{}", channel.name);
+            let _ = crossterm::execute!(
+                std::io::stdout(),
+                crossterm::terminal::SetTitle(toast_title)
+            );
+        }
+
+        let source = crate::providers::models::PlaybackSource {
+            provider: crate::providers::models::ProviderKind::MovieBox,
+            url: chosen_url.to_string(),
+            headers: channel.headers.clone(),
+            subtitle: None,
+            source_label: format!("Live TV: {}", channel.name),
+            max_height: None,
+        };
+        self.dispatch_playback_or_notify(source);
+    }
+
     pub(super) async fn handle_tv(&mut self, action: Action) -> Option<()> {
         match action {
             Action::SwitchToTvMode => {
@@ -84,10 +155,10 @@ impl App {
                     self.reset_transient_overlays();
                     self.state.tv_config_popup = true;
                     self.state.input_mode = crate::tui::state::InputMode::Normal;
-                    self.state.tv_manager_selected =
-                        usize::from(!self.state.tv_playlists.is_empty());
+                    self.state.tv_manager_selected = 0;
                     self.state.tv_input_active = false;
                     self.state.tv_input_buffer.clear();
+                    self.spawn_tv_countries_fetch();
                 }
             }
 
@@ -98,21 +169,53 @@ impl App {
                         .state
                         .tv_playlists
                         .iter()
-                        .any(|existing| existing == &source)
+                        .any(|existing| existing.url == source)
                 {
-                    self.state.tv_playlists.push(source);
+                    self.state
+                        .tv_playlists
+                        .push(TvPlaylistSource::from_url(source));
                     self.save_tv_playlists();
+                    self.reload_tv_playlists();
+                }
+            }
+
+            Action::TvPlaylistAddNamed(name, url) => {
+                let url = url.trim().to_string();
+                let name = name.trim().to_string();
+                if !url.is_empty()
+                    && !self
+                        .state
+                        .tv_playlists
+                        .iter()
+                        .any(|existing| existing.url == url)
+                {
+                    let label = if name.is_empty() {
+                        crate::providers::tv::models::derive_playlist_label(&url)
+                    } else {
+                        name
+                    };
+                    self.state.tv_playlists.push(TvPlaylistSource {
+                        name: label.clone(),
+                        url,
+                        builtin: false,
+                    });
+                    self.save_tv_playlists();
+                    self.state
+                        .set_status_default(format!("Added Live TV source: {label}"));
                     self.reload_tv_playlists();
                 }
             }
 
             Action::TvPlaylistRemove(index) => {
                 if index < self.state.tv_playlists.len() {
-                    self.state.tv_playlists.remove(index);
-                    if self.state.tv_manager_selected > self.state.tv_playlists.len() {
-                        self.state.tv_manager_selected = self.state.tv_playlists.len();
+                    let removed = self.state.tv_playlists.remove(index);
+                    let total_rows = self.state.tv_manager_rows().len();
+                    if self.state.tv_manager_selected >= total_rows {
+                        self.state.tv_manager_selected = total_rows.saturating_sub(1);
                     }
                     self.save_tv_playlists();
+                    self.state
+                        .set_status_default(format!("Removed: {}", removed.display_label()));
                     self.reload_tv_playlists();
                 }
             }
@@ -122,6 +225,60 @@ impl App {
                 self.reload_tv_playlists();
             }
 
+            Action::TvForceRefreshPlaylists => {
+                self.state
+                    .set_status_default("Refreshing TV playlists (bypassing cache)...");
+                self.reload_tv_playlists_force(true);
+            }
+
+            Action::TvCountriesLoaded(countries) => {
+                if !countries.is_empty() {
+                    self.state.tv_countries = countries;
+                    self.state.tv_countries_loaded = true;
+                }
+            }
+
+            Action::TvHealthCheckComplete(results) => {
+                let mut dead_count = 0usize;
+                for (url, alive) in results {
+                    if alive {
+                        self.state.tv_dead_streams.remove(&url);
+                    } else {
+                        dead_count += 1;
+                        self.state.tv_dead_streams.insert(url);
+                    }
+                }
+                if self.state.is_tv_mode && self.state.tv_config.hide_dead_streams && dead_count > 0 {
+                    let q = if self.state.search_query.trim().is_empty() {
+                        "/list".to_string()
+                    } else {
+                        self.state.search_query.trim().to_string()
+                    };
+                    let lq = q.to_lowercase();
+                    self.apply_tv_search_results(&q, &lq);
+                    self.state.set_status_default(format!(
+                        "Stream check finished: hid {dead_count} unreachable channels."
+                    ));
+                }
+            }
+
+            Action::TvChannelStep(delta) => {
+                if !self.state.is_tv_mode || self.state.search_results.is_empty() {
+                    return None;
+                }
+                let len = self.state.search_results.len();
+                let current = self.state.search_list_state.selected().unwrap_or(0);
+                let next = if delta >= 0 {
+                    (current + 1) % len
+                } else {
+                    (current + len - 1) % len
+                };
+                self.state.search_list_state.select(Some(next));
+                if let Some(item) = self.state.search_results.get(next).cloned() {
+                    self.launch_tv_channel_by_url(&item.id, 0);
+                }
+            }
+
             Action::TvInputToggle(is_file) => {
                 self.state.tv_input_active = true;
                 self.state.tv_input_is_file = is_file;
@@ -129,27 +286,28 @@ impl App {
             }
 
             Action::TvChannelsLoaded(channels, failed) => {
-                let mut seen = std::collections::HashSet::new();
-                self.state.tv_channels = channels
-                    .into_iter()
-                    .filter(|channel| {
-                        !channel.stream_url.is_empty() && seen.insert(channel.stream_url.clone())
-                    })
-                    .collect();
+                self.state.tv_channels = channels;
                 self.state.is_loading = false;
                 let query = self.state.search_query.trim().to_string();
                 let lower_query = query.to_lowercase();
                 if !query.is_empty() {
                     self.apply_tv_search_results(&query, &lower_query);
-                    return None;
+                } else if !self.state.tv_channels.is_empty() {
+                    self.apply_tv_search_results("/list", "/list");
                 }
-                self.state
-                    .search_list_state
-                    .select(if self.state.tv_channels.is_empty() {
-                        None
-                    } else {
-                        Some(0)
-                    });
+
+                // Restore highlight to last watched channel on launch if present.
+                if let Some(last_url) = self.state.tv_config.last_channel_url.as_deref() {
+                    if let Some(pos) = self
+                        .state
+                        .search_results
+                        .iter()
+                        .position(|r| r.id == last_url)
+                    {
+                        self.state.search_list_state.select(Some(pos));
+                    }
+                }
+
                 if self.state.tv_channels.is_empty() {
                     let status = if failed > 0 {
                         format!("No channels. {failed} failed. Add playlist (/config).")

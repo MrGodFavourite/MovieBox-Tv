@@ -431,9 +431,10 @@ impl App {
                 .state
                 .tv_playlists
                 .iter()
-                .map(|source| crate::tui::text::width(source))
+                .map(|source| crate::tui::text::width(&source.display_label()))
                 .max()
-                .unwrap_or(28);
+                .unwrap_or(34)
+                .max(34);
             let popup = crate::tui::overlay::tv_config_layout(
                 area,
                 longest_source_width,
@@ -448,10 +449,10 @@ impl App {
                         self.state.tv_manager_selected = clicked_idx;
                         if let Some(r) = rows.get(clicked_idx) {
                             match r {
-                                crate::tui::state::TvManagerRow::AddPlaylist => {
-                                    self.action_sender.send(Action::TvInputToggle(false)).ok();
-                                }
                                 crate::tui::state::TvManagerRow::Playlist(_) => {}
+                                _ => {
+                                    self.tv_manager_activate();
+                                }
                             }
                         }
                     }

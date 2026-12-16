@@ -384,6 +384,17 @@ pub fn android_intent_command_for_opener(
                 .arg("--content-type")
                 .arg("video/*")
                 .arg(url);
+            if !headers.is_empty() {
+                let encoded = headers
+                    .iter()
+                    .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+                    .map(|(k, v)| format!("{}: {}", k.trim(), v.trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !encoded.is_empty() {
+                    cmd.env("MOVIEBOX_PLAYBACK_HEADERS", encoded);
+                }
+            }
             cmd
         }
         AndroidOpener::TermuxOpenUrl(path) => {

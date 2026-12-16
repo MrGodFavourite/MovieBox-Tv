@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **MovieBox Provider**:
+  - Added `https://apig.inmoviebox.com` as the primary host in `HOST_POOL` with per-host 60s failure cooldowns.
+  - Added device region detection (`MOVIEBOX_REGION` from Android `Locale.getDefault().country` or `Config.moviebox_region`) with automatic region header fallback (`US`, `SG`, `GB`) on region-block responses.
+  - Added official client headers (`appid`, `region`, `lang`, `os`, `x-play-mode`, `x-m-version`, `x-sign-version`, `x-timestamp`).
+  - Added short-lived (5-minute TTL) in-memory cache for `play-info/v2` signed responses.
+  - Added confirmed MovieBox API endpoints and tolerant parsers: `tab/ranking-list`, `subject-api/genre-top`, `subject-api/filter-items`, `subject-api/play-related-rec`, `subject-api/search-rank`, and `post/list/subject`.
+- **Live TV & IPTV**:
+  - Shipped removable default **Hindi (iptv-org)** playlist (`https://iptv-org.github.io/iptv/languages/hin.m3u`) auto-seeded on first run with backward-compatible `tv_config.json` migration.
+  - Added iptv-org country and language preset pickers (with cached `countries.json` fetch) alongside custom M3U URL/file input in **Live TV Sources**.
+  - Extended M3U parser to support `tvg-language`, `tvg-country`, multi-group `;` splitting, `#EXTVLCOPT`, `#EXTHTTP` JSON headers, `|Header=Value` pipe-suffixed stream URLs, `.m3u8`/`.ts` streams, and URL + normalized-name deduplication preferring HD with alternate `fallback_urls`.
+  - Added Live TV browsing by category (`group:`), language (`lang:`), source (`source:`), favorite channels (reusing `favorites.rs`), recently watched channels (`/history`), last channel highlight on launch, Channel Up/Down switching with on-screen channel name toast, and automatic failover to backup streams on player failure.
+  - Added `ETag` / `If-Modified-Since` conditional playlist caching, manual **Refresh channels** action, and optional background HEAD stream health filter (concurrency limit 8, disk-cached).
+  - Added **Live TV**, **Live TV sources**, and **Refresh channels** entries to Android TV `DialogManager`, per-channel header forwarding in `PlayerBridge`, and TV-density logo scaling in `PosterManager`.
+
+### Fixed
+- **MovieBox Provider**:
+  - Omitted `se`, `epFrom`, and `epTo` query parameters for movies (`season == 0 && episode == 0`) in `subject-api/resource/v2`.
+  - Added top-level `data.signCookie` and `streamList` fallbacks in `play-info/v2` parsing, preferred H.264 over H.265 at equal resolution for TV box compatibility, and merged `play-info` `subTitleList` captions into subtitle resolution.
+  - Handled plain `"ok"` and JSON body `code: 401/403` auth errors cleanly to trigger single session re-login.
+- **Live TV**:
+  - Fixed Android TV soft keyboard / input dialog trigger (`mb:kbd:on`) when entering Live TV custom URLs or addon URLs (`tv_input_active` / `addon_input_active`).
+  - Stopped passing empty `cover_url` strings for channels without `tvg-logo` so `PosterManager` only fetches valid logos.
+
 ## [0.1.30] - 2026-11-18
 
 ### Fixed

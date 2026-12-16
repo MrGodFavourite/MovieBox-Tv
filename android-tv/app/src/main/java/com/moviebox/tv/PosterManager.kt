@@ -72,8 +72,10 @@ class PosterManager(
             if (srcW <= 0 || srcH <= 0) return null
 
             val dm = context.resources.displayMetrics
-            val targetW = reqW.coerceIn(64, dm.widthPixels.coerceAtLeast(64))
-            val targetH = reqH.coerceIn(64, dm.heightPixels.coerceAtLeast(64))
+            val densityScale = dm.density.coerceAtLeast(1.5f)
+            val minLogoDim = (96f * densityScale).toInt().coerceAtLeast(128)
+            val targetW = maxOf(reqW, minLogoDim).coerceIn(minLogoDim, dm.widthPixels.coerceAtLeast(minLogoDim))
+            val targetH = maxOf(reqH, minLogoDim).coerceIn(minLogoDim, dm.heightPixels.coerceAtLeast(minLogoDim))
 
             var sample = 1
             while (srcW / (sample * 2) >= targetW && srcH / (sample * 2) >= targetH) {

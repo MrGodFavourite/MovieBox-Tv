@@ -268,6 +268,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             env["MOVIEBOX_MIGRATE_THEME"] = it
             pendingThemeMigration = null
         }
+        val deviceCountry = java.util.Locale.getDefault().country.trim().uppercase(java.util.Locale.US)
+        if (deviceCountry.length == 2 && deviceCountry.all { it in 'A'..'Z' }) {
+            env["MOVIEBOX_REGION"] = deviceCountry
+        }
         env["MOVIEBOX_PLAYER"] = "android"
         env["MOVIEBOX_ANDROID_PLAYER_PATH"] = File(filesDir, "open.sh").absolutePath
         val envArray = env.map { "${it.key}=${it.value}" }.toTypedArray()
@@ -379,6 +383,14 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             }
             title.startsWith("mb:posters:") -> handler.post {
                 posters.update(terminalView.width, terminalView.height)
+            }
+            title.startsWith("mb:toast:") -> {
+                val msg = title.removePrefix("mb:toast:").trim()
+                if (msg.isNotEmpty()) {
+                    handler.post {
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             title.startsWith("mb:theme:") -> {
                 val themeName = title.removePrefix("mb:theme:").trim()

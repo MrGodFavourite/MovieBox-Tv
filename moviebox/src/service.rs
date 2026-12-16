@@ -330,6 +330,16 @@ impl MovieBoxService {
                 crate::providers::moviebox::adapt::captions_json_to_options(&payload),
             );
         }
+        if let Some(play_info) = self
+            .client
+            .cached_play_info(&format!("{subject_id}:{season}:{episode}"))
+        {
+            Self::append_unique_captions(
+                &mut all_captions,
+                &mut seen_urls,
+                crate::providers::moviebox::adapt::play_info_subtitles(&play_info),
+            );
+        }
         for res in sibling_results {
             Self::append_unique_captions(&mut all_captions, &mut seen_urls, res);
         }

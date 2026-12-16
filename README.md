@@ -12,8 +12,10 @@ A lightweight, remote-first Android TV app for streaming, built with a Rust core
 - Press Back again to exit
 - High-contrast focus highlights, easy to see from the couch
 - Stremio-compatible addon support
-- Favorites
-- Choose an external player (mpv, Nova, etc.)
+- Favorites (movies, series, and Live TV channels)
+- Built-in Live TV with default **Hindi (iptv-org)** playlist, iptv-org country & language presets, custom M3U URLs/files, favorites, recent channels, channel up/down switching, and stream failover
+- Improved MovieBox provider with multi-host health cooldowns, automatic device region detection & fallback, H.264/H.265 stream selection, and play-info subtitles
+- Choose an external player (mpv, VLC, Nova, MX Player) with per-channel HTTP header forwarding
 - Low memory use, made for TV boxes with 1.5–2 GB RAM
 
 ## 📥 Install
@@ -29,7 +31,7 @@ A lightweight, remote-first Android TV app for streaming, built with a Rust core
 1. Open the app.
 2. Go to **Settings** and add your addons.
 3. Pick your preferred player.
-4. Search or browse and enjoy.
+4. Search, browse, or open **Live TV** from the menu (comes preloaded with **Hindi (iptv-org)**; add more countries, languages, or custom M3U URLs under **Live TV sources**).
 
 ## 🛠️ How it's built
 

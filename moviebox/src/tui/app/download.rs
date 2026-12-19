@@ -133,7 +133,9 @@ impl App {
         let mut client_builder = crate::net::http_client_builder_base()
             .connect_timeout(std::time::Duration::from_secs(15))
             .tcp_keepalive(std::time::Duration::from_secs(30))
-            .pool_max_idle_per_host(32);
+            .pool_max_idle_per_host(16)
+            .no_gzip()
+            .no_brotli();
 
         let mut has_custom_ua = false;
         let mut header_map = reqwest::header::HeaderMap::new();

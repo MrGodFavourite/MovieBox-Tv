@@ -4,6 +4,7 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -14,9 +15,59 @@ use std::{
 use thiserror::Error;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
-const MAX_ATTEMPTS: usize = 4;
+const MAX_ATTEMPTS: usize = 6;
 const SEGMENT_THRESHOLD: u64 = 8 * 1024 * 1024;
-const MAX_SEGMENTS: usize = 16;
+const MAX_SEGMENTS: usize = 8;
+const CHUNK_SIZE_MEDIUM: u64 = 8 * 1024 * 1024;
+const CHUNK_SIZE_LARGE: u64 = 16 * 1024 * 1024;
+const WORKER_WRITE_BUF: usize = 512 * 1024;
+const SPEED_WINDOW: Duration = Duration::from_secs(3);
+
+struct SpeedMeter {
+    started: Instant,
+    samples: VecDeque<(Instant, u64)>,
+    window_bytes: u64,
+}
+
+impl SpeedMeter {
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            samples: VecDeque::new(),
+            window_bytes: 0,
+        }
+    }
+
+    fn record(&mut self, bytes: u64, now: Instant) {
+        if bytes > 0 {
+            self.samples.push_back((now, bytes));
+            self.window_bytes = self.window_bytes.saturating_add(bytes);
+        }
+        while let Some(&(ts, old_bytes)) = self.samples.front() {
+            if now.saturating_duration_since(ts) > SPEED_WINDOW {
+                self.samples.pop_front();
+                self.window_bytes = self.window_bytes.saturating_sub(old_bytes);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn bytes_per_second(&self, total_session_bytes: u64, now: Instant) -> f64 {
+        if let Some(&(oldest, _)) = self.samples.front() {
+            let span = now.saturating_duration_since(oldest).as_secs_f64();
+            if span >= 0.5 {
+                return self.window_bytes as f64 / span;
+            }
+        }
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f64();
+        if elapsed > 0.0 {
+            total_session_bytes as f64 / elapsed
+        } else {
+            0.0
+        }
+    }
+}
 pub const DEFAULT_STREAM_NAME: &str = "MovieBox-Tui_Stream";
 
 pub fn safe_file_stem(value: &str) -> String {
@@ -289,10 +340,10 @@ where
     let partial = sidecar_path(destination, "part");
     let metadata_path = sidecar_path(destination, "part.json");
     let mut metadata = read_metadata(&metadata_path).await;
-    let started = Instant::now();
     let mut last_report = Instant::now() - Duration::from_secs(1);
     let mut last_error = None;
     let mut segmented_disabled = is_torrent_gateway;
+    let mut worker_cap = MAX_SEGMENTS;
     let mut unknown_total_resume = false;
 
     for attempt in 1..=MAX_ATTEMPTS {
@@ -375,17 +426,37 @@ where
                 response.content_length()
             };
             if let Some(total) = total_opt.filter(|&t| t >= SEGMENT_THRESHOLD) {
-                let segments = segment_count(total);
+                if let Some(parent) = destination.parent() {
+                    if total > crate::service::FAT32_MAX_FILE_BYTES
+                        && crate::service::is_fat32_filesystem(parent)
+                    {
+                        return Err(DownloadError::DiskSpace(
+                            "File exceeds FAT32's 4 GB file size limit. Format the USB drive as exFAT or choose another folder.",
+                        ));
+                    }
+                    if let Some(avail) = crate::service::available_disk_bytes(parent) {
+                        let existing = file_len(&partial).await;
+                        if avail < total.saturating_sub(existing) {
+                            return Err(DownloadError::DiskSpace(
+                                "Not enough free disk space for this download.",
+                            ));
+                        }
+                    }
+                }
+                let base_workers = segment_count(total);
+                let active_workers = base_workers.min(worker_cap).max(1);
+                let ranges = chunk_ranges(total, base_workers);
+                let chunk_count = ranges.len();
                 let mut current_metadata = ResumeMetadata {
                     etag: header_string(&response, ETAG),
                     last_modified: header_string(&response, LAST_MODIFIED),
                     total: Some(total),
-                    segments: Some(segments),
-                    segment_progress: vec![0; segments],
+                    segments: Some(chunk_count),
+                    segment_progress: vec![0; chunk_count],
                 };
                 if metadata_matches(&metadata, &current_metadata)
-                    && metadata.segment_progress.len() == segments
-                    && file_len(&partial).await == total
+                    && metadata.segment_progress.len() == chunk_count
+                    && file_len(&partial).await <= total
                 {
                     current_metadata.segment_progress = metadata.segment_progress.clone();
                 }
@@ -397,11 +468,35 @@ where
                     destination,
                     &metadata_path,
                     current_metadata,
+                    ranges,
+                    active_workers,
                     cancel.clone(),
                     &mut report,
                 )
                 .await
                 {
+                    Err(e) if is_stepdown_error(&e) && active_workers > 1 => {
+                        let next_cap = (active_workers / 2).max(1);
+                        if next_cap > 1 {
+                            log::warn!(
+                                "segmented download hit {e} with {active_workers} workers; stepping down to {next_cap} workers and resuming"
+                            );
+                            worker_cap = next_cap;
+                            metadata = read_metadata(&metadata_path).await;
+                            last_error = Some(e);
+                            retry_delay(attempt).await;
+                            continue;
+                        }
+                        log::warn!(
+                            "segmented download failed ({e}); discarding partial and falling back to sequential"
+                        );
+                        last_error = Some(e);
+                        let _ = tokio::fs::remove_file(&partial).await;
+                        metadata = ResumeMetadata::default();
+                        write_metadata(&metadata_path, &metadata).await?;
+                        segmented_disabled = true;
+                        continue;
+                    }
                     Err(
                         e @ (DownloadError::InvalidRange(_)
                         | DownloadError::Http(_)
@@ -522,11 +617,12 @@ where
             .append(true)
             .open(&partial)
             .await?;
-        let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, raw_file);
+        let mut file = tokio::io::BufWriter::with_capacity(WORKER_WRITE_BUF, raw_file);
         let this_response_len = response.content_length();
         let mut response = response;
         let mut downloaded = offset;
         let transfer_started = Instant::now();
+        let mut speed_meter = SpeedMeter::new(transfer_started);
 
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -537,21 +633,20 @@ where
             match tokio::time::timeout(Duration::from_secs(30), response.chunk()).await {
                 Ok(Ok(Some(chunk))) => {
                     file.write_all(&chunk).await?;
-                    downloaded += chunk.len() as u64;
+                    let n = chunk.len() as u64;
+                    downloaded += n;
+                    let now = Instant::now();
+                    speed_meter.record(n, now);
                     if last_report.elapsed() >= Duration::from_millis(200) {
-                        let elapsed = started.elapsed().as_secs_f64();
                         report(DownloadProgress {
                             downloaded,
                             total: metadata.total,
-                            bytes_per_second: if elapsed > 0.0 {
-                                downloaded.saturating_sub(offset) as f64 / elapsed
-                            } else {
-                                0.0
-                            },
+                            bytes_per_second: speed_meter
+                                .bytes_per_second(downloaded.saturating_sub(offset), now),
                             attempt,
                             workers: 1,
                         });
-                        last_report = Instant::now();
+                        last_report = now;
                     }
                 }
                 Ok(Ok(None)) => {
@@ -612,12 +707,35 @@ where
     )))
 }
 
+fn is_stepdown_error(err: &DownloadError) -> bool {
+    match err {
+        DownloadError::Http(
+            StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::FORBIDDEN,
+        ) => true,
+        DownloadError::Network(_) | DownloadError::Incomplete { .. } => true,
+        DownloadError::InvalidRange(msg) => {
+            msg.contains("timeout")
+                || msg.contains("received 429")
+                || msg.contains("received 503")
+                || msg.contains("received 502")
+                || msg.contains("received 403")
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn download_segmented<F>(
     client: &Client,
     url: &str,
     destination: &Path,
     metadata_path: &Path,
     mut metadata: ResumeMetadata,
+    ranges: Vec<(u64, u64)>,
+    max_workers: usize,
     cancel: Arc<AtomicBool>,
     report: &mut F,
 ) -> Result<DownloadOutcome, DownloadError>
@@ -629,10 +747,9 @@ where
     let total = metadata
         .total
         .ok_or_else(|| DownloadError::InvalidRange("segment total missing".into()))?;
-    let segments = metadata.segments.unwrap_or_else(|| segment_count(total));
-    let ranges = segment_ranges(total, segments);
-    if metadata.segment_progress.len() != segments {
-        metadata.segment_progress = vec![0; segments];
+    let chunk_count = ranges.len();
+    if metadata.segment_progress.len() != chunk_count {
+        metadata.segment_progress = vec![0; chunk_count];
     }
 
     let raw_partial = tokio::fs::OpenOptions::new()
@@ -641,80 +758,111 @@ where
         .truncate(false)
         .open(partial_path)
         .await?;
-    if raw_partial.metadata().await.map(|m| m.len()).unwrap_or(0) != total {
-        raw_partial.set_len(total).await?;
+    let mut existing_len = raw_partial.metadata().await.map(|m| m.len()).unwrap_or(0);
+    if existing_len > total {
+        raw_partial.set_len(0).await?;
+        existing_len = 0;
         metadata.segment_progress.fill(0);
     }
     drop(raw_partial);
 
     let mut initial = 0u64;
-    let mut segment_counters = Vec::with_capacity(segments);
+    let mut chunk_counters = Vec::with_capacity(chunk_count);
+    let mut pending_chunks = VecDeque::new();
     for (index, &(start, end)) in ranges.iter().enumerate() {
         let expected = end - start + 1;
-        let written = metadata.segment_progress[index].min(expected);
+        let mut written = metadata.segment_progress[index].min(expected);
+        if written > 0 && start.saturating_add(written) > existing_len {
+            written = 0;
+        }
         metadata.segment_progress[index] = written;
         initial += written;
-        segment_counters.push(Arc::new(AtomicU64::new(written)));
+        if written < expected {
+            pending_chunks.push_back(index);
+        }
+        chunk_counters.push(Arc::new(AtomicU64::new(written)));
     }
     write_metadata(metadata_path, &metadata).await?;
 
+    let spawn_workers = max_workers.min(pending_chunks.len());
     let downloaded = Arc::new(AtomicU64::new(initial));
     let (progress_sender, mut progress_receiver) = tokio::sync::mpsc::channel::<(u64, usize)>(128);
+    let queue = Arc::new(tokio::sync::Mutex::new(pending_chunks));
+    let ranges = Arc::new(ranges);
+    let chunk_counters = Arc::new(chunk_counters);
     let mut tasks = tokio::task::JoinSet::new();
     let validator = metadata.etag.clone().or(metadata.last_modified.clone());
 
-    for (index, (start, end)) in ranges.iter().copied().enumerate() {
-        let client = client.clone();
-        let url = url.to_string();
-        let path = partial_path.to_path_buf();
-        let cancel = cancel.clone();
-        let progress_sender = progress_sender.clone();
-        let validator = validator.clone();
-        let seg_counter = Arc::clone(&segment_counters[index]);
-        tasks.spawn(async move {
-            download_segment(
-                &client,
-                &url,
-                &path,
-                start,
-                end,
-                total,
-                seg_counter,
-                validator,
-                cancel,
-                progress_sender,
-            )
-            .await
-        });
+    if !queue.lock().await.is_empty() {
+        for _ in 0..spawn_workers {
+            let client = client.clone();
+            let url = url.to_string();
+            let path = partial_path.to_path_buf();
+            let cancel = cancel.clone();
+            let progress_sender = progress_sender.clone();
+            let validator = validator.clone();
+            let queue = Arc::clone(&queue);
+            let ranges = Arc::clone(&ranges);
+            let chunk_counters = Arc::clone(&chunk_counters);
+            tasks.spawn(async move {
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(DownloadError::Paused);
+                    }
+                    let next_idx = {
+                        let mut guard = queue.lock().await;
+                        guard.pop_front()
+                    };
+                    let Some(index) = next_idx else {
+                        return Ok(());
+                    };
+                    let (start, end) = ranges[index];
+                    let seg_counter = Arc::clone(&chunk_counters[index]);
+                    download_segment(
+                        &client,
+                        &url,
+                        &path,
+                        start,
+                        end,
+                        total,
+                        seg_counter,
+                        validator.clone(),
+                        cancel.clone(),
+                        progress_sender.clone(),
+                    )
+                    .await?;
+                }
+            });
+        }
     }
     drop(progress_sender);
 
     let started = Instant::now();
+    let mut speed_meter = SpeedMeter::new(started);
     let mut last_report = Instant::now() - Duration::from_secs(1);
     let mut last_meta_flush = Instant::now();
     let mut finished = 0;
-    while finished < segments {
+    let total_tasks = tasks.len();
+    while finished < total_tasks {
         tokio::select! {
             progress = progress_receiver.recv() => {
                 if let Some((bytes, attempt)) = progress {
                     let current = downloaded.fetch_add(bytes, Ordering::Relaxed) + bytes;
+                    let now = Instant::now();
+                    speed_meter.record(bytes, now);
                     if last_report.elapsed() >= Duration::from_millis(200) {
-                        let elapsed = started.elapsed().as_secs_f64();
                         report(DownloadProgress {
                             downloaded: current,
                             total: Some(total),
-                            bytes_per_second: if elapsed > 0.0 {
-                                current.saturating_sub(initial) as f64 / elapsed
-                            } else {
-                                0.0
-                            },
+                            bytes_per_second: speed_meter
+                                .bytes_per_second(current.saturating_sub(initial), now),
                             attempt,
-                            workers: segments,
+                            workers: max_workers,
                         });
-                        last_report = Instant::now();
+                        last_report = now;
                     }
                     if last_meta_flush.elapsed() >= Duration::from_secs(2) {
-                        for (idx, counter) in segment_counters.iter().enumerate() {
+                        for (idx, counter) in chunk_counters.iter().enumerate() {
                             metadata.segment_progress[idx] = counter.load(Ordering::Relaxed);
                         }
                         let _ = write_metadata(metadata_path, &metadata).await;
@@ -727,7 +875,7 @@ where
                     Some(Ok(Ok(()))) => finished += 1,
                     Some(Ok(Err(DownloadError::Paused))) => {
                         tasks.abort_all();
-                        for (idx, counter) in segment_counters.iter().enumerate() {
+                        for (idx, counter) in chunk_counters.iter().enumerate() {
                             metadata.segment_progress[idx] = counter.load(Ordering::Relaxed);
                         }
                         let _ = write_metadata(metadata_path, &metadata).await;
@@ -737,7 +885,7 @@ where
                     }
                     Some(Ok(Err(error))) => {
                         tasks.abort_all();
-                        for (idx, counter) in segment_counters.iter().enumerate() {
+                        for (idx, counter) in chunk_counters.iter().enumerate() {
                             metadata.segment_progress[idx] = counter.load(Ordering::Relaxed);
                         }
                         let _ = write_metadata(metadata_path, &metadata).await;
@@ -756,7 +904,7 @@ where
     }
 
     if cancel.load(Ordering::Relaxed) {
-        for (idx, counter) in segment_counters.iter().enumerate() {
+        for (idx, counter) in chunk_counters.iter().enumerate() {
             metadata.segment_progress[idx] = counter.load(Ordering::Relaxed);
         }
         let _ = write_metadata(metadata_path, &metadata).await;
@@ -781,13 +929,10 @@ where
     report(DownloadProgress {
         downloaded: total,
         total: Some(total),
-        bytes_per_second: if started.elapsed().as_secs_f64() > 0.0 {
-            total.saturating_sub(initial) as f64 / started.elapsed().as_secs_f64()
-        } else {
-            0.0
-        },
+        bytes_per_second: speed_meter
+            .bytes_per_second(total.saturating_sub(initial), Instant::now()),
         attempt: 1,
-        workers: segments,
+        workers: max_workers,
     });
     Ok(DownloadOutcome::Completed { bytes: total })
 }
@@ -864,7 +1009,7 @@ async fn download_segment(
         raw_file
             .seek(std::io::SeekFrom::Start(requested_start))
             .await?;
-        let mut file = tokio::io::BufWriter::with_capacity(1024 * 1024, raw_file);
+        let mut file = tokio::io::BufWriter::with_capacity(WORKER_WRITE_BUF, raw_file);
         let mut response = response;
         let mut written = existing;
         let mut unbatched_bytes = 0u64;
@@ -947,12 +1092,29 @@ fn segment_count(total: u64) -> usize {
     if total < 32 * 1024 * 1024 {
         4
     } else if total < 128 * 1024 * 1024 {
-        8
-    } else if total < 512 * 1024 * 1024 {
-        12
+        6
     } else {
         MAX_SEGMENTS
     }
+}
+
+fn chunk_ranges(total: u64, workers: usize) -> Vec<(u64, u64)> {
+    if total < 32 * 1024 * 1024 {
+        return segment_ranges(total, workers.max(1));
+    }
+    let chunk_size = if total < 256 * 1024 * 1024 {
+        CHUNK_SIZE_MEDIUM
+    } else {
+        CHUNK_SIZE_LARGE
+    };
+    let mut ranges = Vec::new();
+    let mut start = 0u64;
+    while start < total {
+        let end = start.saturating_add(chunk_size).saturating_sub(1).min(total - 1);
+        ranges.push((start, end));
+        start = end + 1;
+    }
+    ranges
 }
 
 fn segment_ranges(total: u64, segments: usize) -> Vec<(u64, u64)> {
@@ -1148,9 +1310,34 @@ mod tests {
     #[test]
     fn test_segment_count_scaling() {
         assert_eq!(segment_count(16 * 1024 * 1024), 4);
-        assert_eq!(segment_count(64 * 1024 * 1024), 8);
-        assert_eq!(segment_count(256 * 1024 * 1024), 12);
-        assert_eq!(segment_count(1024 * 1024 * 1024), 16);
+        assert_eq!(segment_count(64 * 1024 * 1024), 6);
+        assert_eq!(segment_count(256 * 1024 * 1024), 8);
+        assert_eq!(segment_count(1024 * 1024 * 1024), 8);
+    }
+
+    #[test]
+    fn test_chunk_ranges_and_speed_meter() {
+        let r16 = chunk_ranges(16 * 1024 * 1024, 4);
+        assert_eq!(r16.len(), 4);
+        assert_eq!(r16[0], (0, 4 * 1024 * 1024 - 1));
+        assert_eq!(r16[3].1, 16 * 1024 * 1024 - 1);
+
+        let r64 = chunk_ranges(64 * 1024 * 1024, 6);
+        assert_eq!(r64.len(), 8);
+        assert_eq!(r64[0], (0, 8 * 1024 * 1024 - 1));
+        assert_eq!(r64[7].1, 64 * 1024 * 1024 - 1);
+
+        let r512 = chunk_ranges(512 * 1024 * 1024, 8);
+        assert_eq!(r512.len(), 32);
+        assert_eq!(r512[0], (0, 16 * 1024 * 1024 - 1));
+        assert_eq!(r512[31].1, 512 * 1024 * 1024 - 1);
+
+        let t0 = Instant::now();
+        let mut meter = SpeedMeter::new(t0);
+        meter.record(1_000_000, t0);
+        meter.record(1_000_000, t0 + Duration::from_secs(1));
+        let bps = meter.bytes_per_second(2_000_000, t0 + Duration::from_secs(1));
+        assert!(bps > 1_500_000.0);
     }
 
     #[tokio::test]

@@ -377,7 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn built_resolver_prefers_ipv4_and_ipv6_lookup() {
-        let resolver = build_resolver();
+        let resolver = build_resolver().expect("resolver");
         assert_eq!(
             resolver.options().ip_strategy,
             LookupIpStrategy::Ipv4AndIpv6

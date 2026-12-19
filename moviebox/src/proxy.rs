@@ -2240,6 +2240,7 @@ mod tests {
         let target_url = format!("http://{addr}/dash/index.mpd");
         let ctx = ProxyContext {
             proxy_port: addr.port(),
+            token: String::new(),
             client: crate::net::http_client_builder_base().build().unwrap(),
             auth_headers: Arc::new(Vec::new()),
             target_host: Some(addr.to_string()),
@@ -2247,6 +2248,7 @@ mod tests {
             max_height: Some(720),
             segment_cache: Arc::new(SegmentCache::default()),
             manifest_cache: Arc::new(Mutex::new(None)),
+            extra_hosts: Arc::new(Mutex::new(Vec::new())),
         };
 
         warmup_dash_sidecar(&ctx, &target_url).await;

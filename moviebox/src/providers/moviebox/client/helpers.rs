@@ -1,5 +1,8 @@
-use crate::providers::moviebox::adapt::is_preview_stream_url;
+use crate::providers::moviebox::adapt::{is_preview_stream_url, resolve_dash_manifest_from_policy};
 use serde_json::Value;
+
+const UNPACED_CDN_HOST: &str = "sacdn.hakunaymatata.com";
+const UPGRADE_NOTICE_PATH: &str = "aoneroom.com/other/";
 
 pub(super) fn is_safe_method(method: &str) -> bool {
     method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")
@@ -47,6 +50,77 @@ pub(crate) fn lists_resource_links(path_and_query: &str) -> bool {
 
 pub(crate) fn limits_streams_by_location(path_and_query: &str) -> bool {
     is_play_info_path(path_and_query) || lists_resource_links(path_and_query)
+}
+
+pub(crate) fn value_carries_upgrade_notice(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains(UPGRADE_NOTICE_PATH),
+        Value::Array(arr) => arr.iter().any(value_carries_upgrade_notice),
+        Value::Object(map) => map.values().any(value_carries_upgrade_notice),
+        _ => false,
+    }
+}
+
+pub(crate) fn has_edge_cache_cookie(data: &Value) -> bool {
+    let payload = data.get("data").unwrap_or(data);
+    if payload
+        .get("signCookie")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.contains("Edge-Cache-Cookie="))
+    {
+        return true;
+    }
+    payload
+        .get("streams")
+        .or_else(|| payload.get("streamList"))
+        .and_then(Value::as_array)
+        .is_some_and(|streams| {
+            streams.iter().any(|stream| {
+                stream
+                    .get("signCookie")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.contains("Edge-Cache-Cookie="))
+            })
+        })
+}
+
+pub(crate) fn is_unpaced_play_info(data: &Value) -> bool {
+    let payload = data.get("data").unwrap_or(data);
+    let top_cookie = payload
+        .get("signCookie")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let Some(streams) = payload
+        .get("streams")
+        .or_else(|| payload.get("streamList"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    for stream in streams {
+        let fmt = stream.get("format").and_then(Value::as_str).unwrap_or("");
+        if fmt.eq_ignore_ascii_case("HLS") {
+            continue;
+        }
+        let cookie = stream
+            .get("signCookie")
+            .and_then(Value::as_str)
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or(top_cookie);
+        if let Some(mpd) = resolve_dash_manifest_from_policy(cookie) {
+            if url::Url::parse(&mpd)
+                .ok()
+                .and_then(|u| {
+                    u.host_str()
+                        .map(|h| h.eq_ignore_ascii_case(UNPACED_CDN_HOST))
+                })
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_row_without_link(row: Option<&Value>) -> bool {

@@ -21,19 +21,22 @@ const CARRIER_INFO_KEY: &str = "sp_code";
 const REGION_INFO_KEY: &str = "region";
 
 pub const MOVIEBOX_APP_ID: &str = "4U01pxRu278GqCZKY9";
-pub const MOVIEBOX_VERSION_NAME: &str = "4.0.01.0813.03";
-pub const MOVIEBOX_PLAY_INFO_M_VERSION: &str = "4.0.02";
+pub const MOVIEBOX_VERSION_NAME: &str = "4.0.03.1020.03";
+pub const MOVIEBOX_PLAY_INFO_M_VERSION: &str = "4.0.03";
 pub const MOVIEBOX_SIGN_VERSION: &str = "2.0";
 pub const DEFAULT_REGION: &str = "US";
 pub const DEFAULT_LANG: &str = "en";
 
 pub const WITHHELD_FORWARDED_FOR: &str = "unknown";
+pub const DIRECT_FILE_CARRIER: &str = "21403";
+pub const THROTTLE_RETRY_BD_PREFIX: &str = "114.130.128";
 
 #[derive(Debug, Clone, Copy)]
 pub struct SignedHeaderOptions<'a> {
     pub forwarded_for: &'a str,
     pub viewer_address: Option<&'a str>,
     pub withhold_carrier: bool,
+    pub carrier_override: Option<&'a str>,
     pub region: &'a str,
     pub lang: &'a str,
     pub send_region_header: bool,
@@ -62,6 +65,7 @@ fn client_info_with_overrides(
     client_info: &str,
     tag: &str,
     withhold_carrier: bool,
+    carrier_override: Option<&str>,
     region: &str,
 ) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(client_info) else {
@@ -78,7 +82,12 @@ fn client_info_with_overrides(
                 serde_json::Value::String(region.to_string()),
             );
         }
-        if withhold_carrier {
+        if let Some(carrier) = carrier_override {
+            obj.insert(
+                CARRIER_INFO_KEY.to_string(),
+                serde_json::Value::String(carrier.to_string()),
+            );
+        } else if withhold_carrier {
             obj.insert(
                 CARRIER_INFO_KEY.to_string(),
                 serde_json::Value::String(String::new()),
@@ -90,7 +99,7 @@ fn client_info_with_overrides(
 
 #[cfg(test)]
 fn client_info_with_build_tag(client_info: &str, tag: &str) -> String {
-    client_info_with_overrides(client_info, tag, false, DEFAULT_REGION)
+    client_info_with_overrides(client_info, tag, false, None, DEFAULT_REGION)
 }
 
 fn insert_header(
@@ -225,6 +234,7 @@ pub fn build_signed_headers(
             forwarded_for: spoofed_ip,
             viewer_address: None,
             withhold_carrier: false,
+            carrier_override: None,
             region: DEFAULT_REGION,
             lang: DEFAULT_LANG,
             send_region_header: false,
@@ -268,6 +278,7 @@ pub fn build_signed_headers_with_options(
         client_info,
         &build_tag,
         options.withhold_carrier,
+        options.carrier_override,
         effective_region,
     );
     let m_version = if url.contains("/play-info") {
@@ -396,7 +407,7 @@ pub(crate) fn generate_client_info_and_ua_for_region(region: &str) -> (String, S
         ("M2012K11AG", "Redmi"),
         ("M2007J20CG", "Redmi"),
     ];
-    let version_codes = [50020117, 50020118, 50020119, 50020120, 50020121];
+    let version_codes = [50020130, 50020131, 50020132, 50020133];
     let network_types = ["NETWORK_WIFI", "NETWORK_MOBILE"];
     let timezones = [
         "Asia/Kolkata",
@@ -445,6 +456,29 @@ fn random_uuid() -> String {
         random_hex(4),
         random_hex(12)
     )
+}
+
+pub(crate) fn random_device_id() -> String {
+    random_hex(32)
+}
+
+pub(crate) fn replace_client_info_device_id(client_info: &str, new_device_id: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(client_info) else {
+        return client_info.to_string();
+    };
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "device_id".to_string(),
+            serde_json::Value::String(new_device_id.to_string()),
+        );
+    }
+    serde_json::to_string(&value).unwrap_or_else(|_| client_info.to_string())
+}
+
+pub(crate) fn random_host_octet() -> u8 {
+    use rand::RngExt;
+    let mut rng = rand::rng();
+    rng.random_range(1..255)
 }
 
 pub(crate) fn random_spoofed_ip() -> String {
@@ -508,12 +542,12 @@ mod tests {
 
         let parsed: serde_json::Value =
             serde_json::from_str(&client_info).expect("valid JSON client_info");
-        assert_eq!(parsed["version_name"], "4.0.01.0813.03");
+        assert_eq!(parsed["version_name"], "4.0.03.1020.03");
         assert_eq!(parsed["package_name"], "com.community.oneroom");
         let code = parsed["version_code"]
             .as_i64()
             .expect("version_code is number");
-        assert!((50020117..=50020121).contains(&code));
+        assert!((50020130..=50020133).contains(&code));
         assert_eq!(parsed["sp_code"], "40401");
         assert_eq!(parsed["X-Play-Mode"], "2");
     }
@@ -650,6 +684,7 @@ mod tests {
                 forwarded_for: WITHHELD_FORWARDED_FOR,
                 viewer_address: Some("145.112.0.42:443"),
                 withhold_carrier: true,
+                carrier_override: None,
                 region: "SG",
                 lang: "en",
                 send_region_header: true,
@@ -710,6 +745,7 @@ mod tests {
                 forwarded_for: "1.2.3.4",
                 viewer_address: None,
                 withhold_carrier: false,
+                carrier_override: None,
                 region: "US",
                 lang: "en",
                 send_region_header: true,

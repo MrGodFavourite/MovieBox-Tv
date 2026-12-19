@@ -332,16 +332,21 @@ impl MovieBoxClient {
         }
         let path = if season == 0 && episode == 0 {
             format!(
-                "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId={}",
+                "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId={}&isVip=true",
                 enc_id(subject_id)
             )
         } else {
             format!(
-                "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId={}&se={}&ep={}",
+                "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId={}&se={}&ep={}&isVip=true",
                 enc_id(subject_id), season, episode
             )
         };
-        let payload = self.get(&path).await?;
+        let mut payload = self.get(&path).await?;
+        if client::should_race_unpaced_play_info(&payload) {
+            if let Some(unpaced) = self.race_unpaced_play_info(&path).await {
+                payload = unpaced;
+            }
+        }
         self.cache_play_info(&cache_key, payload.clone());
         Ok(payload)
     }

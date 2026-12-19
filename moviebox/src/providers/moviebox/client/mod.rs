@@ -2,10 +2,17 @@ mod helpers;
 mod profile;
 
 pub use profile::{SelfTestReport, SelfTestStep};
-use helpers::{are_links_withheld, is_cacheable_play_info, is_safe_method, limits_streams_by_location};
-use profile::{EscalationState, RequestHeaderOverrides};
+use helpers::{
+    are_links_withheld, has_edge_cache_cookie, is_cacheable_play_info, is_cdn_throttled,
+    is_play_info_path, is_safe_method, is_unpaced_play_info, limits_streams_by_location,
+    value_carries_upgrade_notice,
+};
+use profile::{EscalationState, LinkProfile, RequestHeaderOverrides};
 
-use crate::providers::moviebox::crypto::{DEFAULT_REGION, build_signed_headers_with_options};
+use crate::providers::moviebox::crypto::{
+    DEFAULT_REGION, THROTTLE_RETRY_BD_PREFIX, build_signed_headers_with_options,
+    random_device_id, random_host_octet, replace_client_info_device_id,
+};
 use crate::providers::moviebox::session::{
     MovieBoxSession, clear_persisted_session, load_persisted_session, save_session,
 };
@@ -40,6 +47,13 @@ const ERROR_BODY_CAP_BYTES: usize = 64 * 1024;
 const UGC_SUBJECT_CACHE_CAPACITY: usize = 64;
 const PLAY_INFO_CACHE_CAPACITY: usize = 32;
 const PLAY_INFO_CACHE_TTL: Duration = Duration::from_secs(2 * 60);
+const LINK_PROFILE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+const UNPACED_HOST_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+const UNPACED_RACE_BUDGET: Duration = Duration::from_secs(5);
+
+pub(crate) fn should_race_unpaced_play_info(payload: &Value) -> bool {
+    has_edge_cache_cookie(payload) && !is_unpaced_play_info(payload)
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum ScraperError {
@@ -62,8 +76,10 @@ pub struct MovieBoxClient {
     init_lock: Arc<tokio::sync::Mutex<()>>,
     active_base_idx: Arc<AtomicUsize>,
     user_agent: String,
-    client_info: String,
+    client_info: Arc<RwLock<String>>,
     spoofed_ip: String,
+    viewer_host_octet: u8,
+    bd_retry_ip: String,
     base_region: Arc<RwLock<String>>,
     extended_compat: Arc<AtomicBool>,
     escalation: Arc<Mutex<EscalationState>>,
@@ -71,6 +87,7 @@ pub struct MovieBoxClient {
     request_deadline: Duration,
     custom_hosts: Option<Arc<Vec<String>>>,
     host_cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
+    unpaced_host_cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
     ugc_uploads_cache: Arc<Mutex<lru::LruCache<String, Value>>>,
     play_info_cache: Arc<Mutex<lru::LruCache<String, (Instant, Value)>>>,
 }
@@ -131,6 +148,8 @@ impl MovieBoxClient {
                 &initial_region,
             );
         let spoofed_ip = crate::providers::moviebox::crypto::random_spoofed_ip();
+        let viewer_host_octet = random_host_octet();
+        let bd_retry_ip = format!("{THROTTLE_RETRY_BD_PREFIX}.{viewer_host_octet}");
         let ugc_cap = NonZeroUsize::new(UGC_SUBJECT_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         let play_info_cap =
             NonZeroUsize::new(PLAY_INFO_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
@@ -141,8 +160,10 @@ impl MovieBoxClient {
             init_lock: Arc::new(tokio::sync::Mutex::new(())),
             active_base_idx: Arc::new(AtomicUsize::new(0)),
             user_agent,
-            client_info,
+            client_info: Arc::new(RwLock::new(client_info)),
             spoofed_ip,
+            viewer_host_octet,
+            bd_retry_ip,
             base_region: Arc::new(RwLock::new(initial_region)),
             extended_compat: Arc::new(AtomicBool::new(extended_compat)),
             escalation: Arc::new(Mutex::new(EscalationState::default())),
@@ -150,6 +171,7 @@ impl MovieBoxClient {
             request_deadline,
             custom_hosts: custom_hosts.map(Arc::new),
             host_cooldowns: Arc::new(Mutex::new(HashMap::new())),
+            unpaced_host_cooldowns: Arc::new(Mutex::new(HashMap::new())),
             ugc_uploads_cache: Arc::new(Mutex::new(lru::LruCache::new(ugc_cap))),
             play_info_cache: Arc::new(Mutex::new(lru::LruCache::new(play_info_cap))),
         }
@@ -161,6 +183,59 @@ impl MovieBoxClient {
 
     pub fn user_agent(&self) -> &str {
         &self.user_agent
+    }
+
+    fn current_client_info(&self) -> String {
+        self.client_info
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn rotate_device_id(&self, rejected_client_info: &str) {
+        let mut guard = self
+            .client_info
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if *guard != rejected_client_info {
+            return;
+        }
+        let new_id = random_device_id();
+        *guard = replace_client_info_device_id(&guard, &new_id);
+        log::warn!(
+            "moviebox: upgrade notice detected, rotated device_id to {}",
+            &new_id[..8.min(new_id.len())]
+        );
+    }
+
+    fn mark_unpaced_host_cooled_down(&self, host: &str) {
+        self.unpaced_host_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_string(), Instant::now() + UNPACED_HOST_COOLDOWN);
+    }
+
+    fn clear_unpaced_host_cooldown(&self, host: &str) {
+        self.unpaced_host_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(host);
+    }
+
+    fn unpaced_ready_hosts(&self) -> Vec<(usize, String)> {
+        let pool = self.host_pool();
+        if pool.len() <= 1 {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        let cooldowns = self
+            .unpaced_host_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pool.into_iter()
+            .enumerate()
+            .filter(|(_, host)| cooldowns.get(host).is_none_or(|&until| now >= until))
+            .collect()
     }
 
     pub fn is_extended_compat(&self) -> bool {
@@ -381,7 +456,7 @@ impl MovieBoxClient {
         let path = "/wefeed-mobile-bff/user-api/visitor-login";
         let body_str = "{}";
         let deadline = Instant::now() + self.request_deadline;
-        let overrides = self.baseline_overrides();
+        let overrides = self.baseline_overrides(path);
         let val = self
             .request_hosts_with_options("POST", path, Some(body_str), None, &overrides, deadline, None)
             .await?;
@@ -485,7 +560,7 @@ impl MovieBoxClient {
         }
     }
 
-    fn baseline_overrides(&self) -> RequestHeaderOverrides {
+    fn baseline_overrides(&self, path_and_query: &str) -> RequestHeaderOverrides {
         let extended = self.is_extended_compat();
         let now = Instant::now();
         let active_fallback = self
@@ -494,14 +569,19 @@ impl MovieBoxClient {
             .unwrap_or_else(|e| e.into_inner())
             .active_fallback_region(now);
         if let Some(fallback_region) = active_fallback {
-            RequestHeaderOverrides::region_fallback(&self.spoofed_ip, fallback_region, extended)
+            RequestHeaderOverrides::region_fallback(
+                path_and_query,
+                &self.spoofed_ip,
+                fallback_region,
+                extended,
+            )
         } else {
             let region = self
                 .base_region
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            RequestHeaderOverrides::baseline(&self.spoofed_ip, &region, extended)
+            RequestHeaderOverrides::baseline(path_and_query, &self.spoofed_ip, &region, extended)
         }
     }
 
@@ -546,8 +626,9 @@ impl MovieBoxClient {
         let deadline = Instant::now() + self.request_deadline;
 
         // Step 1: Baseline Classic (or Extended if user opted in), or active TTL-bounded region fallback.
-        let baseline = self.baseline_overrides();
-        let data = self
+        let baseline = self.baseline_overrides(path_and_query);
+        let sent_client_info = self.current_client_info();
+        let mut data = self
             .request_hosts_with_options(
                 method,
                 path_and_query,
@@ -559,46 +640,237 @@ impl MovieBoxClient {
             )
             .await?;
 
-        // Step 3: Only if links came back withheld/empty on a stream/resource endpoint, try ONE
-        // location-withheld profile capped at ESCALATION_MAX_HOSTS within the remaining deadline.
+        // Step 2: If a stream/resource endpoint returned an upgrade/deprecation notice, rotate
+        // device_id once and retry within the remaining deadline.
+        if is_safe_method(method)
+            && limits_streams_by_location(path_and_query)
+            && value_carries_upgrade_notice(&data)
+            && Instant::now() < deadline
+        {
+            self.rotate_device_id(&sent_client_info);
+            if let Ok(retried) = self
+                .request_hosts_with_options(
+                    method,
+                    path_and_query,
+                    body,
+                    auth_token,
+                    &baseline,
+                    deadline,
+                    Some(ESCALATION_MAX_HOSTS),
+                )
+                .await
+            {
+                data = retried;
+            }
+        }
+
+        // Step 3: If links came back withheld/empty on a stream/resource endpoint, rotate through
+        // LinkProfile candidates (address-withheld, NL, DE, ES) within the remaining deadline.
         if is_safe_method(method)
             && limits_streams_by_location(path_and_query)
             && are_links_withheld(path_and_query, &data)
             && Instant::now() < deadline
         {
             let region = self.active_region();
-            let withheld = RequestHeaderOverrides::withheld(
-                path_and_query,
+            let extended = self.is_extended_compat();
+            let attempts = self
+                .escalation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .link_profile_attempt_order(Instant::now());
+            let mut withheld_profiles: Vec<LinkProfile> = Vec::new();
+            let mut recovered = false;
+            for profile in attempts {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let overrides = RequestHeaderOverrides::with_link_profile(
+                    path_and_query,
+                    &region,
+                    extended,
+                    profile,
+                    self.viewer_host_octet,
+                );
+                log::info!(
+                    "moviebox: links withheld, trying link profile {}",
+                    profile.label()
+                );
+                let attempt_ci = self.current_client_info();
+                if let Ok(mut escalated) = self
+                    .request_hosts_with_options(
+                        method,
+                        path_and_query,
+                        body,
+                        auth_token,
+                        &overrides,
+                        deadline,
+                        Some(ESCALATION_MAX_HOSTS),
+                    )
+                    .await
+                {
+                    if value_carries_upgrade_notice(&escalated) && Instant::now() < deadline {
+                        self.rotate_device_id(&attempt_ci);
+                        if let Ok(retried) = self
+                            .request_hosts_with_options(
+                                method,
+                                path_and_query,
+                                body,
+                                auth_token,
+                                &overrides,
+                                deadline,
+                                Some(ESCALATION_MAX_HOSTS),
+                            )
+                            .await
+                        {
+                            escalated = retried;
+                        }
+                    }
+                    if !are_links_withheld(path_and_query, &escalated) {
+                        self.escalation
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record_link_profile_success(
+                                profile,
+                                &withheld_profiles,
+                                Instant::now(),
+                                LINK_PROFILE_COOLDOWN,
+                            );
+                        data = escalated;
+                        recovered = true;
+                        break;
+                    }
+                    withheld_profiles.push(profile);
+                }
+            }
+            if !recovered && !withheld_profiles.is_empty() {
+                self.escalation
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_links_withheld_everywhere(
+                        &withheld_profiles,
+                        Instant::now(),
+                        LINK_PROFILE_COOLDOWN,
+                    );
+            }
+        }
+
+        // Step 4: If play-info returned cdnThrottleLevel > 0, retry with a BD IP address.
+        if is_safe_method(method)
+            && is_play_info_path(path_and_query)
+            && is_cdn_throttled(&data)
+            && Instant::now() < deadline
+        {
+            let region = self.active_region();
+            let preferred = self
+                .escalation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .preferred_link_profile();
+            let bd_overrides = RequestHeaderOverrides::throttle_retry_bd(
                 &region,
                 self.is_extended_compat(),
+                &self.bd_retry_ip,
+                preferred,
+                self.viewer_host_octet,
             );
-            log::info!(
-                "moviebox: links withheld on baseline, escalating once with withheld profile"
-            );
-            match self
+            log::warn!("moviebox: play-info CDN-throttled, retrying with BD address");
+            if let Ok(retried) = self
                 .request_hosts_with_options(
                     method,
                     path_and_query,
                     body,
                     auth_token,
-                    &withheld,
+                    &bd_overrides,
                     deadline,
                     Some(ESCALATION_MAX_HOSTS),
                 )
                 .await
             {
-                Ok(escalated) if !are_links_withheld(path_and_query, &escalated) => {
-                    self.escalation
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .mark_withheld(Instant::now(), self.escalation_ttl);
-                    return Ok(escalated);
+                if !is_cdn_throttled(&retried) {
+                    data = retried;
                 }
-                Ok(_) | Err(_) => {}
             }
         }
 
         Ok(data)
+    }
+
+    pub(crate) async fn race_unpaced_play_info(&self, path_and_query: &str) -> Option<Value> {
+        let ready = self.unpaced_ready_hosts();
+        if ready.is_empty() {
+            return None;
+        }
+        let token = self.ensure_session().await.ok()?;
+        let region = self.active_region();
+        let extended = self.is_extended_compat();
+        let preferred = self
+            .escalation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .preferred_link_profile();
+        let overrides = RequestHeaderOverrides::with_link_profile(
+            path_and_query,
+            &region,
+            extended,
+            preferred,
+            self.viewer_host_octet,
+        );
+
+        let mut unanswered: std::collections::HashSet<String> =
+            ready.iter().map(|(_, h)| h.clone()).collect();
+        let mut join_set: tokio::task::JoinSet<(usize, String, Option<Value>)> =
+            tokio::task::JoinSet::new();
+        for (idx, host) in ready {
+            let client = self.clone();
+            let path = path_and_query.to_string();
+            let tok = token.clone();
+            let ov = overrides.clone();
+            join_set.spawn(async move {
+                let url = format!("{host}{path}");
+                let resp = match client
+                    .send_single_host("GET", &url, None, Some(&tok), &ov, UNPACED_RACE_BUDGET)
+                    .await
+                {
+                    Ok(r) if r.status().is_success() => r,
+                    _ => return (idx, host, None),
+                };
+                client.absorb_x_user(resp.headers()).await;
+                match client.parse_response(resp).await {
+                    Ok(val) if is_unpaced_play_info(&val) => (idx, host, Some(val)),
+                    _ => (idx, host, None),
+                }
+            });
+        }
+
+        let race_deadline = tokio::time::Instant::now() + UNPACED_RACE_BUDGET;
+        let mut winner = None;
+        while !unanswered.is_empty() {
+            match tokio::time::timeout_at(race_deadline, join_set.join_next()).await {
+                Ok(Some(Ok((idx, host, Some(val))))) => {
+                    unanswered.remove(&host);
+                    self.clear_unpaced_host_cooldown(&host);
+                    self.active_base_idx.store(idx, Ordering::Relaxed);
+                    log::info!(
+                        "moviebox: play-info unpaced CDN won on host_idx={idx}"
+                    );
+                    winner = Some(val);
+                    break;
+                }
+                Ok(Some(Ok((_idx, host, None)))) => {
+                    unanswered.remove(&host);
+                    self.mark_unpaced_host_cooled_down(&host);
+                }
+                Ok(Some(Err(_))) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        join_set.abort_all();
+        if winner.is_none() {
+            for host in unanswered {
+                self.mark_unpaced_host_cooled_down(&host);
+            }
+        }
+        winner
     }
 
     async fn send_single_host(
@@ -610,13 +882,14 @@ impl MovieBoxClient {
         overrides: &RequestHeaderOverrides,
         remaining: Duration,
     ) -> Result<Response, reqwest::Error> {
+        let client_info = self.current_client_info();
         let headers = build_signed_headers_with_options(
             method,
             url,
             body,
             auth_token,
             &self.user_agent,
-            &self.client_info,
+            &client_info,
             overrides.as_signed_options(),
         );
 
@@ -708,6 +981,7 @@ impl MovieBoxClient {
                                 let rem = deadline.saturating_duration_since(Instant::now());
                                 if !rem.is_zero() {
                                     let retry_overrides = RequestHeaderOverrides::region_fallback(
+                                        path_and_query,
                                         &self.spoofed_ip,
                                         fallback_region,
                                         self.is_extended_compat(),

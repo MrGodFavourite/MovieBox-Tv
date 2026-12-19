@@ -466,3 +466,312 @@ async fn preview_is_hidden_when_full_stream_exists() {
     );
     srv.abort();
 }
+
+#[tokio::test]
+async fn withheld_links_rotate_viewer_address_profiles_and_set_direct_carrier() {
+    let handler: HandlerFn = Arc::new(|req| {
+        if req.path.contains("visitor-login") {
+            return (
+                200,
+                vec![],
+                json!({"data": {"token": "tok_link_rot"}}).to_string(),
+            );
+        }
+        if req.path.contains("/resource-position") {
+            let info: serde_json::Value =
+                serde_json::from_str(&req.headers["x-client-info"]).expect("valid client info");
+            assert_eq!(
+                info["sp_code"], "21403",
+                "resource-position must send direct file carrier 21403"
+            );
+        }
+        let viewer = req
+            .headers
+            .get("cloudfront-viewer-address")
+            .map(String::as_str)
+            .unwrap_or("");
+        if viewer.starts_with("53.128.0.") && viewer.ends_with(":443") {
+            return (
+                200,
+                vec![],
+                json!({
+                    "data": {
+                        "list": [{
+                            "resourceId": "r1",
+                            "resourceLink": "https://cdn.example.com/movie.mp4"
+                        }]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        (
+            200,
+            vec![],
+            json!({
+                "data": {
+                    "list": [{
+                        "resourceId": "r1",
+                        "resourceLink": ""
+                    }]
+                }
+            })
+            .to_string(),
+        )
+    });
+
+    let (base, recorded, srv) = spawn_mock_server(handler, Duration::ZERO).await;
+    let client = MovieBoxClient::with_hosts_and_options(
+        vec![base],
+        false,
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+    );
+    let val = client
+        .get_resource_position("10", "r1", "")
+        .await
+        .expect("resource-position should recover via DE viewer profile");
+    assert_eq!(
+        val["list"][0]["resourceLink"],
+        "https://cdn.example.com/movie.mp4"
+    );
+
+    let reqs = recorded.lock().await;
+    assert!(
+        reqs.iter().any(|r| {
+            r.headers
+                .get("cloudfront-viewer-address")
+                .is_some_and(|v| v.starts_with("145.112.0."))
+        }),
+        "must try NL viewer address before DE"
+    );
+    assert!(
+        reqs.iter().any(|r| {
+            r.headers
+                .get("cloudfront-viewer-address")
+                .is_some_and(|v| v.starts_with("53.128.0."))
+        }),
+        "must escalate to DE viewer address"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn upgrade_notice_rotates_device_id_and_retries() {
+    let seen_device_ids: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_device_ids);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_clone = Arc::clone(&attempts);
+
+    let handler: HandlerFn = Arc::new(move |req| {
+        if req.path.contains("visitor-login") {
+            return (
+                200,
+                vec![],
+                json!({"data": {"token": "tok_dev_rot"}}).to_string(),
+            );
+        }
+        let info: serde_json::Value =
+            serde_json::from_str(&req.headers["x-client-info"]).expect("valid client info");
+        let dev_id = info["device_id"].as_str().unwrap_or("").to_string();
+        seen_clone.lock().unwrap().push(dev_id);
+        let n = attempts_clone.fetch_add(1, Ordering::SeqCst);
+        if n == 0 {
+            return (
+                200,
+                vec![],
+                json!({
+                    "data": {
+                        "streams": [{
+                            "url": "https://macdn.aoneroom.com/other/2026/10/10/upgrade.mp4",
+                            "resolutions": "720"
+                        }]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        (
+            200,
+            vec![],
+            json!({
+                "data": {
+                    "streams": [{
+                        "url": "https://cdn.example.com/real_1080p.mp4",
+                        "resolutions": "1080"
+                    }]
+                }
+            })
+            .to_string(),
+        )
+    });
+
+    let (base, _rec, srv) = spawn_mock_server(handler, Duration::ZERO).await;
+    let client = MovieBoxClient::with_hosts_and_options(
+        vec![base],
+        false,
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+    );
+    let val = client
+        .get_play_info("77", 0, 0)
+        .await
+        .expect("should recover after device_id rotation");
+    assert_eq!(
+        val["streams"][0]["url"],
+        "https://cdn.example.com/real_1080p.mp4"
+    );
+    let ids = seen_device_ids.lock().unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1], "device_id must change after upgrade notice");
+    srv.abort();
+}
+
+#[tokio::test]
+async fn throttled_play_info_retries_with_bd_address() {
+    let handler: HandlerFn = Arc::new(|req| {
+        if req.path.contains("visitor-login") {
+            return (
+                200,
+                vec![],
+                json!({"data": {"token": "tok_bd"}}).to_string(),
+            );
+        }
+        let fwd = req
+            .headers
+            .get("x-forwarded-for")
+            .map(String::as_str)
+            .unwrap_or("");
+        if fwd.starts_with("114.130.128.") {
+            return (
+                200,
+                vec![],
+                json!({
+                    "data": {
+                        "cdnThrottleLevel": 0,
+                        "streams": [{
+                            "url": "https://cdn.example.com/unthrottled.mp4",
+                            "resolutions": "1080"
+                        }]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        (
+            200,
+            vec![],
+            json!({
+                "data": {
+                    "cdnThrottleLevel": 2,
+                    "streams": [{
+                        "url": "https://cdn.example.com/throttled.mp4",
+                        "resolutions": "720"
+                    }]
+                }
+            })
+            .to_string(),
+        )
+    });
+
+    let (base, _rec, srv) = spawn_mock_server(handler, Duration::ZERO).await;
+    let client = MovieBoxClient::with_hosts_and_options(
+        vec![base],
+        false,
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+    );
+    let val = client
+        .get_play_info("88", 0, 0)
+        .await
+        .expect("should recover unthrottled play-info via BD IP");
+    assert_eq!(val["cdnThrottleLevel"], 0);
+    assert_eq!(
+        val["streams"][0]["url"],
+        "https://cdn.example.com/unthrottled.mp4"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn edge_cache_play_info_races_hosts_for_unpaced_sacdn() {
+    let edge_cookie = "Edge-Cache-Cookie=urlprefix=aHR0cHM6Ly9zYmNkbjMuaGFrdW5heW1hdGF0YS5jb20vZGFzaC9pdGVtMQ:sign=abc:t=1999999999";
+    let cf_policy = json!({
+        "Statement": [{
+            "Resource": "https://sacdn.hakunaymatata.com/dash/item1/*"
+        }]
+    });
+    let cf_b64 = base64::engine::general_purpose::STANDARD.encode(cf_policy.to_string().as_bytes());
+    let cf_cookie = format!("CloudFront-Policy={cf_b64};CloudFront-Signature=sig;");
+
+    let edge_handler: HandlerFn = Arc::new(move |req| {
+        if req.path.contains("visitor-login") {
+            return (
+                200,
+                vec![],
+                json!({"data": {"token": "tok_race"}}).to_string(),
+            );
+        }
+        (
+            200,
+            vec![],
+            json!({
+                "data": {
+                    "streams": [{
+                        "format": "DASH",
+                        "url": "https://sbcdn3.hakunaymatata.com/dash/item1/index.mpd",
+                        "signCookie": edge_cookie,
+                        "resolutions": "1080"
+                    }]
+                }
+            })
+            .to_string(),
+        )
+    });
+    let unpaced_handler: HandlerFn = Arc::new(move |req| {
+        if req.path.contains("visitor-login") {
+            return (
+                200,
+                vec![],
+                json!({"data": {"token": "tok_race"}}).to_string(),
+            );
+        }
+        (
+            200,
+            vec![],
+            json!({
+                "data": {
+                    "streams": [{
+                        "format": "DASH",
+                        "url": "https://sacdn.hakunaymatata.com/dash/item1/index.mpd",
+                        "signCookie": cf_cookie.as_str(),
+                        "resolutions": "1080"
+                    }]
+                }
+            })
+            .to_string(),
+        )
+    });
+
+    let (base1, _rec1, srv1) = spawn_mock_server(edge_handler, Duration::ZERO).await;
+    let (base2, _rec2, srv2) = spawn_mock_server(unpaced_handler, Duration::ZERO).await;
+    let client = MovieBoxClient::with_hosts_and_options(
+        vec![base1, base2],
+        false,
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+    );
+    let val = client
+        .get_play_info("101", 1, 2)
+        .await
+        .expect("race should prefer unpaced sacdn host");
+    assert!(
+        val["streams"][0]["signCookie"]
+            .as_str()
+            .unwrap_or("")
+            .contains("CloudFront-Policy="),
+        "expected unpaced CloudFront stream from host 2"
+    );
+    srv1.abort();
+    srv2.abort();
+}

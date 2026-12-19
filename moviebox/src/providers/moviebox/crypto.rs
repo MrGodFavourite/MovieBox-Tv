@@ -28,10 +28,6 @@ pub const DEFAULT_REGION: &str = "US";
 pub const DEFAULT_LANG: &str = "en";
 
 pub const WITHHELD_FORWARDED_FOR: &str = "unknown";
-pub const BD_IP_PREFIX: &str = "114.130.128";
-pub const NL_IP_PREFIX: &str = "145.112.0";
-pub const DE_IP_PREFIX: &str = "53.128.0";
-pub const ES_IP_PREFIX: &str = "83.48.0";
 
 #[derive(Debug, Clone, Copy)]
 pub struct SignedHeaderOptions<'a> {
@@ -40,6 +36,8 @@ pub struct SignedHeaderOptions<'a> {
     pub withhold_carrier: bool,
     pub region: &'a str,
     pub lang: &'a str,
+    pub send_region_header: bool,
+    pub extended_headers: bool,
 }
 
 fn build_tag_stamp(ts_ms: u64, rand_part: u32) -> String {
@@ -229,6 +227,8 @@ pub fn build_signed_headers(
             withhold_carrier: false,
             region: DEFAULT_REGION,
             lang: DEFAULT_LANG,
+            send_region_header: false,
+            extended_headers: false,
         },
     )
 }
@@ -283,26 +283,34 @@ pub fn build_signed_headers_with_options(
     insert_header(&mut headers, reqwest::header::ACCEPT, accept);
     insert_header(&mut headers, reqwest::header::CONTENT_TYPE, content_type);
     insert_header(&mut headers, reqwest::header::CONNECTION, "keep-alive");
-    insert_header(
-        &mut headers,
-        reqwest::header::HeaderName::from_static("appid"),
-        MOVIEBOX_APP_ID,
-    );
-    insert_header(
-        &mut headers,
-        reqwest::header::HeaderName::from_static("region"),
-        effective_region,
-    );
-    insert_header(
-        &mut headers,
-        reqwest::header::HeaderName::from_static("lang"),
-        effective_lang,
-    );
-    insert_header(
-        &mut headers,
-        reqwest::header::HeaderName::from_static("os"),
-        "android",
-    );
+    if options.extended_headers {
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("appid"),
+            MOVIEBOX_APP_ID,
+        );
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("region"),
+            effective_region,
+        );
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("lang"),
+            effective_lang,
+        );
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("os"),
+            "android",
+        );
+    } else if options.send_region_header {
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("region"),
+            effective_region,
+        );
+    }
     insert_header(
         &mut headers,
         reqwest::header::HeaderName::from_static("x-client-token"),
@@ -324,26 +332,28 @@ pub fn build_signed_headers_with_options(
         reqwest::header::HeaderName::from_static("x-client-status"),
         "0",
     );
-    insert_header(
-        &mut headers,
-        reqwest::header::HeaderName::from_static("x-play-mode"),
-        "2",
-    );
-    insert_header(
-        &mut headers,
-        reqwest::header::HeaderName::from_static("x-m-version"),
-        m_version,
-    );
-    insert_header(
-        &mut headers,
-        reqwest::header::HeaderName::from_static("x-sign-version"),
-        MOVIEBOX_SIGN_VERSION,
-    );
-    insert_header(
-        &mut headers,
-        reqwest::header::HeaderName::from_static("x-timestamp"),
-        &ts_str,
-    );
+    if options.extended_headers {
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("x-play-mode"),
+            "2",
+        );
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("x-m-version"),
+            m_version,
+        );
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("x-sign-version"),
+            MOVIEBOX_SIGN_VERSION,
+        );
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("x-timestamp"),
+            &ts_str,
+        );
+    }
     insert_header(
         &mut headers,
         reqwest::header::HeaderName::from_static("x-forwarded-for"),
@@ -435,12 +445,6 @@ fn random_uuid() -> String {
         random_hex(4),
         random_hex(12)
     )
-}
-
-pub(crate) fn random_host_octet() -> u8 {
-    use rand::RngExt;
-    let mut rng = rand::rng();
-    rng.random_range(1..=254)
 }
 
 pub(crate) fn random_spoofed_ip() -> String {
@@ -596,6 +600,43 @@ mod tests {
     }
 
     #[test]
+    fn test_classic_headers_omit_extended_headers() {
+        let (_, client_info) = generate_client_info_and_ua_for_region("US");
+        let headers = build_signed_headers(
+            "GET",
+            "https://api6.aoneroom.com/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=1",
+            None,
+            None,
+            "ua",
+            &client_info,
+            "1.2.3.4",
+        );
+        for extra in [
+            "appid",
+            "region",
+            "lang",
+            "os",
+            "x-play-mode",
+            "x-m-version",
+            "x-sign-version",
+            "x-timestamp",
+            "cloudfront-viewer-address",
+        ] {
+            assert!(
+                headers.get(extra).is_none(),
+                "classic mode must not send {extra}"
+            );
+        }
+        let info = headers
+            .get("x-client-info")
+            .and_then(|v| v.to_str().ok())
+            .expect("x-client-info header present");
+        let parsed: serde_json::Value = serde_json::from_str(info).expect("valid JSON");
+        assert_eq!(parsed["region"], "US");
+        assert_eq!(parsed["sp_code"], "40401");
+    }
+
+    #[test]
     fn test_build_signed_headers_with_location_overrides() {
         let (_, client_info) = generate_client_info_and_ua();
         let headers = build_signed_headers_with_options(
@@ -609,8 +650,10 @@ mod tests {
                 forwarded_for: WITHHELD_FORWARDED_FOR,
                 viewer_address: Some("145.112.0.42:443"),
                 withhold_carrier: true,
-                region: "IN",
+                region: "SG",
                 lang: "en",
+                send_region_header: true,
+                extended_headers: true,
             },
         );
 
@@ -633,7 +676,7 @@ mod tests {
             .expect("x-client-info header present");
         let parsed: serde_json::Value = serde_json::from_str(info).expect("valid JSON");
         assert_eq!(parsed["sp_code"], "");
-        assert_eq!(parsed["region"], "IN");
+        assert_eq!(parsed["region"], "SG");
         assert!(parsed["X-Client-Build"].as_str().is_some());
         assert_eq!(
             headers.get("appid").and_then(|v| v.to_str().ok()),
@@ -641,7 +684,7 @@ mod tests {
         );
         assert_eq!(
             headers.get("region").and_then(|v| v.to_str().ok()),
-            Some("IN")
+            Some("SG")
         );
         assert_eq!(
             headers.get("x-play-mode").and_then(|v| v.to_str().ok()),
@@ -654,16 +697,24 @@ mod tests {
     }
 
     #[test]
-    fn test_play_info_uses_play_info_m_version_header() {
-        let (_, client_info) = generate_client_info_and_ua_for_region("IN");
-        let headers = build_signed_headers(
+    fn test_extended_play_info_uses_play_info_m_version_header() {
+        let (_, client_info) = generate_client_info_and_ua_for_region("US");
+        let headers = build_signed_headers_with_options(
             "GET",
             "https://apig.inmoviebox.com/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=1",
             None,
             None,
             "ua",
             &client_info,
-            "1.2.3.4",
+            SignedHeaderOptions {
+                forwarded_for: "1.2.3.4",
+                viewer_address: None,
+                withhold_carrier: false,
+                region: "US",
+                lang: "en",
+                send_region_header: true,
+                extended_headers: true,
+            },
         );
         assert_eq!(
             headers.get("x-m-version").and_then(|v| v.to_str().ok()),

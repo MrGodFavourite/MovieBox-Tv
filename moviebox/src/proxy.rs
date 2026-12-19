@@ -956,7 +956,14 @@ async fn warmup_dash_sidecar(ctx: &ProxyContext, mpd_url: &str) {
         "chunk-stream3-00001.m4s".to_string(),
     ] {
         let seg_url = format!("{base_dir}/{rel}");
-        if !ctx.segment_cache.contains_or_in_flight(&seg_url) {
+        let seg_host_ok = match (
+            ctx.target_host.as_deref(),
+            extract_host_authority(&seg_url).as_deref(),
+        ) {
+            (Some(allowed), Some(actual)) => allowed == actual,
+            _ => true,
+        };
+        if seg_host_ok && !ctx.segment_cache.contains_or_in_flight(&seg_url) {
             let cache_clone = Arc::clone(&ctx.segment_cache);
             let client_clone = ctx.client.clone();
             let headers_clone = Arc::clone(&ctx.auth_headers);
@@ -1014,7 +1021,7 @@ fn next_dash_segment_urls(url: &str, count: u32) -> Vec<String> {
     };
     let mut out: Vec<String> = (1..=u64::from(count))
         .map(|step| {
-            let next_num = num + step;
+            let next_num = num.saturating_add(step);
             format!("{prefix}{next_num:0digit_count$}.m4s{query_suffix}")
         })
         .collect();
@@ -1024,7 +1031,7 @@ fn next_dash_segment_urls(url: &str, count: u32) -> Vec<String> {
             out.push(format!(
                 "{dir_prefix}chunk-stream3-{num:0digit_count$}.m4s{query_suffix}"
             ));
-            let next_num = num + 1;
+            let next_num = num.saturating_add(1);
             out.push(format!(
                 "{dir_prefix}chunk-stream3-{next_num:0digit_count$}.m4s{query_suffix}"
             ));
@@ -1037,6 +1044,16 @@ fn next_dash_segment_urls(url: &str, count: u32) -> Vec<String> {
 fn parse_content_range_total(header_val: &str) -> Option<usize> {
     let (_, total_str) = header_val.trim().split_once('/')?;
     total_str.trim().parse::<usize>().ok()
+}
+
+fn parse_content_range_start_end(header_val: &str) -> Option<(usize, usize)> {
+    let spec = header_val.trim().strip_prefix("bytes ")?;
+    let (range, _) = spec.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((
+        start.trim().parse::<usize>().ok()?,
+        end.trim().parse::<usize>().ok()?,
+    ))
 }
 
 fn parse_byte_range_request(header_val: &str, total: usize) -> Option<(usize, usize)> {
@@ -1163,11 +1180,36 @@ async fn fetch_range_chunk(
             }
         }
         let result = match sub_req.send().await.and_then(|r| r.error_for_status()) {
-            Ok(res) => res.bytes().await.map(|b| b.to_vec()),
+            Ok(res) => {
+                let cr_mismatch = res
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range_start_end)
+                    .is_some_and(|(rs, re)| rs != start || re != end);
+                if cr_mismatch {
+                    proxy_log(&format!(
+                        "range {start}-{end} attempt {attempt} content-range mismatch for {url}"
+                    ));
+                    if attempt < 3 {
+                        continue;
+                    }
+                }
+                res.bytes().await.map(|b| b.to_vec())
+            }
             Err(e) => Err(e),
         };
         match result {
-            Ok(bytes) => return Ok(bytes),
+            Ok(bytes) => {
+                if bytes.len() != end.saturating_sub(start).saturating_add(1) && attempt < 3 {
+                    proxy_log(&format!(
+                        "range {start}-{end} attempt {attempt} short read ({} bytes) for {url}",
+                        bytes.len()
+                    ));
+                    continue;
+                }
+                return Ok(bytes);
+            }
             Err(e) => {
                 proxy_log(&format!(
                     "range {start}-{end} attempt {attempt} failed for {url}: {e:?}"
@@ -2236,5 +2278,30 @@ mod tests {
                 .is_some()
         );
         server.abort();
+    }
+
+    #[test]
+    fn test_parse_content_range_total() {
+        assert_eq!(parse_content_range_total("bytes 0-99/1234"), Some(1234));
+        assert_eq!(parse_content_range_total("bytes 0-99/*"), None);
+        assert_eq!(parse_content_range_total("garbage"), None);
+        assert_eq!(parse_content_range_total("bytes 0-99/"), None);
+    }
+
+    #[test]
+    fn test_parse_content_range_start_end() {
+        assert_eq!(parse_content_range_start_end("bytes 0-99/1234"), Some((0, 99)));
+        assert_eq!(parse_content_range_start_end("bytes 100-199/*"), Some((100, 199)));
+        assert_eq!(parse_content_range_start_end("garbage"), None);
+    }
+
+    #[test]
+    fn test_parse_byte_range_request() {
+        assert_eq!(parse_byte_range_request("bytes=0-99", 500), Some((0, 99)));
+        assert_eq!(parse_byte_range_request("bytes=400-999", 500), Some((400, 499)));
+        assert_eq!(parse_byte_range_request("bytes=100-", 500), Some((100, 499)));
+        assert_eq!(parse_byte_range_request("bytes=-50", 500), Some((450, 499)));
+        assert_eq!(parse_byte_range_request("bytes=600-700", 500), None);
+        assert_eq!(parse_byte_range_request("bytes=0-99", 0), None);
     }
 }

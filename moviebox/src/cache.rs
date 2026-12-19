@@ -620,9 +620,14 @@ fn check_image_file(path: &PathBuf) -> Option<Vec<u8>> {
 
 static IMAGE_PATH_REGISTRY: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
+const MAX_IMAGE_PATH_REGISTRY: usize = 256;
+
 fn record_image_path(id: &str, path: &Path) {
     let map = IMAGE_PATH_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = map.lock() {
+        if guard.len() >= MAX_IMAGE_PATH_REGISTRY && !guard.contains_key(id) {
+            guard.clear();
+        }
         guard.insert(id.to_string(), path.to_path_buf());
     }
 }

@@ -78,6 +78,23 @@ async fn main() -> std::io::Result<()> {
         moviebox_tui::proxy::run_sidecar(target_url, sub_url, max_height).await;
         return Ok(());
     }
+    if args.iter().any(|arg| arg == "--moviebox-self-test") {
+        moviebox_tui::logging::init();
+        let client = moviebox_tui::providers::moviebox::client::MovieBoxClient::new();
+        let report = client.run_self_test().await;
+        let text = report.format_text();
+        print!("{text}");
+        if let Some(data_dir) = moviebox_tui::config::data_dir() {
+            let log_dir = data_dir.join("logs");
+            let _ = std::fs::create_dir_all(&log_dir);
+            let _ = std::fs::write(log_dir.join("moviebox_selftest.txt"), &text);
+        }
+        moviebox_tui::logging::flush();
+        if !report.all_passed() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("moviebox-tui {}", env!("CARGO_PKG_VERSION"));
         println!("A terminal client for finding and streaming movies, TV shows, and anime.\n");

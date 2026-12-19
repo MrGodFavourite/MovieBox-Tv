@@ -8,16 +8,22 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 pub const DEFAULT_BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 pub const APP_HTTP_USER_AGENT: &str = concat!("MovieBox-Tui/", env!("CARGO_PKG_VERSION"));
 
-static GLOBAL_RESOLVER: std::sync::LazyLock<Arc<TokioResolver>> =
-    std::sync::LazyLock::new(|| Arc::new(build_resolver()));
+static GLOBAL_RESOLVER: std::sync::LazyLock<Option<Arc<TokioResolver>>> =
+    std::sync::LazyLock::new(|| build_resolver().map(Arc::new));
 
-static FALLBACK_RESOLVER: std::sync::LazyLock<Arc<TokioResolver>> =
-    std::sync::LazyLock::new(|| Arc::new(build_fallback_resolver()));
+static FALLBACK_RESOLVER: std::sync::LazyLock<Option<Arc<TokioResolver>>> =
+    std::sync::LazyLock::new(|| build_fallback_resolver().map(Arc::new));
 
-fn build_fallback_resolver() -> TokioResolver {
+fn build_fallback_resolver() -> Option<TokioResolver> {
     let mut builder = TokioResolver::builder_with_config(fallback_config(), Default::default());
     builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-    builder.build().expect("fallback resolver build")
+    match builder.build() {
+        Ok(r) => Some(r),
+        Err(e) => {
+            log::error!("fallback DNS resolver build failed ({e}); will use OS lookup");
+            None
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -45,7 +51,7 @@ fn fallback_config() -> ResolverConfig {
     ResolverConfig::from_name_servers(servers)
 }
 
-fn build_resolver() -> TokioResolver {
+fn build_resolver() -> Option<TokioResolver> {
     #[cfg(target_os = "android")]
     let mut builder = TokioResolver::builder_with_config(fallback_config(), Default::default());
 
@@ -60,7 +66,13 @@ fn build_resolver() -> TokioResolver {
         }
     };
     builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-    builder.build().expect("resolver build")
+    match builder.build() {
+        Ok(r) => Some(r),
+        Err(e) => {
+            log::error!("primary DNS resolver build failed ({e}); will use fallback/OS lookup");
+            None
+        }
+    }
 }
 
 fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
@@ -122,8 +134,8 @@ fn filter_public_addrs(name: &str, addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
 
 impl Resolve for FallbackResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let primary = Arc::clone(&GLOBAL_RESOLVER);
-        let fallback = Arc::clone(&FALLBACK_RESOLVER);
+        let primary = GLOBAL_RESOLVER.as_ref().map(Arc::clone);
+        let fallback = FALLBACK_RESOLVER.as_ref().map(Arc::clone);
         Box::pin(async move {
             let host = name.as_str().to_string();
             let lookup_to_addrs = |lookup: hickory_resolver::lookup_ip::LookupIp| {
@@ -133,42 +145,61 @@ impl Resolve for FallbackResolver {
                     .collect();
                 filter_public_addrs(&host, addrs)
             };
-            match primary.lookup_ip(&host).await {
-                Ok(lookup) => {
-                    let filtered = lookup_to_addrs(lookup);
+            let mut saw_non_public = false;
+            if let Some(primary) = primary {
+                match primary.lookup_ip(&host).await {
+                    Ok(lookup) => {
+                        let filtered = lookup_to_addrs(lookup);
+                        if !filtered.is_empty() {
+                            let addrs: Addrs = Box::new(filtered.into_iter());
+                            return Ok(addrs);
+                        }
+                        saw_non_public = true;
+                        log::warn!(
+                            "primary DNS for {host} resolved only to non-public addresses; trying fallback DNS"
+                        );
+                    }
+                    Err(primary_err) => {
+                        log::debug!(
+                            "primary DNS lookup for {host} failed ({primary_err}); retrying with fallback public DNS"
+                        );
+                    }
+                }
+            }
+            if let Some(fallback) = fallback {
+                match fallback.lookup_ip(&host).await {
+                    Ok(lookup) => {
+                        let filtered = lookup_to_addrs(lookup);
+                        if !filtered.is_empty() {
+                            let addrs: Addrs = Box::new(filtered.into_iter());
+                            return Ok(addrs);
+                        }
+                        saw_non_public = true;
+                    }
+                    Err(fallback_err) => {
+                        log::warn!("fallback DNS lookup for {host} also failed: {fallback_err}");
+                    }
+                }
+            }
+            if !saw_non_public {
+                if let Ok(iter) = tokio::net::lookup_host((host.as_str(), 0)).await {
+                    let filtered = filter_public_addrs(&host, iter.collect());
                     if !filtered.is_empty() {
                         let addrs: Addrs = Box::new(filtered.into_iter());
                         return Ok(addrs);
                     }
-                    log::warn!(
-                        "primary DNS for {host} resolved only to non-public addresses; trying fallback DNS"
-                    );
-                }
-                Err(primary_err) => {
-                    log::debug!(
-                        "primary DNS lookup for {host} failed ({primary_err}); retrying with fallback public DNS"
-                    );
                 }
             }
-            let lookup = fallback.lookup_ip(&host).await.map_err(
-                |fallback_err| -> Box<dyn std::error::Error + Send + Sync> {
-                    log::warn!("fallback DNS lookup for {host} also failed: {fallback_err}");
-                    Box::new(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        format!("DNS lookup failed for {host}"),
-                    ))
-                },
-            )?;
-            let filtered = lookup_to_addrs(lookup);
-            if filtered.is_empty() {
+            if saw_non_public {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!("{host} resolved only to non-public addresses"),
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
+                )) as Box<dyn std::error::Error + Send + Sync>);
             }
-            let addrs: Addrs = Box::new(filtered.into_iter());
-            Ok(addrs)
+            Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("DNS lookup failed for {host}"),
+            )) as Box<dyn std::error::Error + Send + Sync>)
         })
     }
 }
@@ -210,10 +241,10 @@ where
         Ok(client) => client,
         Err(e) => {
             log::error!("http client build failed ({e}); retrying without proxy env");
-            make()
-                .no_proxy()
-                .build()
-                .expect("http client build failed even without proxy")
+            make().no_proxy().build().unwrap_or_else(|e2| {
+                log::error!("http client build without proxy also failed ({e2}); using default client");
+                reqwest::Client::new()
+            })
         }
     }
 }

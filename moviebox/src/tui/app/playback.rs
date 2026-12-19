@@ -1117,6 +1117,7 @@ impl App {
                             .unwrap_or_default();
                         let season = self.state.selected_season;
                         let episode = self.state.selected_episode;
+                        let token_gen = self.state.provider_generation;
                         self.request_tasks.spawn_playback_resolve(async move {
                             let result = tokio::time::timeout(
                                 std::time::Duration::from_secs(15),
@@ -1132,7 +1133,11 @@ impl App {
                             match result {
                                 Ok(Ok(res)) => {
                                     sender
-                                        .send(Action::ShowSubtitlePopup(source_clone.url, res))
+                                        .send(Action::ShowSubtitlePopup(
+                                            source_clone.url,
+                                            res,
+                                            Box::new((token_gen, subject_id.clone(), season, episode)),
+                                        ))
                                         .ok();
                                 }
                                 Err(_) => {
@@ -1156,7 +1161,15 @@ impl App {
                     self.state.is_resolving_playback = false;
                 }
             }
-            Action::ShowSubtitlePopup(link, subtitles) => {
+            Action::ShowSubtitlePopup(link, subtitles, token) => {
+                let (token_gen, token_subj, token_season, token_episode) = *token;
+                if token_gen != self.state.provider_generation
+                    || self.state.active_subject_id.as_deref() != Some(token_subj.as_str())
+                    || self.state.selected_season != token_season
+                    || self.state.selected_episode != token_episode
+                {
+                    return None;
+                }
                 self.state.is_resolving_playback = false;
                 let mut options = vec![("None".to_string(), "".to_string())];
                 options.extend(subtitles.into_iter().map(|s| (s.name, s.url)));
@@ -1188,7 +1201,15 @@ impl App {
                     }
                 }
             }
-            Action::ShowDownloadSubtitlePopup(subtitles) => {
+            Action::ShowDownloadSubtitlePopup(subtitles, token) => {
+                let (token_gen, token_subj, token_season, token_episode) = *token;
+                if token_gen != self.state.provider_generation
+                    || self.state.active_subject_id.as_deref() != Some(token_subj.as_str())
+                    || self.state.selected_season != token_season
+                    || self.state.selected_episode != token_episode
+                {
+                    return None;
+                }
                 self.state.is_resolving_playback = false;
                 let mut options = vec![("None".to_string(), "".to_string())];
                 options.extend(subtitles.into_iter().map(|s| (s.name, s.url)));
@@ -1474,9 +1495,33 @@ mod tests {
             },
         ];
 
+        app.state.active_subject_id = Some("subj_1".to_string());
+        let token_gen = app.state.provider_generation;
+        app.handle_playback(crate::tui::action::Action::ShowSubtitlePopup(
+            "https://example.com/video.mp4".to_string(),
+            ext_captions.clone(),
+            Box::new((
+                token_gen.wrapping_add(1),
+                "subj_1".to_string(),
+                app.state.selected_season,
+                app.state.selected_episode,
+            )),
+        ))
+        .await;
+        assert!(
+            !app.state.subtitle_popup,
+            "stale generation subtitle popup must be ignored"
+        );
+
         app.handle_playback(crate::tui::action::Action::ShowSubtitlePopup(
             "https://example.com/video.mp4".to_string(),
             ext_captions,
+            Box::new((
+                token_gen,
+                "subj_1".to_string(),
+                app.state.selected_season,
+                app.state.selected_episode,
+            )),
         ))
         .await;
 

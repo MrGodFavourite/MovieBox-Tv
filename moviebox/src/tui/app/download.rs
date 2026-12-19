@@ -729,12 +729,18 @@ impl App {
                         .unwrap_or_default();
                     let season = self.state.selected_season;
                     let episode = self.state.selected_episode;
+                    let token_gen = self.state.provider_generation;
                     self.request_tasks.spawn_playback_resolve(async move {
                         if let Ok(res) = service
                             .get_ext_captions(&subject_id, &rid, &sibling_ids, season, episode)
                             .await
                         {
-                            sender.send(Action::ShowDownloadSubtitlePopup(res)).ok();
+                            sender
+                                .send(Action::ShowDownloadSubtitlePopup(
+                                    res,
+                                    Box::new((token_gen, subject_id.clone(), season, episode)),
+                                ))
+                                .ok();
                         } else {
                             sender.send(Action::DownloadStream(None)).ok();
                         }

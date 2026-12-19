@@ -1802,6 +1802,7 @@ impl App {
                                 .unwrap_or_default();
                             let season = self.state.selected_season;
                             let episode = self.state.selected_episode;
+                            let token_gen = self.state.provider_generation;
 
                             self.request_tasks.spawn_playback_resolve(async move {
                                 if let Ok(res) = service
@@ -1815,7 +1816,17 @@ impl App {
                                     .await
                                 {
                                     if pref.is_none() {
-                                        sender.send(Action::ShowDownloadSubtitlePopup(res)).ok();
+                                        sender
+                                            .send(Action::ShowDownloadSubtitlePopup(
+                                                res,
+                                                Box::new((
+                                                    token_gen,
+                                                    subject_id.clone(),
+                                                    season,
+                                                    episode,
+                                                )),
+                                            ))
+                                            .ok();
                                     } else if let Some(pref_lang) = pref.flatten() {
                                         let sub_url = res
                                             .into_iter()

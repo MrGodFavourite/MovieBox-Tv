@@ -45,6 +45,7 @@ impl App {
             .unwrap_or_default()
             .as_secs();
 
+        #[cfg(not(target_os = "android"))]
         if self.state.auto_update && now.saturating_sub(self.state.last_update_check) > 3600 {
             self.state.manual_update_check = false;
             self.action_sender.send(Action::CheckForUpdates).ok();

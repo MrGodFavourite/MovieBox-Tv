@@ -382,6 +382,13 @@ impl App {
                             self.state.cycle_settings_player(forward);
                             self.persist_config();
                         }
+                        3 => {
+                            self.state.moviebox_extended_compat =
+                                !self.state.moviebox_extended_compat;
+                            self.service
+                                .set_moviebox_extended_compat(self.state.moviebox_extended_compat);
+                            self.persist_config();
+                        }
                         _ => {}
                     }
                 }
@@ -511,6 +518,23 @@ impl App {
                                 self.state.settings_download_dir_input =
                                     Some(crate::tui::text::TextInputBuffer::from_str(&current));
                             }
+                        }
+                        3 => {
+                            self.state.moviebox_extended_compat =
+                                !self.state.moviebox_extended_compat;
+                            self.service
+                                .set_moviebox_extended_compat(self.state.moviebox_extended_compat);
+                            self.persist_config();
+                            let mode = if self.state.moviebox_extended_compat {
+                                "Extended"
+                            } else {
+                                "Classic"
+                            };
+                            self.state.notify(
+                                NotificationKind::Info,
+                                "MovieBox Compatibility",
+                                format!("MovieBox compatibility set to {mode}."),
+                            );
                         }
                         _ => {}
                     }
@@ -739,6 +763,16 @@ impl App {
             }
 
             Action::CheckForUpdates => {
+                if cfg!(target_os = "android") {
+                    if self.state.manual_update_check {
+                        self.state.notify(
+                            NotificationKind::Info,
+                            "Updates",
+                            "Use the TV Menu -> Check for updates to update MovieBox TV.",
+                        );
+                    }
+                    return None;
+                }
                 if self.state.is_checking_updates {
                     return None;
                 }

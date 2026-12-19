@@ -44,6 +44,16 @@ impl MovieBoxService {
         }
     }
 
+    pub fn set_moviebox_extended_compat(&self, enabled: bool) {
+        self.client.set_extended_compat(enabled);
+    }
+
+    pub async fn run_moviebox_self_test(
+        &self,
+    ) -> crate::providers::moviebox::client::SelfTestReport {
+        self.client.run_self_test().await
+    }
+
     pub fn capabilities(&self, provider: ProviderKind) -> crate::providers::ProviderCapabilities {
         match provider {
             ProviderKind::MovieBox => Provider::capabilities(&self.client),

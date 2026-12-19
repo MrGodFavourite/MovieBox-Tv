@@ -87,7 +87,7 @@ async fn upload_of(client: &MovieBoxClient, subject_id: &str) -> Result<Option<V
         return Ok(Some(known));
     }
 
-    let path = format!("{UPLOAD_OF_SUBJECT_PATH}?subjectId={subject_id}");
+    let path = format!("{UPLOAD_OF_SUBJECT_PATH}?subjectId={}", crate::providers::moviebox::enc_id(subject_id));
     let upload = client.get(&path).await?;
     if json_non_empty_string(&upload, "ugcVideoId").is_none() {
         return Ok(None);
@@ -102,7 +102,7 @@ async fn fill_from_single_upload(
     rows: &mut [Value],
     missing_indices: &[usize],
 ) -> Result<HashSet<usize>, ScraperError> {
-    let path = format!("{UPLOAD_DOWNLOADS_PATH}?ugcVideoId={upload_id}");
+    let path = format!("{UPLOAD_DOWNLOADS_PATH}?ugcVideoId={}", crate::providers::moviebox::enc_id(upload_id));
     let data = client.get(&path).await?;
     let items = data
         .get("items")
@@ -214,7 +214,7 @@ async fn fetch_collection_page(
     page: usize,
 ) -> Result<Value, ScraperError> {
     let path = format!(
-        "{UPLOAD_COLLECTION_DOWNLOADS_PATH}?collectionId={collection_id}&page={page}&perPage={PAGE_SIZE}"
+        "{UPLOAD_COLLECTION_DOWNLOADS_PATH}?collectionId={}&page={page}&perPage={PAGE_SIZE}", crate::providers::moviebox::enc_id(collection_id)
     );
     client.get(&path).await
 }

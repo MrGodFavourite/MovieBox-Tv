@@ -91,7 +91,7 @@ impl SettingsCategory {
 
     pub fn row_count(self) -> usize {
         match self {
-            Self::General => 3,
+            Self::General => 4,
             Self::ContentModes => 3,
             Self::Appearance => 1,
             Self::StorageInfo => 5,
@@ -322,6 +322,7 @@ pub struct AppState {
     pub basic_terminal: bool,
     pub moviebox_enabled: bool,
     pub moviebox_region: Option<String>,
+    pub moviebox_extended_compat: bool,
     pub fourkhdhub_enabled: bool,
     pub dramachi_enabled: bool,
     pub bdix_circleftp_enabled: bool,
@@ -522,6 +523,7 @@ impl Default for AppState {
             overview_modal_content: String::new(),
             moviebox_enabled: true,
             moviebox_region: None,
+            moviebox_extended_compat: false,
             fourkhdhub_enabled: true,
             dramachi_enabled: true,
             bdix_circleftp_enabled: false,

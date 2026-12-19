@@ -64,7 +64,10 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
         episode: usize,
     ) -> Result<Vec<Release>, ProviderError> {
         let resource_path = episode_resource_path(id, season, episode);
-        let details_path = format!("/wefeed-mobile-bff/subject-api/get?subjectId={id}");
+        let details_path = format!(
+            "/wefeed-mobile-bff/subject-api/get?subjectId={}",
+            enc_id(id)
+        );
         let (details_res, play_info_res, resources_res) = tokio::join!(
             self.get(&details_path),
             self.get_play_info(id, season, episode),
@@ -154,10 +157,18 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
         for (idx, item) in items.into_iter().enumerate() {
             let duration_secs = item_duration_secs(&item);
             let mut rel = adapt::moviebox_resource_item_to_release(&item);
-            if (season != 0 || episode != 0)
-                && (rel.season != Some(season) || rel.episode != Some(episode))
-            {
-                continue;
+            if season != 0 || episode != 0 {
+                if rel.season.is_some_and(|s| s != season)
+                    || rel.episode.is_some_and(|e| e != episode)
+                {
+                    continue;
+                }
+                if rel.season.is_none() && season > 0 {
+                    rel.season = Some(season);
+                }
+                if rel.episode.is_none() && episode > 0 {
+                    rel.episode = Some(episode);
+                }
             }
             if ugc_filled.contains(&idx) {
                 for mirror in &mut rel.mirrors {
@@ -222,13 +233,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
             .chain(detector_releases)
             .chain(recovered_direct.into_iter().map(|(rel, _)| rel))
         {
-            if let Some(url) = rel.direct_url() {
-                let base = url.split('?').next().unwrap_or(url).to_string();
-                if !base.is_empty() && !seen_urls.insert(base) {
-                    continue;
-                }
-            }
-            releases.push(rel);
+            push_unique_release(&mut releases, &mut seen_urls, rel);
         }
 
         if releases.is_empty() {
@@ -242,6 +247,42 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
 
         Ok(releases)
     }
+}
+
+fn has_cookie_header(release: &Release) -> bool {
+    release.mirrors.iter().any(|mirror| {
+        mirror
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+    })
+}
+
+fn push_unique_release(
+    releases: &mut Vec<Release>,
+    seen_urls: &mut std::collections::HashSet<String>,
+    rel: Release,
+) {
+    if let Some(url) = rel.direct_url() {
+        let base = url.split('?').next().unwrap_or(url).to_string();
+        if !base.is_empty() && !seen_urls.insert(base.clone()) {
+            if has_cookie_header(&rel)
+                && let Some(existing) = releases.iter_mut().find(|r| {
+                    !has_cookie_header(r)
+                        && r.direct_url()
+                            .is_some_and(|u| u.split('?').next().unwrap_or(u) == base)
+                })
+            {
+                *existing = rel;
+            }
+            return;
+        }
+    }
+    releases.push(rel);
+}
+
+pub(crate) fn enc_id(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
 use client::{MovieBoxClient, ScraperError};
@@ -292,12 +333,12 @@ impl MovieBoxClient {
         let path = if season == 0 && episode == 0 {
             format!(
                 "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId={}",
-                subject_id
+                enc_id(subject_id)
             )
         } else {
             format!(
                 "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId={}&se={}&ep={}",
-                subject_id, season, episode
+                enc_id(subject_id), season, episode
             )
         };
         let payload = self.get(&path).await?;
@@ -323,20 +364,24 @@ impl MovieBoxClient {
     pub async fn get_details(&self, subject_id: &str) -> Result<Value, ScraperError> {
         let path = format!(
             "/wefeed-mobile-bff/subject-api/get?subjectId={}",
-            subject_id
+            enc_id(subject_id)
         );
         let mut details = self.get(&path).await?;
 
+        let parse_stype = |v: &Value| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+        };
         let stype = details
             .get("subjectType")
-            .and_then(|s| s.as_i64())
-            .or_else(|| details.get("stype").and_then(|s| s.as_i64()))
+            .and_then(parse_stype)
+            .or_else(|| details.get("stype").and_then(parse_stype))
             .unwrap_or(1);
 
         if stype == 2 {
             let season_path = format!(
                 "/wefeed-mobile-bff/subject-api/season-info?subjectId={}",
-                subject_id
+                enc_id(subject_id)
             );
             if let Ok(season_info) = self.get(&season_path).await {
                 if let Value::Object(ref mut map) = details {
@@ -351,41 +396,8 @@ impl MovieBoxClient {
     pub async fn get_homepage(&self, tab_id: &str, page: usize) -> Result<Value, ScraperError> {
         let path = format!(
             "/wefeed-mobile-bff/tab-operating?page={}&tabId={}&version=",
-            page, tab_id
+            page, enc_id(tab_id)
         );
-        self.get(&path).await
-    }
-
-    pub async fn get_resources(
-        &self,
-        subject_id: &str,
-        season: usize,
-        episode: usize,
-        page: usize,
-        resolution: Option<&str>,
-        per_page: usize,
-    ) -> Result<Value, ScraperError> {
-        let res_param = if let Some(r) = resolution {
-            if r.is_empty() {
-                String::new()
-            } else {
-                format!("&resolution={}", r)
-            }
-        } else {
-            String::new()
-        };
-
-        let path = if season == 0 && episode == 0 {
-            format!(
-                "/wefeed-mobile-bff/subject-api/resource?subjectId={}&page={}&perPage={}{}",
-                subject_id, page, per_page, res_param
-            )
-        } else {
-            format!(
-                "/wefeed-mobile-bff/subject-api/resource?subjectId={}&se={}&ep={}&page={}&perPage={}{}",
-                subject_id, season, episode, page, per_page, res_param
-            )
-        };
         self.get(&path).await
     }
 
@@ -418,7 +430,7 @@ impl MovieBoxClient {
     ) -> Result<Vec<u32>, ScraperError> {
         let path = format!(
             "/wefeed-mobile-bff/subject-api/resource?subjectId={}&page=1&perPage=20",
-            subject_id
+            enc_id(subject_id)
         );
         let res = self.get(&path).await?;
 
@@ -461,94 +473,11 @@ impl MovieBoxClient {
     ) -> Result<Value, ScraperError> {
         let path = format!(
             "/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId={}&resourceId={}",
-            subject_id, resource_id
+            enc_id(subject_id), enc_id(resource_id)
         );
         self.get(&path).await
     }
 
-    pub async fn get_rankings(
-        &self,
-        tab_id: &str,
-        category_type: &str,
-        page: usize,
-        per_page: usize,
-    ) -> Result<Value, ScraperError> {
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("tabId", tab_id)
-            .append_pair("categoryType", category_type)
-            .append_pair("page", &page.max(1).to_string())
-            .append_pair("perPage", &per_page.clamp(1, 50).to_string())
-            .finish();
-        let path = format!("/wefeed-mobile-bff/tab/ranking-list?{query}");
-        self.get(&path).await
-    }
-
-    pub async fn get_genre_top(
-        &self,
-        category_type: &str,
-        page: usize,
-        per_page: usize,
-    ) -> Result<Value, ScraperError> {
-        let payload = json!({
-            "type": category_type,
-            "page": page.max(1),
-            "perPage": per_page.clamp(1, 50),
-        });
-        self.post("/wefeed-mobile-bff/subject-api/genre-top", &payload)
-            .await
-    }
-
-    pub async fn filter_items(
-        &self,
-        filters: &[(&str, &str)],
-        page: usize,
-        page_size: usize,
-    ) -> Result<Value, ScraperError> {
-        let mut ser = url::form_urlencoded::Serializer::new(String::new());
-        ser.append_pair("page", &page.max(1).to_string());
-        ser.append_pair("pageSize", &page_size.clamp(1, 50).to_string());
-        for (k, v) in filters {
-            if !k.trim().is_empty() && !v.trim().is_empty() {
-                ser.append_pair(k, v);
-            }
-        }
-        let path = format!("/wefeed-mobile-bff/subject-api/filter-items?{}", ser.finish());
-        self.get(&path).await
-    }
-
-    pub async fn get_related_playback(&self, subject_id: &str) -> Result<Value, ScraperError> {
-        let payload = json!({ "subjectId": subject_id });
-        self.post("/wefeed-mobile-bff/subject-api/play-related-rec", &payload)
-            .await
-    }
-
-    pub async fn get_search_rank(
-        &self,
-        page: usize,
-        page_size: usize,
-    ) -> Result<Value, ScraperError> {
-        let path = format!(
-            "/wefeed-mobile-bff/subject-api/search-rank?page={}&pageSize={}",
-            page.max(1),
-            page_size.clamp(1, 50)
-        );
-        self.get(&path).await
-    }
-
-    pub async fn get_subject_posts(
-        &self,
-        subject_id: &str,
-        page: usize,
-        page_size: usize,
-    ) -> Result<Value, ScraperError> {
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("subjectId", subject_id)
-            .append_pair("page", &page.max(1).to_string())
-            .append_pair("pageSize", &page_size.clamp(1, 50).to_string())
-            .finish();
-        let path = format!("/wefeed-mobile-bff/post/list/subject?{query}");
-        self.get(&path).await
-    }
 }
 
 fn resource_position_query(subject_id: &str, resource_id: &str, failed_url: &str) -> String {
@@ -725,7 +654,7 @@ fn sort_releases(releases: &mut [Release]) {
 pub const PLACEHOLDER_ONLY_MESSAGE: &str =
     "MovieBox is serving a placeholder clip instead of this title";
 
-fn placeholder_stream_count(payload: &Value) -> usize {
+pub(crate) fn placeholder_stream_count(payload: &Value) -> usize {
     payload
         .get("data")
         .unwrap_or(payload)
@@ -763,13 +692,14 @@ fn episode_resource_path_with_resolution(
     episode: usize,
     resolution: u32,
 ) -> String {
+    let encoded = enc_id(subject_id);
     if season == 0 && episode == 0 {
         format!(
-            "/wefeed-mobile-bff/subject-api/resource/v2?subjectId={subject_id}&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution={resolution}&isVip=true"
+            "/wefeed-mobile-bff/subject-api/resource/v2?subjectId={encoded}&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution={resolution}&isVip=true"
         )
     } else {
         format!(
-            "/wefeed-mobile-bff/subject-api/resource/v2?subjectId={subject_id}&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution={resolution}&se={season}&epFrom={episode}&epTo={episode}&isVip=true"
+            "/wefeed-mobile-bff/subject-api/resource/v2?subjectId={encoded}&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution={resolution}&se={season}&epFrom={episode}&epTo={episode}&isVip=true"
         )
     }
 }
@@ -790,12 +720,12 @@ pub fn resource_page_path(
     if season == 0 && episode == 0 {
         format!(
             "/wefeed-mobile-bff/subject-api/resource?subjectId={}&page={}&perPage=20{}",
-            subject_id, page, res_param
+            enc_id(subject_id), page, res_param
         )
     } else {
         format!(
             "/wefeed-mobile-bff/subject-api/resource?subjectId={}&se={}&ep={}&page={}&perPage=20{}",
-            subject_id, season, episode, page, res_param
+            enc_id(subject_id), season, episode, page, res_param
         )
     }
 }
@@ -1020,5 +950,60 @@ mod tests {
         sort_releases(&mut releases);
         assert_eq!(releases[0].codec.as_deref(), Some("H.264"));
         assert_eq!(releases[1].codec.as_deref(), Some("H.265"));
+    }
+
+    #[test]
+    fn test_play_info_headers_beat_detector_and_resource_duplicates() {
+        let stream_url = "https://sbcdn7.hakunaymatata.com/low/480p/21508460/v1/377798/index.mpd";
+        let detector_payload = json!({
+            "title": "Obsession",
+            "resourceDetectors": [{
+                "downloadUrl": stream_url,
+                "resourceLink": "Obsession 480P",
+                "resourceId": "1001"
+            }]
+        });
+        let play_info_payload = json!({
+            "data": {
+                "title": "Obsession",
+                "streams": [{
+                    "id": "1001",
+                    "url": stream_url,
+                    "resolutions": "480",
+                    "format": "MP4",
+                    "signCookie": "Edge-Cache-Cookie=urlprefix=aHR0cHM6Ly9zYmNkbjc:sign=abc:t=1999999999"
+                }]
+            }
+        });
+
+        let mut releases = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for rel in
+            adapt::moviebox_detector_json_to_releases(&detector_payload, 0, 0, "TestAgent/1.0")
+        {
+            push_unique_release(&mut releases, &mut seen, rel);
+        }
+        for rel in
+            adapt::moviebox_play_info_json_to_releases(&play_info_payload, 0, 0, "TestAgent/1.0")
+        {
+            push_unique_release(&mut releases, &mut seen, rel);
+        }
+
+        assert_eq!(releases.len(), 1);
+        assert!(has_cookie_header(&releases[0]));
+        assert!(
+            releases[0].mirrors[0]
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("referer"))
+        );
+    }
+
+    #[test]
+    fn test_enc_id_encodes_special_chars() {
+        let encoded = enc_id("a&b+c/d");
+        assert_eq!(encoded, "a%26b%2Bc%2Fd");
+        let path = episode_resource_path("a&b+c/d", 1, 2);
+        assert!(path.contains("subjectId=a%26b%2Bc%2Fd"));
     }
 }

@@ -2,6 +2,7 @@ package com.moviebox.tv
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -24,6 +25,9 @@ import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -127,6 +131,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             onRestartSession = { restartSession() },
             onOpenLiveTv = ::openLiveTv,
             onCheckUpdates = { updater.checkForUpdates(manual = true) },
+            onRunSelfTest = ::runMovieBoxSelfTest,
+            onExportDiagnostics = ::exportDiagnostics,
             onExitApp = { finish() }
         )
         input = InputController(
@@ -285,16 +291,107 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             env["MOVIEBOX_MIGRATE_THEME"] = it
             pendingThemeMigration = null
         }
-        val deviceCountry = java.util.Locale.getDefault().country.trim().uppercase(java.util.Locale.US)
-        if (deviceCountry.length == 2 && deviceCountry.all { it in 'A'..'Z' }) {
-            env["MOVIEBOX_REGION"] = deviceCountry
-        }
         env["MOVIEBOX_PLAYER"] = "android"
         env["MOVIEBOX_ANDROID_PLAYER_PATH"] = File(filesDir, "open.sh").absolutePath
         val envArray = env.map { "${it.key}=${it.value}" }.toTypedArray()
 
         val bin = File(applicationInfo.nativeLibraryDir, "libmoviebox.so").absolutePath
         return TerminalSession(bin, filesDir.absolutePath, arrayOf("moviebox-tui"), envArray, 2000, this)
+    }
+
+    private fun runMovieBoxSelfTest() {
+        Toast.makeText(this, "Running MovieBox self-test...", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            val bin = File(applicationInfo.nativeLibraryDir, "libmoviebox.so").absolutePath
+            val output = try {
+                val pb = ProcessBuilder(bin, "--moviebox-self-test")
+                val env = pb.environment()
+                env["HOME"] = filesDir.absolutePath
+                env["TMPDIR"] = cacheDir.absolutePath
+                env["MOVIEBOX_FILES"] = filesDir.absolutePath
+                env["MOVIEBOX_CONFIG_DIR"] = File(filesDir, "config").absolutePath
+                env["MOVIEBOX_DATA_DIR"] = File(filesDir, "data").absolutePath
+                env["MOVIEBOX_CACHE_DIR"] = File(cacheDir, "moviebox").absolutePath
+                pb.redirectErrorStream(true)
+                val proc = pb.start()
+                val finished = proc.waitFor(45, TimeUnit.SECONDS)
+                val text = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+                if (!finished) {
+                    proc.destroyForcibly()
+                    (if (text.isNotEmpty()) "$text\n\n" else "") + "Timed out after 45 seconds."
+                } else if (text.isNotEmpty()) {
+                    text
+                } else {
+                    "Self-test exited with code ${proc.exitValue()} (no output)."
+                }
+            } catch (e: Exception) {
+                "Self-test failed to start: ${e.message}"
+            }
+            try {
+                val logDir = File(filesDir, "data/logs").apply { mkdirs() }
+                File(logDir, "moviebox_selftest.txt").writeText(output + "\n")
+            } catch (_: Exception) {
+            }
+            handler.post {
+                if (isFinishing) return@post
+                palette.showStyledDialog(
+                    AlertDialog.Builder(this)
+                        .setTitle("MovieBox self-test")
+                        .setMessage(output)
+                        .setPositiveButton("Export diagnostics") { _, _ -> exportDiagnostics() }
+                        .setNegativeButton("Close", null)
+                )
+            }
+        }
+    }
+
+    private fun exportDiagnostics() {
+        ioExecutor.execute {
+            val result = try {
+                val appDl = (getExternalFilesDir("Download") ?: File(filesDir, "Download")).apply { mkdirs() }
+                val publicDl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val targetDir = if (hasStorage() && (publicDl.exists() || publicDl.mkdirs())) publicDl else appDl
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                val outFile = File(targetDir, "moviebox-diagnostics-$stamp.txt")
+                val logDir = File(filesDir, "data/logs")
+                val sb = StringBuilder()
+                sb.append("MovieBox TV Diagnostics (").append(stamp).append(")\n")
+                sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                    .append(" (Android ").append(Build.VERSION.RELEASE).append(")\n\n")
+
+                fun appendFileTail(title: String, file: File, maxBytes: Int) {
+                    sb.append("=== ").append(title).append(" ===\n")
+                    if (!file.isFile) {
+                        sb.append("(not found)\n\n")
+                        return
+                    }
+                    val bytes = file.readBytes()
+                    val slice = if (bytes.size > maxBytes) {
+                        bytes.copyOfRange(bytes.size - maxBytes, bytes.size)
+                    } else {
+                        bytes
+                    }
+                    sb.append(String(slice, Charsets.UTF_8)).append("\n\n")
+                }
+
+                appendFileTail("Self-test", File(logDir, "moviebox_selftest.txt"), 32 * 1024)
+                appendFileTail("App log", File(logDir, "moviebox-tui_rCURRENT.log"), 128 * 1024)
+                appendFileTail("Proxy log", File(logDir, "proxy.log"), 64 * 1024)
+                outFile.writeText(sb.toString())
+                "Saved diagnostics to:\n${outFile.absolutePath}"
+            } catch (e: Exception) {
+                "Failed to export diagnostics: ${e.message}"
+            }
+            handler.post {
+                if (isFinishing) return@post
+                palette.showStyledDialog(
+                    AlertDialog.Builder(this)
+                        .setTitle("Export diagnostics")
+                        .setMessage(result)
+                        .setPositiveButton("OK", null)
+                )
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

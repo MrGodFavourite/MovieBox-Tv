@@ -27,6 +27,7 @@ pub struct Config {
     pub mpv_path: Option<String>,
     pub iina_path: Option<String>,
     pub moviebox_region: Option<String>,
+    pub moviebox_extended_compat: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -51,6 +52,7 @@ impl Default for Config {
             mpv_path: None,
             iina_path: None,
             moviebox_region: None,
+            moviebox_extended_compat: false,
         }
     }
 }
@@ -66,24 +68,6 @@ pub fn normalize_region_code(raw: &str) -> Option<String> {
     }
 }
 
-pub fn detect_device_region() -> Option<String> {
-    for key in ["MOVIEBOX_REGION", "LC_ALL", "LANG"] {
-        if let Ok(val) = std::env::var(key) {
-            if let Some(code) = normalize_region_code(&val) {
-                return Some(code);
-            }
-            // Parse locale patterns like "en_IN.UTF-8" or "hi_IN"
-            let base = val.split('.').next().unwrap_or(&val);
-            if let Some((_, country)) = base.split_once('_') {
-                if let Some(code) = normalize_region_code(country) {
-                    return Some(code);
-                }
-            }
-        }
-    }
-    None
-}
-
 pub fn resolved_moviebox_region(configured: Option<&str>) -> String {
     if let Ok(env_region) = std::env::var("MOVIEBOX_REGION") {
         if let Some(code) = normalize_region_code(&env_region) {
@@ -93,7 +77,7 @@ pub fn resolved_moviebox_region(configured: Option<&str>) -> String {
     if let Some(cfg_region) = configured.and_then(normalize_region_code) {
         return cfg_region;
     }
-    detect_device_region().unwrap_or_else(|| "US".to_string())
+    "US".to_string()
 }
 
 

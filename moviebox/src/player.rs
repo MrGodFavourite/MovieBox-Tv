@@ -1529,15 +1529,27 @@ fn flatpak_executable_probe(app_id: &str) -> Option<String> {
 }
 
 fn configured_executable(variable: &str) -> Option<String> {
-    let raw = std::env::var(variable).ok().or_else(|| {
-        let cfg = crate::config::load();
-        match variable {
-            "MOVIEBOX_VLC_PATH" => cfg.vlc_path,
-            "MOVIEBOX_MPV_PATH" => cfg.mpv_path,
-            "MOVIEBOX_IINA_PATH" => cfg.iina_path,
-            _ => None,
-        }
-    })?;
+    if let Ok(raw) = std::env::var(variable) {
+        return validate_executable_candidate(&raw);
+    }
+    let cfg = crate::config::load();
+    configured_executable_with_config(variable, &cfg)
+}
+
+pub(crate) fn configured_executable_with_config(
+    variable: &str,
+    cfg: &crate::config::Config,
+) -> Option<String> {
+    let raw = match variable {
+        "MOVIEBOX_VLC_PATH" => cfg.vlc_path.as_deref(),
+        "MOVIEBOX_MPV_PATH" => cfg.mpv_path.as_deref(),
+        "MOVIEBOX_IINA_PATH" => cfg.iina_path.as_deref(),
+        _ => None,
+    }?;
+    validate_executable_candidate(raw)
+}
+
+fn validate_executable_candidate(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -2546,5 +2558,35 @@ mod tests {
 
         assert!(supports_headers(PlayerKind::Iina, &empty_headers));
         assert!(supports_headers(PlayerKind::Iina, &standard_headers));
+    }
+
+    #[test]
+    fn test_configured_executable_with_config_resolves_flatpak_without_global_config() {
+        let cfg = crate::config::Config {
+            mpv_path: Some("flatpak run io.mpv.Mpv".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            configured_executable_with_config("MOVIEBOX_MPV_PATH", &cfg).as_deref(),
+            Some("flatpak run io.mpv.Mpv")
+        );
+        assert_eq!(
+            configured_executable_with_config("MOVIEBOX_VLC_PATH", &cfg),
+            None
+        );
+    }
+
+    #[test]
+    fn test_sanitize_header_pair_strips_crlf_and_optional_commas() {
+        assert_eq!(
+            sanitize_header_pair("X-Bad\r\nName!", "val\r\nue,\nnext\x00", false),
+            Some(("X-BadName".to_string(), "value,next".to_string()))
+        );
+        assert_eq!(
+            sanitize_header_pair("Cookie", "a=1, b=2\r\n", true),
+            Some(("Cookie".to_string(), "a=1 b=2".to_string()))
+        );
+        assert_eq!(sanitize_header_pair("!!!", "ok", false), None);
+        assert_eq!(sanitize_header_pair("Cookie", "\r\n\x07", false), None);
     }
 }

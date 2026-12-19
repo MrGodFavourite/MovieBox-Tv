@@ -339,7 +339,7 @@ fn render_row(
 }
 
 fn render_general_settings(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let row_rects = settings_row_rects_in_area(area, 3);
+    let row_rects = settings_row_rects_in_area(area, 4);
     let has_active_popup = has_active_settings_popup(state);
 
     if let Some(&row_area) = row_rects.first() {
@@ -459,6 +459,39 @@ fn render_general_settings(frame: &mut Frame, area: Rect, state: &AppState, them
                 is_selected,
                 has_active_popup,
                 label: "Download Folder",
+                value_spans,
+            },
+            theme,
+            state.basic_terminal,
+        );
+    }
+
+    if let Some(&row_area) = row_rects.get(3) {
+        let is_selected = state.settings_selected_row == 3;
+        let mode_label = if state.moviebox_extended_compat {
+            "Extended"
+        } else {
+            "Classic"
+        };
+        let value_spans = vec![Span::styled(
+            mode_label,
+            if has_active_popup {
+                theme.muted
+            } else if state.moviebox_extended_compat {
+                theme.accent.add_modifier(Modifier::BOLD)
+            } else if state.basic_terminal {
+                theme.text.add_modifier(Modifier::BOLD)
+            } else {
+                theme.success.add_modifier(Modifier::BOLD)
+            },
+        )];
+        render_row(
+            frame,
+            row_area,
+            SettingRow {
+                is_selected,
+                has_active_popup,
+                label: "MovieBox Compatibility",
                 value_spans,
             },
             theme,

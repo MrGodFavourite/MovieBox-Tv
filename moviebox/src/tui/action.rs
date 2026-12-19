@@ -71,8 +71,15 @@ pub enum Action {
     PreviewSuccess(u64, String, Box<crate::providers::models::MediaDetails>),
     PreviewFailure(u64, String),
     PlayStream,
-    ShowSubtitlePopup(String, Vec<crate::providers::models::SubtitleOption>),
-    ShowDownloadSubtitlePopup(Vec<crate::providers::models::SubtitleOption>),
+    ShowSubtitlePopup(
+        String,
+        Vec<crate::providers::models::SubtitleOption>,
+        Box<(u64, String, usize, usize)>,
+    ),
+    ShowDownloadSubtitlePopup(
+        Vec<crate::providers::models::SubtitleOption>,
+        Box<(u64, String, usize, usize)>,
+    ),
     ToggleThemePopup,
     SelectTheme(String),
     ToggleSettingsPopup,

@@ -160,6 +160,8 @@ pub enum DownloadError {
     Paused,
     #[error("another download of this file is already in progress")]
     AlreadyInProgress,
+    #[error("{0}")]
+    DiskSpace(&'static str),
 }
 
 impl DownloadError {
@@ -206,6 +208,7 @@ impl DownloadError {
             Self::AlreadyInProgress => {
                 "Another download of this file is already in progress.".to_string()
             }
+            Self::DiskSpace(msg) => (*msg).to_string(),
         }
     }
 }

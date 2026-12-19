@@ -24,6 +24,7 @@ impl App {
         let should_probe = self.state.image_supported;
         if self.state.image_picker.is_none() && should_probe {
             self.probe_terminal().await;
+            Self::drain_probe_replies().await;
         }
 
         let mut events = EventHandler::new(Duration::from_millis(100));
@@ -313,6 +314,21 @@ impl App {
         })
         .await
         .unwrap_or_default()
+    }
+
+    async fn drain_probe_replies() {
+        let _ = tokio::task::spawn_blocking(|| {
+            let deadline = std::time::Instant::now() + Duration::from_millis(150);
+            while std::time::Instant::now() < deadline {
+                match crossterm::event::poll(Duration::from_millis(30)) {
+                    Ok(true) => {
+                        let _ = crossterm::event::read();
+                    }
+                    _ => break,
+                }
+            }
+        })
+        .await;
     }
 
     fn forced_protocol() -> Option<ForcedProtocol> {

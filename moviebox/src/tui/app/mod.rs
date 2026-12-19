@@ -464,14 +464,16 @@ impl App {
         }
     }
 
-    pub(super) fn reload_tv_playlists(&self) {
+    pub(super) fn reload_tv_playlists(&mut self) {
         self.reload_tv_playlists_force(false);
     }
 
-    pub(super) fn reload_tv_playlists_force(&self, force_refresh: bool) {
+    pub(super) fn reload_tv_playlists_force(&mut self, force_refresh: bool) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        self.state.tv_generation = self.state.tv_generation.wrapping_add(1);
+        let generation = self.state.tv_generation;
         let playlists = self.state.tv_playlists.clone();
         let sender = self.action_sender.clone();
         let run_health = self.state.tv_config.hide_dead_streams;
@@ -509,7 +511,7 @@ impl App {
                 Vec::new()
             };
             sender
-                .send(Action::TvChannelsLoaded(deduped, failed))
+                .send(Action::TvChannelsLoaded(generation, deduped, failed))
                 .ok();
             if !urls_for_health.is_empty() {
                 let health = crate::providers::tv::health::check_streams_health(urls_for_health).await;

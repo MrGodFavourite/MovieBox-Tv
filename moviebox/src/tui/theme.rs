@@ -3,7 +3,7 @@ use ratatui::{
     text::Span,
 };
 
-pub const AVAILABLE_THEMES: [&str; 10] = [
+pub const AVAILABLE_THEMES: [&str; 11] = [
     "OLED",
     "Mocha",
     "Latte",
@@ -13,6 +13,7 @@ pub const AVAILABLE_THEMES: [&str; 10] = [
     "TokyoNight",
     "Dracula",
     "Gruvbox",
+    "HighContrast",
     "RosePine",
 ];
 
@@ -27,11 +28,12 @@ pub enum ThemeKind {
     TokyoNight,
     Dracula,
     Gruvbox,
+    HighContrast,
     RosePine,
 }
 
 impl ThemeKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Oled,
         Self::Mocha,
         Self::Latte,
@@ -41,6 +43,7 @@ impl ThemeKind {
         Self::TokyoNight,
         Self::Dracula,
         Self::Gruvbox,
+        Self::HighContrast,
         Self::RosePine,
     ];
 
@@ -54,6 +57,7 @@ impl ThemeKind {
             "tokyonight" => ThemeKind::TokyoNight,
             "dracula" => ThemeKind::Dracula,
             "gruvbox" | "gruvboxdark" => ThemeKind::Gruvbox,
+            "highcontrast" | "hc" => ThemeKind::HighContrast,
             "rosepine" => ThemeKind::RosePine,
             "catppuccin" | "mocha" => ThemeKind::Mocha,
             _ => ThemeKind::Mocha,
@@ -71,6 +75,7 @@ impl ThemeKind {
             ThemeKind::TokyoNight => "TokyoNight",
             ThemeKind::Dracula => "Dracula",
             ThemeKind::Gruvbox => "Gruvbox",
+            ThemeKind::HighContrast => "HighContrast",
             ThemeKind::RosePine => "RosePine",
         }
     }
@@ -348,6 +353,7 @@ impl Theme {
             ThemeKind::TokyoNight => Self::tokyo_night(),
             ThemeKind::Dracula => Self::dracula(),
             ThemeKind::Gruvbox => Self::gruvbox(),
+            ThemeKind::HighContrast => Self::high_contrast(),
             ThemeKind::RosePine => Self::rose_pine(),
             ThemeKind::Mocha => Self::mocha(),
         };
@@ -848,6 +854,50 @@ impl Theme {
             overlay2: Style::default().fg(cp(168, 153, 132)),
             mantle: Style::default().fg(cp(29, 32, 33)),
             crust: Style::default().fg(cp(20, 22, 23)),
+            is_light: false,
+        }
+    }
+
+    pub fn high_contrast() -> Self {
+        Self {
+            border: Style::default().fg(cp(170, 170, 170)),
+            border_focus: Style::default().fg(cp(255, 255, 0)),
+            text: Style::default().fg(cp(255, 255, 255)),
+            text_dim: Style::default().fg(cp(212, 212, 212)),
+            title: Style::default()
+                .fg(cp(255, 255, 0))
+                .add_modifier(Modifier::BOLD),
+            highlight: Style::default()
+                .fg(cp(0, 255, 255))
+                .add_modifier(Modifier::BOLD),
+            header: Style::default()
+                .fg(cp(255, 255, 255))
+                .add_modifier(Modifier::BOLD),
+            error: Style::default().fg(cp(255, 85, 85)),
+            success: Style::default().fg(cp(85, 255, 85)),
+            shortcut: Style::default().fg(cp(255, 255, 0)),
+            overlay: Style::default().fg(cp(170, 170, 170)),
+            rating: Style::default().fg(cp(255, 215, 0)),
+            accent: Style::default()
+                .fg(cp(0, 255, 255))
+                .add_modifier(Modifier::BOLD),
+            muted: Style::default().fg(cp(170, 170, 170)),
+            teal: Style::default().fg(cp(0, 255, 255)),
+            lavender: Style::default().fg(cp(255, 255, 255)),
+            sapphire: Style::default().fg(cp(85, 170, 255)),
+            subtext1: Style::default().fg(cp(230, 230, 230)),
+            base: cp(0, 0, 0),
+            rosewater: Style::default().fg(cp(255, 255, 255)),
+            flamingo: Style::default().fg(cp(255, 255, 255)),
+            maroon: Style::default().fg(cp(255, 85, 85)),
+            surface0: Style::default().fg(cp(17, 17, 17)),
+            surface1: Style::default().fg(cp(34, 34, 34)),
+            surface2: Style::default().fg(cp(51, 51, 51)),
+            overlay0: Style::default().fg(cp(128, 128, 128)),
+            overlay1: Style::default().fg(cp(170, 170, 170)),
+            overlay2: Style::default().fg(cp(170, 170, 170)),
+            mantle: Style::default().fg(cp(0, 0, 0)),
+            crust: Style::default().fg(cp(0, 0, 0)),
             is_light: false,
         }
     }

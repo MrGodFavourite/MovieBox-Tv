@@ -97,8 +97,7 @@ impl AddonClient {
             return Err(format!("Manifest returned HTTP {}", resp.status()));
         }
 
-        let raw: serde_json::Value = resp
-            .json()
+        let raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Failed to parse manifest JSON: {e}"))?;
         let manifest = parse_manifest_lenient(&raw)?;
@@ -140,8 +139,7 @@ impl AddonClient {
             return Err(format!("Catalog returned HTTP {}", resp.status()));
         }
 
-        let raw: serde_json::Value = resp
-            .json()
+        let raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Invalid catalog response JSON: {e}"))?;
 
@@ -171,8 +169,7 @@ impl AddonClient {
             return Err(format!("Catalog returned HTTP {}", resp.status()));
         }
 
-        let raw: serde_json::Value = resp
-            .json()
+        let raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Invalid catalog response JSON: {e}"))?;
 
@@ -197,8 +194,7 @@ impl AddonClient {
             return Err(format!("Metadata returned HTTP {}", resp.status()));
         }
 
-        let raw: serde_json::Value = resp
-            .json()
+        let raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Invalid metadata response JSON: {e}"))?;
 
@@ -269,8 +265,7 @@ impl AddonClient {
             }
         };
 
-        let mut raw: serde_json::Value = resp
-            .json()
+        let mut raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Invalid streams response JSON: {e}"))?;
 
@@ -438,6 +433,11 @@ fn parse_stream_items(val: serde_json::Value) -> Result<Vec<StreamItem>, String>
         log::warn!("skipped {} unreadable stream entries", total - items.len());
     }
     Ok(items)
+}
+
+async fn capped_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T, String> {
+    let bytes = crate::net::read_capped(resp, 8 * 1024 * 1024).await?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 fn parse_catalog_metas(mut raw: serde_json::Value) -> Result<Vec<MetaItem>, String> {

@@ -21,8 +21,49 @@ local meta_stype = 0
 local meta_year = ""
 local meta_stream = ""
 local seed_read = false
+local seed_pos = 0
+local has_progressed = false
 local last_written_pos = -1
 local last_written_completed = false
+local function unescape_json_str(s)
+    return (s:gsub('\\(["\\/bfnrt])', function(c)
+        local map = { ['"']='"', ['\\']='\\', ['/']='/', b='\b', f='\f', n='\n', r='\r', t='\t' }
+        return map[c] or c
+    end))
+end
+
+local function extract_json_str(content, key)
+    local pat = '"' .. key .. '":%s*"'
+    local _, start_pos = content:find(pat)
+    if not start_pos then return "" end
+    local i = start_pos + 1
+    local len = #content
+    while i <= len do
+        local b = content:sub(i, i)
+        if b == '\\' then
+            i = i + 2
+        elseif b == '"' then
+            return unescape_json_str(content:sub(start_pos + 1, i - 1))
+        else
+            i = i + 1
+        end
+    end
+    return ""
+end
+
+local function json_escape(s)
+    s = tostring(s or "")
+    s = s:gsub('\\', '\\\\')
+    s = s:gsub('"', '\\"')
+    s = s:gsub('\n', '\\n')
+    s = s:gsub('\r', '\\r')
+    s = s:gsub('\t', '\\t')
+    s = s:gsub('[%z\1-\31]', function(c)
+        return string.format('\\u%04x', string.byte(c))
+    end)
+    return '"' .. s .. '"'
+end
+
 local function read_seed_meta()
     if seed_read or opts.state_file == "" then return end
     seed_read = true
@@ -31,17 +72,22 @@ local function read_seed_meta()
     local content = f:read("*a")
     f:close()
     if not content then return end
-    meta_title = content:match('"title":%s*"([^"]-)"') or ""
-    meta_cover = content:match('"cover_url":%s*"([^"]-)"') or ""
+    meta_title = extract_json_str(content, "title")
+    meta_cover = extract_json_str(content, "cover_url")
     local st = content:match('"stype":%s*(%d+)')
     if st then meta_stype = tonumber(st) or 0 end
-    meta_year = content:match('"release_year":%s*"([^"]-)"') or ""
-    meta_stream = content:match('"stream_filename":%s*"([^"]-)"') or ""
+    meta_year = extract_json_str(content, "release_year")
+    meta_stream = extract_json_str(content, "stream_filename")
+    local sp = content:match('"progress_seconds":%s*(%d+)')
+    if sp then seed_pos = tonumber(sp) or 0 end
 end
 
 mp.observe_property("time-pos", "number", function(name, val)
     if val then
         last_pos = val
+        if val > 0 then
+            has_progressed = true
+        end
     end
 end)
 
@@ -62,7 +108,11 @@ local function write_state(force_completed)
         has_completed = true
     end
 
+    read_seed_meta()
     local pos_floor = math.floor(last_pos + 0.5)
+    if not force_completed and seed_pos > 0 and pos_floor == 0 and not has_progressed then
+        return
+    end
     local is_paused = mp.get_property_native("pause") == true
     if not force_completed and is_paused and pos_floor == last_written_pos and has_completed == last_written_completed then
         return
@@ -71,7 +121,6 @@ local function write_state(force_completed)
         return
     end
 
-    read_seed_meta()
     local dur_val = "null"
     if last_dur > 0 then
         dur_val = string.format("%d", math.floor(last_dur + 0.5))
@@ -79,23 +128,27 @@ local function write_state(force_completed)
 
     local meta_json = ""
     if meta_title ~= "" then
+        local cover_json = "null"
+        if meta_cover ~= "" then
+            cover_json = json_escape(meta_cover)
+        end
         meta_json = string.format(
-            ',"title":%q,"cover_url":%q,"stype":%d,"release_year":%q',
-            meta_title,
-            meta_cover,
+            ',"title":%s,"cover_url":%s,"stype":%d,"release_year":%s',
+            json_escape(meta_title),
+            cover_json,
             meta_stype,
-            meta_year
+            json_escape(meta_year)
         )
     end
     if meta_stream ~= "" then
-        meta_json = meta_json .. string.format(',"stream_filename":%q', meta_stream)
+        meta_json = meta_json .. ',"stream_filename":' .. json_escape(meta_stream)
     end
 
     local now = os.time()
     local json = string.format(
-        '{"provider":%q,"subject_id":%q,"season":%d,"episode":%d,"progress_seconds":%d,"duration_seconds":%s,"completed":%s,"timestamp":%d%s}',
-        opts.provider,
-        opts.subject_id,
+        '{"provider":%s,"subject_id":%s,"season":%d,"episode":%d,"progress_seconds":%d,"duration_seconds":%s,"completed":%s,"timestamp":%d%s}',
+        json_escape(opts.provider),
+        json_escape(opts.subject_id),
         tonumber(opts.season) or 0,
         tonumber(opts.episode) or 0,
         math.floor(last_pos + 0.5),
@@ -190,28 +243,7 @@ pub fn state_file_path(
 }
 
 fn sanitize_component(value: &str) -> String {
-    let sanitized = value
-        .chars()
-        .take(120)
-        .map(|character| {
-            if character.is_control()
-                || matches!(
-                    character,
-                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | ' '
-                )
-            {
-                '_'
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    let trimmed = sanitized.trim_matches(['.', ' ', '_']);
-    if trimmed.is_empty() {
-        "unknown".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    crate::download::safe_file_stem(value).replace(' ', "_")
 }
 
 #[cfg(test)]
@@ -237,5 +269,14 @@ mod tests {
     #[test]
     fn lua_tracker_defines_now_before_formatting_json() {
         assert!(super::TRACKER_LUA_CONTENT.contains("local now = os.time()"));
+    }
+
+    #[test]
+    fn lua_tracker_uses_json_escape_instead_of_lua_percent_q() {
+        assert!(super::TRACKER_LUA_CONTENT.contains("local function json_escape(s)"));
+        assert!(
+            super::TRACKER_LUA_CONTENT.contains("local function extract_json_str(content, key)")
+        );
+        assert!(!super::TRACKER_LUA_CONTENT.contains("%q"));
     }
 }

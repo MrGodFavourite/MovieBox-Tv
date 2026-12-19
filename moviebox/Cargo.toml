@@ -72,6 +72,7 @@ nonminimal_bool = "allow"
 
 [profile.release]
 opt-level = "s"
+overflow-checks = true
 lto = true
 codegen-units = 1
 panic = "abort"

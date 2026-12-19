@@ -500,6 +500,23 @@ pub fn load_addons() -> Vec<InstalledAddon> {
     list
 }
 
+pub(crate) fn write_json_atomic<T: serde::Serialize + ?Sized>(
+    path: &std::path::Path,
+    value: &T,
+    pretty: bool,
+    what: &str,
+) {
+    let result = if pretty {
+        serde_json::to_string_pretty(value)
+    } else {
+        serde_json::to_string(value)
+    };
+    let Ok(json) = result else { return };
+    if let Err(error) = crate::cache::atomic_write_file(path, json.as_bytes()) {
+        log::warn!("failed to {what}: {error}");
+    }
+}
+
 pub fn save_addons(addons: &[InstalledAddon]) {
     let Some(path) = addons_path() else {
         return;

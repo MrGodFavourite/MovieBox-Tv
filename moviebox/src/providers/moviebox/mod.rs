@@ -217,9 +217,9 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
 
         let mut releases = Vec::new();
         let mut seen_urls = std::collections::HashSet::new();
-        for rel in detector_releases
+        for rel in play_info_releases
             .into_iter()
-            .chain(play_info_releases)
+            .chain(detector_releases)
             .chain(recovered_direct.into_iter().map(|(rel, _)| rel))
         {
             if let Some(url) = rel.direct_url() {

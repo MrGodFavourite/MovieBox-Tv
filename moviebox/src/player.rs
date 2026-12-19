@@ -63,7 +63,7 @@ pub fn detect() -> Vec<PlayerKind> {
 
     let is_termux = crate::config::is_termux_environment();
     let has_gui = has_graphical_display();
-    if is_termux && !has_gui && !android_openers().is_empty() {
+    if (cfg!(target_os = "android") || is_termux) && !has_gui && !android_openers().is_empty() {
         players.push(PlayerKind::AndroidIntent);
     }
 
@@ -120,7 +120,14 @@ pub fn header_capable_players() -> &'static [PlayerKind] {
 }
 
 pub fn is_dash_url(url: &str) -> bool {
-    let clean = url.split('?').next().unwrap_or(url);
+    let clean = url
+        .split('#')
+        .next()
+        .unwrap_or(url)
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
     clean.ends_with(".mpd") || clean.contains("/dash/")
 }
 
@@ -255,7 +262,31 @@ pub enum AndroidOpener {
     SystemAm(String),
 }
 
+static ANDROID_OPENERS_CACHE: std::sync::RwLock<Option<(String, String, Vec<AndroidOpener>)>> =
+    std::sync::RwLock::new(None);
+static FLATPAK_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, bool>>> =
+    std::sync::Mutex::new(None);
+
 pub fn probe_android_openers() -> Vec<AndroidOpener> {
+    let key = (
+        std::env::var("PREFIX").unwrap_or_default(),
+        std::env::var("MOVIEBOX_ANDROID_PLAYER_PATH").unwrap_or_default(),
+    );
+    if let Ok(guard) = ANDROID_OPENERS_CACHE.read()
+        && let Some((prefix, custom, cached)) = &*guard
+        && *prefix == key.0
+        && *custom == key.1
+    {
+        return cached.clone();
+    }
+    let probed = probe_android_openers_uncached();
+    if let Ok(mut guard) = ANDROID_OPENERS_CACHE.write() {
+        *guard = Some((key.0, key.1, probed.clone()));
+    }
+    probed
+}
+
+fn probe_android_openers_uncached() -> Vec<AndroidOpener> {
     let mut openers = Vec::new();
 
     if let Some(custom) = configured_executable("MOVIEBOX_ANDROID_PLAYER_PATH") {
@@ -523,6 +554,7 @@ fn mpv_command(
     command.arg(format!("{prefix}demuxer-lavf-buffersize=1048576"));
     command.arg(format!("{prefix}stream-buffer-size=4M"));
     if is_dash {
+        command.arg(format!("{prefix}ytdl=yes"));
         command.arg(format!("{prefix}force-seekable=yes"));
     } else {
         command.arg(format!("{prefix}ytdl=no"));
@@ -560,18 +592,32 @@ fn mpv_command(
 
     if !headers.is_empty() {
         for (name, value) in headers {
-            if name.eq_ignore_ascii_case("user-agent") {
-                command.arg(format!("{prefix}user-agent={value}"));
-            } else if name.eq_ignore_ascii_case("referer") {
-                command.arg(format!("{prefix}referrer={value}"));
+            let Some((clean_name, clean_value)) = sanitize_header_pair(name, value, false) else {
+                continue;
+            };
+            if clean_name.eq_ignore_ascii_case("user-agent") {
+                command.arg(format!("{prefix}user-agent={clean_value}"));
+            } else if clean_name.eq_ignore_ascii_case("referer") {
+                command.arg(format!("{prefix}referrer={clean_value}"));
             }
         }
         for (name, value) in headers {
-            if !name.eq_ignore_ascii_case("user-agent") && !name.eq_ignore_ascii_case("referer") {
-                command.arg(format!("{prefix}http-header-fields-append={name}: {value}"));
+            let Some((clean_name, clean_value)) = sanitize_header_pair(name, value, false) else {
+                continue;
+            };
+            if !clean_name.eq_ignore_ascii_case("user-agent")
+                && !clean_name.eq_ignore_ascii_case("referer")
+            {
                 command.arg(format!(
-                    "{prefix}ytdl-raw-options-append=add-header={name}:{value}"
+                    "{prefix}http-header-fields-append={clean_name}: {clean_value}"
                 ));
+                if !iina {
+                    if let Some((_, ytdl_value)) = sanitize_header_pair(name, value, true) {
+                        command.arg(format!(
+                            "{prefix}ytdl-raw-options-append=add-header={clean_name}:{ytdl_value}"
+                        ));
+                    }
+                }
             }
         }
     }
@@ -588,9 +634,28 @@ fn mpv_command(
     if is_flatpak_executable(&executable) && (url.starts_with('/') || url.starts_with("file://")) {
         command.arg("@@").arg(url).arg("@@");
     } else {
-        command.arg(url);
+        command.arg("--").arg(url);
     }
     command
+}
+
+pub(crate) fn sanitize_header_pair(
+    name: &str,
+    value: &str,
+    strip_commas: bool,
+) -> Option<(String, String)> {
+    let clean_name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let clean_value: String = value
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\r' && *c != '\n' && (!strip_commas || *c != ','))
+        .collect();
+    if clean_name.is_empty() || clean_value.is_empty() {
+        return None;
+    }
+    Some((clean_name, clean_value))
 }
 
 #[cfg(target_os = "macos")]
@@ -755,10 +820,13 @@ fn vlc_command(
     }
 
     for (name, value) in headers {
-        if name.eq_ignore_ascii_case("referer") {
-            command.arg(format!("--http-referrer={value}"));
-        } else if name.eq_ignore_ascii_case("user-agent") {
-            command.arg(format!("--http-user-agent={value}"));
+        let Some((clean_name, clean_value)) = sanitize_header_pair(name, value, false) else {
+            continue;
+        };
+        if clean_name.eq_ignore_ascii_case("referer") {
+            command.arg(format!("--http-referrer={clean_value}"));
+        } else if clean_name.eq_ignore_ascii_case("user-agent") {
+            command.arg(format!("--http-user-agent={clean_value}"));
         }
     }
     if let Some(subtitle) = subtitle {
@@ -769,7 +837,7 @@ fn vlc_command(
     if is_flatpak_executable(&executable) && (url.starts_with('/') || url.starts_with("file://")) {
         command.arg("@@").arg(url).arg("@@");
     } else {
-        command.arg(url);
+        command.arg("--").arg(url);
     }
     command
 }
@@ -1403,9 +1471,32 @@ pub fn clear_cached_player_executables() {
     if let Ok(mut guard) = IINA_CACHED.write() {
         *guard = None;
     }
+    if let Ok(mut guard) = ANDROID_OPENERS_CACHE.write() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = FLATPAK_CACHE.lock() {
+        *guard = None;
+    }
 }
 
 fn flatpak_executable(app_id: &str) -> Option<String> {
+    let key = format!("{app_id}|{}", std::env::var("PATH").unwrap_or_default());
+    if let Ok(guard) = FLATPAK_CACHE.lock()
+        && let Some(map) = &*guard
+        && let Some(&found) = map.get(&key)
+    {
+        return found.then(|| format!("flatpak run {app_id}"));
+    }
+    let found = flatpak_executable_probe(app_id).is_some();
+    if let Ok(mut guard) = FLATPAK_CACHE.lock() {
+        guard
+            .get_or_insert_with(std::collections::HashMap::new)
+            .insert(key, found);
+    }
+    found.then(|| format!("flatpak run {app_id}"))
+}
+
+fn flatpak_executable_probe(app_id: &str) -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
@@ -1452,7 +1543,7 @@ fn configured_executable(variable: &str) -> Option<String> {
         return None;
     }
     if trimmed.starts_with("flatpak run ")
-        || Path::new(trimmed).exists()
+        || Path::new(trimmed).is_file()
         || find_in_path(trimmed).is_some()
     {
         Some(trimmed.to_string())
@@ -1462,15 +1553,16 @@ fn configured_executable(variable: &str) -> Option<String> {
 }
 
 pub(crate) fn find_in_path(name: &str) -> Option<String> {
-    if std::path::Path::new(name).is_file() {
+    let explicit_path = name.contains('/') || name.contains('\\');
+    if explicit_path && std::path::Path::new(name).is_file() {
         return Some(name.to_string());
     }
     #[cfg(target_os = "windows")]
     {
-        if std::path::Path::new(&format!("{name}.exe")).is_file() {
+        if explicit_path && std::path::Path::new(&format!("{name}.exe")).is_file() {
             return Some(format!("{name}.exe"));
         }
-        if std::path::Path::new(&format!("{name}.com")).is_file() {
+        if explicit_path && std::path::Path::new(&format!("{name}.com")).is_file() {
             return Some(format!("{name}.com"));
         }
     }
@@ -1821,8 +1913,8 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(args.contains(&"--user-agent=CustomUA".to_string()));
         assert!(args.contains(&"--referrer=https://example.com/".to_string()));
-        assert!(args.contains(&"--http-header-fields=Cookie: session=abc, token=123".to_string()));
-        assert!(args.contains(&"--http-header-fields=Accept: text/html, */*".to_string()));
+        assert!(args.contains(&"--http-header-fields-append=Cookie: session=abc, token=123".to_string()));
+        assert!(args.contains(&"--http-header-fields-append=Accept: text/html, */*".to_string()));
     }
     static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1910,7 +2002,7 @@ mod tests {
         assert!(args.iter().any(|a| a == "--referrer=https://4khdhub.one"));
         assert!(
             args.iter()
-                .any(|a| a == "--http-header-fields=Cookie: auth=token123")
+                .any(|a| a == "--http-header-fields-append=Cookie: auth=token123")
         );
         assert!(
             args.iter()
@@ -2094,7 +2186,7 @@ mod tests {
             &"--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5".to_string()
         ));
         assert!(
-            args.iter().any(|a| a.starts_with("--http-header-fields="))
+            args.iter().any(|a| a.starts_with("--http-header-fields-append="))
                 || args
                     .iter()
                     .any(|a| a.starts_with("--ytdl-raw-options-append="))

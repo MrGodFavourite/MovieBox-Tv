@@ -9,6 +9,11 @@ use std::time::Duration;
 const DEFAULT_BASE_URL: &str = "https://api.nodeobjects.com/";
 const IMAGE_CDN_BASE: &str = "https://static.nodeobjects.com/thumbnail/";
 
+async fn capped_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T, String> {
+    let bytes = crate::net::read_capped(resp, 8 * 1024 * 1024).await?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
 fn encode_param(s: &str) -> String {
     percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
@@ -93,8 +98,7 @@ impl DramachiClient {
             encode_param(title_id)
         );
         let resp = self.client.get(&url).send().await?.error_for_status()?;
-        let data: DramachiTitleDetailsResponse = resp
-            .json()
+        let data: DramachiTitleDetailsResponse = capped_json(resp)
             .await
             .map_err(|e| DramachiError::Parsing(format!("failed to parse title details: {e}")))?;
         if let Ok(mut lock) = self.title_cache.lock() {
@@ -125,8 +129,7 @@ impl DramachiClient {
         );
 
         let resp = self.client.get(&url).send().await?.error_for_status()?;
-        let data: DramachiSearchResponse = resp
-            .json()
+        let data: DramachiSearchResponse = capped_json(resp)
             .await
             .map_err(|e| DramachiError::Parsing(format!("failed to parse search response: {e}")))?;
 
@@ -389,8 +392,7 @@ impl DramachiClient {
         );
 
         let resp = self.client.get(&url).send().await?.error_for_status()?;
-        let data: DramachiEpisodeListResponse = resp
-            .json()
+        let data: DramachiEpisodeListResponse = capped_json(resp)
             .await
             .map_err(|e| DramachiError::Parsing(format!("failed to parse episode list: {e}")))?;
 
@@ -418,7 +420,7 @@ impl DramachiClient {
         );
 
         let resp = self.client.get(&url).send().await?;
-        let data: DramachiFileInfoResponse = resp.json().await.map_err(|e| {
+        let data: DramachiFileInfoResponse = capped_json(resp).await.map_err(|e| {
             DramachiError::Parsing(format!("failed to parse getFile response: {e}"))
         })?;
 

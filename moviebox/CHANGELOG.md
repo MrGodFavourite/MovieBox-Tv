@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Ported from MovieBox-Tui 0.1.31
+- **Stream Proxy Hardening**: Added per-session random loopback auth tokens (passed via stdin instead of CLI arguments), redirect validation blocking private/loopback/metadata IPs and HTTPS downgrades, capped HTTP request-line parsing (`431`), and hardened DASH manifest rewriting (foreign CDN URLs, dynamic MPD cache guard, namespaced `</dash:Period>` subtitle injection).
+- **MovieBox Provider**: Prioritized `play-info` releases (which carry signed stream headers) ahead of duplicate `detector` URLs while preserving MovieBox-Tv's preview/low-resolution filters.
+- **Player & Watch Progress Tracker**: Added header sanitization and `--` URL separation for `mpv`/`IINA`/`VLC`, `--ytdl=yes` for DASH playback, `#fragment` stripping in `is_dash_url`, cached Android opener and Flatpak probes, proper JSON escaping (`json_escape`) in the `mpv` Lua tracker, and a resume guard so failed playback starts never wipe watch progress to 0.
+- **Watch History & Favorites**: Added `write_json_atomic` helper, capped the `watched` index at 2,000 entries to protect low-RAM TV boxes, fixed `completed` flag updates in `record_progress`, rotated unreadable history/pending state files safely, and logged warnings for unknown stored providers.
+- **Memory & Async Safety**: Capped Stremio addon and Dramachi JSON responses at 8 MiB via `read_capped`, and added a `tv_generation` token to prevent stale Live TV playlist reloads from overwriting newer channel lists.
+- **UI, Themes & Build**: Added the `HighContrast` theme, drained late terminal probe replies on startup so stray escape replies never leak into the search bar, updated `should_query_images` for `NO_COLOR`/`TMUX`/`screen` terminals, and enabled `overflow-checks = true` in release builds.
+
 ### Added
 - **MovieBox Provider**:
   - Added `https://apig.inmoviebox.com` as the primary host in `HOST_POOL` with per-host 60s failure cooldowns.

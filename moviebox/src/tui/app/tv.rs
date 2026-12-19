@@ -285,7 +285,10 @@ impl App {
                 self.state.tv_input_buffer.clear();
             }
 
-            Action::TvChannelsLoaded(channels, failed) => {
+            Action::TvChannelsLoaded(generation, channels, failed) => {
+                if generation != self.state.tv_generation || !self.state.is_tv_mode {
+                    return Some(());
+                }
                 self.state.tv_channels = channels;
                 self.state.is_loading = false;
                 let query = self.state.search_query.trim().to_string();

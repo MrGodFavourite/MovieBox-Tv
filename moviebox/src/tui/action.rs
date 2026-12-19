@@ -13,7 +13,7 @@ pub enum Action {
     SwitchToStreamingMode,
     SwitchProvider(crate::providers::models::ProviderKind),
     ShowTvConfig,
-    TvChannelsLoaded(Vec<crate::providers::tv::Channel>, usize),
+    TvChannelsLoaded(u64, Vec<crate::providers::tv::Channel>, usize),
     TvPlaylistAdd(String),
     TvPlaylistAddNamed(String, String),
     TvPlaylistRemove(usize),

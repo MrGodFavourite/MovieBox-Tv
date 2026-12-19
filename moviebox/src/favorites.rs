@@ -48,8 +48,16 @@ impl FavoriteItem {
             cover_url: self.cover_url.clone(),
             season: 0,
             episode: 1,
-            provider: crate::models::ProviderKind::parse(&self.provider)
-                .unwrap_or(crate::models::ProviderKind::MovieBox),
+            provider: match crate::models::ProviderKind::parse(&self.provider) {
+                Some(p) => p,
+                None => {
+                    log::warn!(
+                        "unknown stored provider '{}' in favorites; using MovieBox",
+                        self.provider
+                    );
+                    crate::models::ProviderKind::MovieBox
+                }
+            },
         }
     }
 
@@ -110,11 +118,7 @@ impl FavoritesManager {
     }
 
     pub fn save_to_path(&self, path: &Path) {
-        if let Ok(content) = serde_json::to_string(self) {
-            if let Err(error) = crate::cache::atomic_write_file(path, content.as_bytes()) {
-                log::warn!("failed to save favorites: {error}");
-            }
-        }
+        crate::config::write_json_atomic(path, self, false, "save favorites");
     }
 
     pub fn rebuild_index(&mut self) {

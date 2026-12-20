@@ -1,9 +1,11 @@
 pub mod adapt;
 pub mod client;
 pub mod crypto;
+pub mod legacy;
 pub mod session;
 pub mod title;
 pub mod ugc;
+pub mod website;
 
 pub use title::clean_moviebox_title;
 
@@ -76,6 +78,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
 
         let mut detector_releases = Vec::new();
         let mut play_info_releases = Vec::new();
+        let mut detail_url: Option<String> = None;
         let mut placeholders = 0;
         let mut play_info_error = None;
         let mut preview_seconds = None;
@@ -83,6 +86,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
 
         match details_res {
             Ok(json) => {
+                detail_url = website::extract_detail_url(&json);
                 detector_releases = adapt::moviebox_detector_json_to_releases(
                     &json,
                     season,
@@ -151,7 +155,15 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
             }
         };
 
-        let ugc_filled = ugc::fill_missing_links(self, id, &mut items).await;
+        // Run website stream lookup concurrently with legacy/UGC missing-link recovery.
+        let (website_releases, (legacy_filled, ugc_filled)) = tokio::join!(
+            website::fetch_episode_releases(self, id, season, episode, detail_url.as_deref()),
+            async {
+                let legacy = legacy::fill_missing_links(self, id, &mut items).await;
+                let ugc = ugc::fill_missing_links(self, id, &mut items).await;
+                (legacy, ugc)
+            }
+        );
 
         let mut recovered_direct: Vec<(Release, Option<u64>)> = Vec::new();
         for (idx, item) in items.into_iter().enumerate() {
@@ -170,7 +182,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
                     rel.episode = Some(episode);
                 }
             }
-            if ugc_filled.contains(&idx) {
+            if legacy_filled.contains(&idx) || ugc_filled.contains(&idx) {
                 for mirror in &mut rel.mirrors {
                     mirror.direct_file = true;
                     mirror.headers =
@@ -217,6 +229,10 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
                 recovered_direct.push((rel, duration_secs));
             }
         }
+
+        // Merge direct MP4 files discovered on the H5 website endpoint so they can
+        // fill missing resolutions and replace preview-only or /low/ streams.
+        recovered_direct.extend(website_releases);
 
         filter_limited_play_info_releases(
             &mut play_info_releases,

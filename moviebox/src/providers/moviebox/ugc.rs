@@ -13,12 +13,13 @@ pub fn has_resource_id(row: &Value) -> bool {
 }
 
 pub fn is_missing_link(row: &Value) -> bool {
-    let link_empty = row
+    let raw_link = row
         .get("resourceLink")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .is_empty();
-    link_empty && !has_resource_id(row) && json_u64(row, "size").unwrap_or(0) > 0
+        .unwrap_or("");
+    let link_unusable =
+        raw_link.is_empty() || crate::providers::moviebox::adapt::is_deprecation_notice_url(raw_link);
+    link_unusable && json_u64(row, "size").unwrap_or(0) > 0
 }
 
 pub async fn fill_missing_links(
@@ -334,9 +335,21 @@ mod tests {
             "resolution": 1080,
             "size": 1024
         })));
-        assert!(!is_missing_link(&json!({
+        assert!(is_missing_link(&json!({
             "resourceId": "999",
             "resourceLink": "",
+            "resolution": 720,
+            "size": 1024
+        })));
+        assert!(is_missing_link(&json!({
+            "resourceId": "999",
+            "resourceLink": "https://cdn.aoneroom.com/other/upgrade.mp4",
+            "resolution": 720,
+            "size": 1024
+        })));
+        assert!(!is_missing_link(&json!({
+            "resourceId": "999",
+            "resourceLink": "https://cdn.example.com/ok.mp4",
             "resolution": 720,
             "size": 1024
         })));

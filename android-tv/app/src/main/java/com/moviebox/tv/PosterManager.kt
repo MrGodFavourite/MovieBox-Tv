@@ -41,6 +41,8 @@ class PosterManager(
     )
 
     private var renderGen = 0L
+    @Volatile
+    private var isShutdown = false
     private val parseExecutor = Executors.newSingleThreadExecutor()
     private val decodeExecutor = Executors.newFixedThreadPool(2)
     private val activePosters = ArrayList<ActivePoster>()
@@ -139,7 +141,7 @@ class PosterManager(
     }
 
     fun update(terminalWidth: Int, terminalHeight: Int) {
-        if (terminalWidth <= 0 || terminalHeight <= 0) return
+        if (isShutdown || terminalWidth <= 0 || terminalHeight <= 0) return
         val gen = ++renderGen
         val file = postersFile
         parseExecutor.execute {
@@ -231,7 +233,7 @@ class PosterManager(
             if (item.cacheKey != key) {
                 item.job?.cancel(true)
                 item.job = null
-                val cached = bitmapCache.get(key)
+                val cached = bitmapCache.get(key)?.takeIf { !it.isRecycled }
                 if (cached != null) {
                     item.cacheKey = key
                     item.view.setImageBitmap(cached)
@@ -243,7 +245,7 @@ class PosterManager(
                         val bmp = decodeScaledBitmap(slot.path, slot.width, slot.height) ?: return@submit
                         bitmapCache.put(key, bmp)
                         handler.post {
-                            if (gen == renderGen && item.slot.path == slot.path) {
+                            if (!isShutdown && !bmp.isRecycled && gen == renderGen && item.slot.path == slot.path) {
                                 item.cacheKey = key
                                 item.job = null
                                 item.view.setImageBitmap(bmp)
@@ -278,7 +280,9 @@ class PosterManager(
     }
 
     fun shutdown() {
+        isShutdown = true
         clearAll()
+        bitmapCache.evictAll()
         parseExecutor.shutdownNow()
         decodeExecutor.shutdownNow()
     }

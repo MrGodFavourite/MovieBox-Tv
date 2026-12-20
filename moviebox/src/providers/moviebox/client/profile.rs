@@ -1,7 +1,8 @@
 use crate::providers::moviebox::crypto::{
-    DEFAULT_LANG, DIRECT_FILE_CARRIER, SignedHeaderOptions, WITHHELD_FORWARDED_FOR,
+    DEFAULT_LANG, DIRECT_FILE_CARRIER, LEGACY_LIST_VERSION_CODE, SignedHeaderOptions,
+    WITHHELD_FORWARDED_FOR,
 };
-use super::helpers::is_resource_position_path;
+use super::helpers::{is_legacy_resource_list_path, is_resource_position_path};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,7 @@ pub(super) struct RequestHeaderOverrides {
     pub(super) viewer_address: Option<String>,
     pub(super) withhold_carrier: bool,
     pub(super) carrier_override: Option<&'static str>,
+    pub(super) version_code_override: Option<u32>,
     pub(super) region: String,
     pub(super) send_region_header: bool,
     pub(super) extended_headers: bool,
@@ -97,6 +99,8 @@ impl RequestHeaderOverrides {
             withhold_carrier: false,
             carrier_override: is_resource_position_path(path_and_query)
                 .then_some(DIRECT_FILE_CARRIER),
+            version_code_override: is_legacy_resource_list_path(path_and_query)
+                .then_some(LEGACY_LIST_VERSION_CODE),
             region: region.to_string(),
             send_region_header: extended_compat,
             extended_headers: extended_compat,
@@ -116,6 +120,8 @@ impl RequestHeaderOverrides {
             withhold_carrier: false,
             carrier_override: is_resource_position_path(path_and_query)
                 .then_some(DIRECT_FILE_CARRIER),
+            version_code_override: is_legacy_resource_list_path(path_and_query)
+                .then_some(LEGACY_LIST_VERSION_CODE),
             region: region.to_string(),
             send_region_header: true,
             extended_headers: extended_compat,
@@ -139,6 +145,8 @@ impl RequestHeaderOverrides {
             viewer_address: link_profile.viewer_address(host_octet),
             withhold_carrier: !is_res_pos,
             carrier_override: is_res_pos.then_some(DIRECT_FILE_CARRIER),
+            version_code_override: is_legacy_resource_list_path(path_and_query)
+                .then_some(LEGACY_LIST_VERSION_CODE),
             region: region.to_string(),
             send_region_header: extended_compat,
             extended_headers: extended_compat,
@@ -158,6 +166,7 @@ impl RequestHeaderOverrides {
             viewer_address: link_profile.viewer_address(host_octet),
             withhold_carrier: true,
             carrier_override: None,
+            version_code_override: None,
             region: region.to_string(),
             send_region_header: extended_compat,
             extended_headers: extended_compat,
@@ -170,6 +179,7 @@ impl RequestHeaderOverrides {
             viewer_address: self.viewer_address.as_deref(),
             withhold_carrier: self.withhold_carrier,
             carrier_override: self.carrier_override,
+            version_code_override: self.version_code_override,
             region: &self.region,
             lang: DEFAULT_LANG,
             send_region_header: self.send_region_header,

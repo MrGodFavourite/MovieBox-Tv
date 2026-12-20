@@ -96,9 +96,11 @@ class DialogManager(
         dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         dlg.show()
         input.postDelayed({
-            input.requestFocus()
-            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(input, InputMethodManager.SHOW_FORCED)
+            if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
+                input.requestFocus()
+                val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            }
         }, 120)
     }
 
@@ -179,10 +181,10 @@ class DialogManager(
         dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         dlg.show()
         input.postDelayed({
-            if (dlg.isShowing) {
+            if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
                 input.requestFocus()
                 val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showSoftInput(input, InputMethodManager.SHOW_FORCED)
+                imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
             }
         }, 120)
     }
@@ -191,7 +193,20 @@ class DialogManager(
         val dlg = tvInputDialog ?: return
         tvInputDismissedByApp = true
         tvInputDialog = null
-        if (dlg.isShowing) dlg.dismiss()
+        try {
+            if (dlg.isShowing) dlg.dismiss()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun dismissAll() {
+        dismissTvInputDialog()
+        val menu = menuDialog
+        menuDialog = null
+        try {
+            if (menu?.isShowing == true) menu.dismiss()
+        } catch (_: Exception) {
+        }
     }
 
     private fun resolveVolumeRoot(vol: StorageVolume): File? {

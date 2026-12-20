@@ -141,7 +141,10 @@ class UpdateManager(
     fun cancel() {
         activeCall?.cancel()
         activeCall = null
-        progressDialog?.dismiss()
+        try {
+            if (progressDialog?.isShowing == true) progressDialog?.dismiss()
+        } catch (_: Exception) {
+        }
         progressDialog = null
     }
 
@@ -152,32 +155,49 @@ class UpdateManager(
             .header("User-Agent", "MovieBox-Tv/${BuildConfig.VERSION_NAME}")
             .build()
 
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string().orEmpty()
-            if (body.isBlank()) return null
+        var lastError: Exception? = null
+        for (attempt in 1..2) {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return null
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return null
 
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name", "").trim()
-            val runNumber = Regex("""(\d+)""").find(tag)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: return null
-            val title = json.optString("name", tag).trim().ifEmpty { tag }
-            val notes = json.optString("body", "").trim()
-            val assetsArr = json.optJSONArray("assets") ?: return null
+                    val json = JSONObject(body)
+                    val tag = json.optString("tag_name", "").trim()
+                    val runNumber = Regex("""(\d+)""").find(tag)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        ?: return null
+                    val title = json.optString("name", tag).trim().ifEmpty { tag }
+                    val notes = json.optString("body", "").trim()
+                    val assetsArr = json.optJSONArray("assets") ?: return null
 
-            val apkAssets = ArrayList<ReleaseAsset>()
-            for (i in 0 until assetsArr.length()) {
-                val item = assetsArr.optJSONObject(i) ?: continue
-                val name = item.optString("name", "")
-                val url = item.optString("browser_download_url", "")
-                val size = item.optLong("size", -1L)
-                if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
-                    apkAssets.add(ReleaseAsset(name, url, size))
+                    val apkAssets = ArrayList<ReleaseAsset>()
+                    for (i in 0 until assetsArr.length()) {
+                        val item = assetsArr.optJSONObject(i) ?: continue
+                        val name = item.optString("name", "")
+                        val url = item.optString("browser_download_url", "")
+                        val size = item.optLong("size", -1L)
+                        if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
+                            apkAssets.add(ReleaseAsset(name, url, size))
+                        }
+                    }
+                    val chosen = selectBestApkAsset(apkAssets) ?: return null
+                    return ReleaseInfo(tag, runNumber, title, notes, chosen)
+                }
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < 2) {
+                    try {
+                        Thread.sleep(600L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
                 }
             }
-            val chosen = selectBestApkAsset(apkAssets) ?: return null
-            return ReleaseInfo(tag, runNumber, title, notes, chosen)
         }
+        if (lastError != null) throw lastError
+        return null
     }
 
     private fun selectBestApkAsset(assets: List<ReleaseAsset>): ReleaseAsset? {
@@ -318,7 +338,10 @@ class UpdateManager(
                 }
 
                 handler.post {
-                    dlg.dismiss()
+                    try {
+                        if (dlg.isShowing) dlg.dismiss()
+                    } catch (_: Exception) {
+                    }
                     progressDialog = null
                     if (!activity.isFinishing && !activity.isDestroyed) {
                         installApk(outFile)
@@ -328,7 +351,10 @@ class UpdateManager(
                 tmpFile.delete()
                 val canceled = activeCall?.isCanceled() == true
                 handler.post {
-                    dlg.dismiss()
+                    try {
+                        if (dlg.isShowing) dlg.dismiss()
+                    } catch (_: Exception) {
+                    }
                     progressDialog = null
                     if (canceled) {
                         Toast.makeText(activity, "Update download canceled.", Toast.LENGTH_SHORT).show()

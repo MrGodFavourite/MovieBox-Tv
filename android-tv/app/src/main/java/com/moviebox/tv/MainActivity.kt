@@ -333,7 +333,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             } catch (_: Exception) {
             }
             handler.post {
-                if (isFinishing) return@post
+                if (isFinishing || isDestroyed) return@post
                 palette.showStyledDialog(
                     AlertDialog.Builder(this)
                         .setTitle("MovieBox self-test")
@@ -383,7 +383,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 "Failed to export diagnostics: ${e.message}"
             }
             handler.post {
-                if (isFinishing) return@post
+                if (isFinishing || isDestroyed) return@post
                 palette.showStyledDialog(
                     AlertDialog.Builder(this)
                         .setTitle("Export diagnostics")
@@ -417,6 +417,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         if (::input.isInitialized && input.dispatchKeyEvent(e)) true else super.dispatchKeyEvent(e)
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        if (::dialogs.isInitialized) {
+            dialogs.dismissAll()
+        }
         if (::updater.isInitialized) {
             updater.cancel()
         }

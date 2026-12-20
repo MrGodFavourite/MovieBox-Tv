@@ -4,8 +4,8 @@ mod profile;
 pub use profile::{SelfTestReport, SelfTestStep};
 use helpers::{
     are_links_withheld, has_edge_cache_cookie, is_cacheable_play_info, is_cdn_throttled,
-    is_play_info_path, is_safe_method, is_unpaced_play_info, limits_streams_by_location,
-    value_carries_upgrade_notice,
+    is_legacy_resource_list_path, is_play_info_path, is_safe_method, is_unpaced_play_info,
+    limits_streams_by_location, value_carries_upgrade_notice,
 };
 use profile::{EscalationState, LinkProfile, RequestHeaderOverrides};
 
@@ -45,6 +45,9 @@ const ESCALATION_MAX_HOSTS: usize = 3;
 const RESPONSE_BODY_CAP_BYTES: usize = 16 * 1024 * 1024;
 const ERROR_BODY_CAP_BYTES: usize = 64 * 1024;
 const UGC_SUBJECT_CACHE_CAPACITY: usize = 64;
+const WEBSITE_DETAIL_CACHE_CAPACITY: usize = 128;
+const WEBSITE_STREAMS_CACHE_CAPACITY: usize = 64;
+const WEBSITE_STREAMS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const PLAY_INFO_CACHE_CAPACITY: usize = 32;
 const PLAY_INFO_CACHE_TTL: Duration = Duration::from_secs(2 * 60);
 const LINK_PROFILE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
@@ -89,6 +92,8 @@ pub struct MovieBoxClient {
     host_cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
     unpaced_host_cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
     ugc_uploads_cache: Arc<Mutex<lru::LruCache<String, Value>>>,
+    website_detail_urls: Arc<Mutex<lru::LruCache<String, String>>>,
+    website_streams_cache: Arc<Mutex<lru::LruCache<String, (Instant, Vec<Value>)>>>,
     play_info_cache: Arc<Mutex<lru::LruCache<String, (Instant, Value)>>>,
 }
 
@@ -147,10 +152,17 @@ impl MovieBoxClient {
             crate::providers::moviebox::crypto::generate_client_info_and_ua_for_region(
                 &initial_region,
             );
-        let spoofed_ip = crate::providers::moviebox::crypto::random_spoofed_ip();
         let viewer_host_octet = random_host_octet();
+        let spoofed_ip = crate::providers::moviebox::crypto::spoofed_ip_for_region(
+            &initial_region,
+            viewer_host_octet,
+        );
         let bd_retry_ip = format!("{THROTTLE_RETRY_BD_PREFIX}.{viewer_host_octet}");
         let ugc_cap = NonZeroUsize::new(UGC_SUBJECT_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
+        let website_detail_cap =
+            NonZeroUsize::new(WEBSITE_DETAIL_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
+        let website_streams_cap =
+            NonZeroUsize::new(WEBSITE_STREAMS_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         let play_info_cap =
             NonZeroUsize::new(PLAY_INFO_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
 
@@ -173,6 +185,8 @@ impl MovieBoxClient {
             host_cooldowns: Arc::new(Mutex::new(HashMap::new())),
             unpaced_host_cooldowns: Arc::new(Mutex::new(HashMap::new())),
             ugc_uploads_cache: Arc::new(Mutex::new(lru::LruCache::new(ugc_cap))),
+            website_detail_urls: Arc::new(Mutex::new(lru::LruCache::new(website_detail_cap))),
+            website_streams_cache: Arc::new(Mutex::new(lru::LruCache::new(website_streams_cap))),
             play_info_cache: Arc::new(Mutex::new(lru::LruCache::new(play_info_cap))),
         }
     }
@@ -348,6 +362,44 @@ impl MovieBoxClient {
         cache.put(subject_id.to_string(), upload);
     }
 
+    pub(crate) fn cached_website_detail_url(&self, subject_id: &str) -> Option<String> {
+        let mut cache = self
+            .website_detail_urls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.get(subject_id).cloned()
+    }
+
+    pub(crate) fn cache_website_detail_url(&self, subject_id: &str, detail_url: String) {
+        let mut cache = self
+            .website_detail_urls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.put(subject_id.to_string(), detail_url);
+    }
+
+    pub(crate) fn cached_website_streams(&self, key: &str) -> Option<Vec<Value>> {
+        let mut cache = self
+            .website_streams_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((stored_at, val)) = cache.get(key) {
+            if stored_at.elapsed() < WEBSITE_STREAMS_CACHE_TTL {
+                return Some(val.clone());
+            }
+        }
+        cache.pop(key);
+        None
+    }
+
+    pub(crate) fn cache_website_streams(&self, key: &str, streams: Vec<Value>) {
+        let mut cache = self
+            .website_streams_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.put(key.to_string(), (Instant::now(), streams));
+    }
+
     fn play_info_cache_full_key(&self, base_key: &str) -> String {
         let token_prefix = self
             .session
@@ -396,6 +448,10 @@ impl MovieBoxClient {
 
     pub(crate) fn clear_play_info_cache(&self) {
         self.play_info_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.website_streams_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -644,6 +700,7 @@ impl MovieBoxClient {
         // device_id once and retry within the remaining deadline.
         if is_safe_method(method)
             && limits_streams_by_location(path_and_query)
+            && !is_legacy_resource_list_path(path_and_query)
             && value_carries_upgrade_notice(&data)
             && Instant::now() < deadline
         {

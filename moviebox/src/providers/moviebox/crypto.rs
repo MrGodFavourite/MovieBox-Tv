@@ -19,6 +19,7 @@ const VIEWER_ADDRESS_HEADER: reqwest::header::HeaderName =
 const BUILD_TAG_INFO_KEY: &str = "X-Client-Build";
 const CARRIER_INFO_KEY: &str = "sp_code";
 const REGION_INFO_KEY: &str = "region";
+const VERSION_CODE_INFO_KEY: &str = "version_code";
 
 pub const MOVIEBOX_APP_ID: &str = "4U01pxRu278GqCZKY9";
 pub const MOVIEBOX_VERSION_NAME: &str = "4.0.03.1020.03";
@@ -29,6 +30,7 @@ pub const DEFAULT_LANG: &str = "en";
 
 pub const WITHHELD_FORWARDED_FOR: &str = "unknown";
 pub const DIRECT_FILE_CARRIER: &str = "21403";
+pub const LEGACY_LIST_VERSION_CODE: u32 = 50020121;
 pub const THROTTLE_RETRY_BD_PREFIX: &str = "114.130.128";
 
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +39,7 @@ pub struct SignedHeaderOptions<'a> {
     pub viewer_address: Option<&'a str>,
     pub withhold_carrier: bool,
     pub carrier_override: Option<&'a str>,
+    pub version_code_override: Option<u32>,
     pub region: &'a str,
     pub lang: &'a str,
     pub send_region_header: bool,
@@ -66,6 +69,7 @@ fn client_info_with_overrides(
     tag: &str,
     withhold_carrier: bool,
     carrier_override: Option<&str>,
+    version_code_override: Option<u32>,
     region: &str,
 ) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(client_info) else {
@@ -93,13 +97,19 @@ fn client_info_with_overrides(
                 serde_json::Value::String(String::new()),
             );
         }
+        if let Some(version_code) = version_code_override {
+            obj.insert(
+                VERSION_CODE_INFO_KEY.to_string(),
+                serde_json::Value::Number(serde_json::Number::from(version_code)),
+            );
+        }
     }
     serde_json::to_string(&value).unwrap_or_else(|_| client_info.to_string())
 }
 
 #[cfg(test)]
 fn client_info_with_build_tag(client_info: &str, tag: &str) -> String {
-    client_info_with_overrides(client_info, tag, false, None, DEFAULT_REGION)
+    client_info_with_overrides(client_info, tag, false, None, None, DEFAULT_REGION)
 }
 
 fn insert_header(
@@ -235,6 +245,7 @@ pub fn build_signed_headers(
             viewer_address: None,
             withhold_carrier: false,
             carrier_override: None,
+            version_code_override: None,
             region: DEFAULT_REGION,
             lang: DEFAULT_LANG,
             send_region_header: false,
@@ -279,6 +290,7 @@ pub fn build_signed_headers_with_options(
         &build_tag,
         options.withhold_carrier,
         options.carrier_override,
+        options.version_code_override,
         effective_region,
     );
     let m_version = if url.contains("/play-info") {
@@ -479,6 +491,65 @@ pub(crate) fn random_host_octet() -> u8 {
     use rand::RngExt;
     let mut rng = rand::rng();
     rng.random_range(1..255)
+}
+
+pub(crate) fn country_ip_prefix(region: &str) -> Option<&'static str> {
+    match region.trim().to_ascii_uppercase().as_str() {
+        "AE" => Some("94.204.0"),
+        "AR" => Some("186.136.0"),
+        "AU" => Some("1.144.0"),
+        "BD" => Some("114.130.128"),
+        "BE" => Some("109.136.0"),
+        "BR" => Some("179.144.0"),
+        "CA" => Some("9.96.0"),
+        "CH" => Some("85.4.0"),
+        "CL" => Some("191.116.0"),
+        "CO" => Some("181.144.0"),
+        "DE" => Some("53.128.0"),
+        "DK" => Some("80.164.0"),
+        "EG" => Some("156.176.0"),
+        "ES" => Some("83.48.0"),
+        "FI" => Some("91.156.0"),
+        "FR" => Some("86.224.0"),
+        "GB" | "UK" => Some("25.128.0"),
+        "HK" => Some("113.254.0"),
+        "ID" => Some("39.224.0"),
+        "IE" => Some("34.248.0"),
+        "IN" => Some("117.224.0"),
+        "IT" => Some("79.16.0"),
+        "JP" => Some("133.64.0"),
+        "KE" => Some("105.56.0"),
+        "KR" => Some("121.160.0"),
+        "MX" => Some("189.160.0"),
+        "MY" => Some("175.140.0"),
+        "NG" => Some("105.120.0"),
+        "NL" => Some("145.112.0"),
+        "NO" => Some("84.212.0"),
+        "NZ" => Some("122.60.0"),
+        "PH" => Some("49.148.0"),
+        "PK" => Some("39.48.0"),
+        "PL" => Some("83.16.0"),
+        "PT" => Some("85.244.0"),
+        "RO" => Some("92.84.0"),
+        "SA" => Some("188.52.0"),
+        "SE" => Some("78.72.0"),
+        "SG" => Some("13.214.0"),
+        "TH" => Some("171.100.0"),
+        "TR" => Some("78.168.0"),
+        "TW" => Some("120.112.0"),
+        "US" => Some("29.0.0"),
+        "VN" => Some("14.176.0"),
+        "ZA" => Some("41.16.0"),
+        _ => None,
+    }
+}
+
+pub(crate) fn spoofed_ip_for_region(region: &str, host_octet: u8) -> String {
+    if let Some(prefix) = country_ip_prefix(region) {
+        let host = host_octet.clamp(1, 254);
+        return format!("{prefix}.{host}");
+    }
+    random_spoofed_ip()
 }
 
 pub(crate) fn random_spoofed_ip() -> String {
@@ -685,6 +756,7 @@ mod tests {
                 viewer_address: Some("145.112.0.42:443"),
                 withhold_carrier: true,
                 carrier_override: None,
+                version_code_override: None,
                 region: "SG",
                 lang: "en",
                 send_region_header: true,
@@ -746,6 +818,7 @@ mod tests {
                 viewer_address: None,
                 withhold_carrier: false,
                 carrier_override: None,
+                version_code_override: None,
                 region: "US",
                 lang: "en",
                 send_region_header: true,

@@ -40,6 +40,15 @@ pub(crate) fn is_resource_list_path(path_and_query: &str) -> bool {
     matches_subject_api_endpoint(path_and_query, "resource")
 }
 
+/// Matches the legacy v1 resource list endpoint (`/wefeed-mobile-bff/subject-api/resource`)
+/// without a `/vN` suffix (ported from `hx/source/Endpoints.isLegacyResourceList`).
+pub(crate) fn is_legacy_resource_list_path(path_and_query: &str) -> bool {
+    let path = strip_query(path_and_query);
+    let needle = "/wefeed-mobile-bff/subject-api/resource";
+    path.find(needle)
+        .is_some_and(|idx| path[idx + needle.len()..].is_empty())
+}
+
 pub(crate) fn is_resource_position_path(path_and_query: &str) -> bool {
     matches_subject_api_endpoint(path_and_query, "resource-position")
 }

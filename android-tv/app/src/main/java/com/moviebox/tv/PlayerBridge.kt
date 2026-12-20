@@ -92,7 +92,11 @@ class PlayerBridge(
                 }
                 if (url.isNotEmpty()) {
                     activePlaybackStatePath = statePath.ifEmpty { null }
-                    handler.post { openVideo(url, headers) }
+                    handler.post {
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            openVideo(url, headers)
+                        }
+                    }
                 }
             } catch (_: Exception) {
             }

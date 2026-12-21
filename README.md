@@ -1,29 +1,23 @@
-&lt;div align=&quot;center&quot;&gt;
-
 # 📺 MovieBox TV
 
 **A remote-first Android TV streaming app: a fast Rust terminal UI for movies & series, plus a native Live TV experience.**
 
-[Telegram](https://www.google.com/search?q=https%3A%2F%2Ft.me%2F%2BzaQZHojweZA2Zjll)
-[Latest Release](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FMrGodFavourite%2FMovieBox-Tv%2Freleases%2Flatest)
-[License: MIT](https://www.google.com/search?q=LICENSE)
+[Install](#install) · [Features](#features) · [Remote controls](#remote-controls) · [Build](#architecture--builds) · [Credits](#credits) · [Telegram](https://t.me/+zaQZHojweZA2Zjll) · [Latest Release](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FMrGodFavourite%2FMovieBox-Tv%2Freleases%2Flatest) · [Issues](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FMrGodFavourite%2FMovieBox-Tv%2Fissues)
 
-&lt;img src=&quot;docs/screenshots/overview.png&quot; alt=&quot;MovieBox TV screenshots&quot; width=&quot;100%&quot; /&gt;
 
-[Install](#install) · [Features](#features) · [Remote controls](#remote-controls) · [Build](#architecture--builds) · [Credits](#credits) · [Telegram](https://www.google.com/search?q=https%3A%2F%2Ft.me%2F%2BzaQZHojweZA2Zjll) · [Issues](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FMrGodFavourite%2FMovieBox-Tv%2Fissues)
-
-&lt;/div&gt;
 
 > [!WARNING]
-> **Vibe-coded project.** Built with AI assistance and based on [MovieBox-Tui](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fmesamirh%2FMovieBox-Tui) by **mesamirh**, with Live TV code adapted from [AnyFilm](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fsolo12345689%2FAnyFilm) by **solo12345689**. Full credit for the original concepts and code goes to their creators. Expect occasional rough edges.
+> **Vibe-coded project.** Built with AI assistance and based on [MovieBox-Tui](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fmesamirh%2FMovieBox-Tui) by **mesamirh**, with Live TV code adapted from [AnyFilm](https://github.com/solo12345689/AnyFilm) by **solo12345689**. Full credit for the original concepts and code goes to their creators. Expect occasional rough edges.
 
 ## Screenshots
 
-| | |
+| **Android TV launcher** | **Native search keyboard** |
 | :---: | :---: |
-| &lt;img src=&quot;docs/screenshots/01-home.png&quot; alt=&quot;Android TV launcher&quot; width=&quot;420&quot; /&gt;<br>**Android TV launcher** | &lt;img src=&quot;docs/screenshots/02-search.png&quot; alt=&quot;Native search keyboard&quot; width=&quot;420&quot; /&gt;<br>**Native search keyboard** |
-| &lt;img src=&quot;docs/screenshots/03-providers.png&quot; alt=&quot;Provider picker&quot; width=&quot;420&quot; /&gt;<br>**Provider picker** | &lt;img src=&quot;docs/screenshots/04-quick-menu.png&quot; alt=&quot;Quick Menu&quot; width=&quot;420&quot; /&gt;<br>**Quick Menu** |
-| &lt;img src=&quot;docs/screenshots/05-tui-livetv.png&quot; alt=&quot;TUI Live TV&quot; width=&quot;420&quot; /&gt;<br>**TUI Live TV (M3U / iptv-org)** | &lt;img src=&quot;docs/screenshots/06-native-livetv.png&quot; alt=&quot;Native Live TV&quot; width=&quot;420&quot; /&gt;<br>**Native Live TV (1,500+ channels)** |
+|  |  |
+| **Provider picker** | **Quick Menu** |
+|  |  |
+| **TUI Live TV (M3U / iptv-org)** | **Native Live TV (1,500+ channels)** |
+|  |  |
 
 ## Features
 
@@ -107,12 +101,12 @@
 
 ## Community
 
-Join the [MovieBox TV Telegram group](https://www.google.com/search?q=https%3A%2F%2Ft.me%2F%2BzaQZHojweZA2Zjll) for updates, announcements, and discussion.
+Join the [MovieBox TV Telegram group](https://t.me/+zaQZHojweZA2Zjll) for updates, announcements, and discussion.
 
 ## Credits
 
 - **[MovieBox-Tui](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fmesamirh%2FMovieBox-Tui)** by **mesamirh** — original concept and Rust TUI core.
-- **[AnyFilm](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fsolo12345689%2FAnyFilm)** by **solo12345689** — portions of code adapted for Live TV, IPTV parsing, and streaming features (MIT License).
+- **[AnyFilm](https://github.com/solo12345689/AnyFilm)** by **solo12345689** — portions of code adapted for Live TV, IPTV parsing, and streaming features (MIT License).
 
 This is an unofficial, modified Android TV edition. Please report issues for this version here rather than upstream.
 

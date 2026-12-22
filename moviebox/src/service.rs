@@ -331,14 +331,27 @@ impl MovieBoxService {
             }
         }
 
-        let (primary_res, sibling_results) =
-            tokio::join!(primary_fut, futures::future::join_all(sibling_futs));
+        let web_caps_fut = crate::providers::moviebox::website::fetch_episode_captions(
+            &self.client,
+            subject_id,
+            season,
+            episode,
+            (!resource_id.is_empty()).then_some(resource_id),
+        );
+        let (primary_res, web_captions, sibling_results) = tokio::join!(
+            primary_fut,
+            web_caps_fut,
+            futures::future::join_all(sibling_futs)
+        );
         if let Ok(payload) = primary_res {
             Self::append_unique_captions(
                 &mut all_captions,
                 &mut seen_urls,
                 crate::providers::moviebox::adapt::captions_json_to_options(&payload),
             );
+        }
+        if !web_captions.is_empty() {
+            Self::append_unique_captions(&mut all_captions, &mut seen_urls, web_captions);
         }
         if let Some(play_info) = self
             .client

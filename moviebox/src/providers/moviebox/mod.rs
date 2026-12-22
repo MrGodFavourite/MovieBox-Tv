@@ -79,6 +79,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
         let mut detector_releases = Vec::new();
         let mut play_info_releases = Vec::new();
         let mut detail_url: Option<String> = None;
+        let mut subject_title: Option<String> = None;
         let mut placeholders = 0;
         let mut play_info_error = None;
         let mut preview_seconds = None;
@@ -87,6 +88,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
         match details_res {
             Ok(json) => {
                 detail_url = website::extract_detail_url(&json);
+                subject_title = website::extract_subject_title(&json);
                 detector_releases = adapt::moviebox_detector_json_to_releases(
                     &json,
                     season,
@@ -144,10 +146,16 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
             Err(error) if detector_releases.is_empty() && play_info_releases.is_empty() => {
                 log::warn!("moviebox resource listing failed: {error}");
                 let page = episode.saturating_sub(1) / 20 + 1;
-                self.fetch_resource_page(id, season, episode, 0, page)
-                    .await
-                    .map_err(ProviderError::from)?
-                    .0
+                match self.fetch_resource_page(id, season, episode, 0, page).await {
+                    Ok((rows, _)) => rows,
+                    Err(page_err) => {
+                        log::warn!("moviebox resource page fallback failed: {page_err}");
+                        if play_info_error.is_none() {
+                            play_info_error = Some(page_err);
+                        }
+                        Vec::new()
+                    }
+                }
             }
             Err(error) => {
                 log::warn!("moviebox resource listing failed: {error}");
@@ -155,9 +163,16 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
             }
         };
 
-        // Run website stream lookup concurrently with legacy/UGC missing-link recovery.
+        // Run public web playback lookup concurrently with legacy/UGC missing-link recovery.
         let (website_releases, (legacy_filled, ugc_filled)) = tokio::join!(
-            website::fetch_episode_releases(self, id, season, episode, detail_url.as_deref()),
+            website::fetch_episode_releases(
+                self,
+                id,
+                season,
+                episode,
+                detail_url.as_deref(),
+                subject_title.as_deref(),
+            ),
             async {
                 let legacy = legacy::fill_missing_links(self, id, &mut items).await;
                 let ugc = ugc::fill_missing_links(self, id, &mut items).await;

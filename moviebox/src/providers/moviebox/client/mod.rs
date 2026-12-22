@@ -48,6 +48,7 @@ const UGC_SUBJECT_CACHE_CAPACITY: usize = 64;
 const WEBSITE_DETAIL_CACHE_CAPACITY: usize = 128;
 const WEBSITE_STREAMS_CACHE_CAPACITY: usize = 64;
 const WEBSITE_STREAMS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const WEB_BEARER_TTL: Duration = Duration::from_secs(30 * 60);
 const PLAY_INFO_CACHE_CAPACITY: usize = 32;
 const PLAY_INFO_CACHE_TTL: Duration = Duration::from_secs(2 * 60);
 const LINK_PROFILE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
@@ -93,7 +94,14 @@ pub struct MovieBoxClient {
     unpaced_host_cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
     ugc_uploads_cache: Arc<Mutex<lru::LruCache<String, Value>>>,
     website_detail_urls: Arc<Mutex<lru::LruCache<String, String>>>,
-    website_streams_cache: Arc<Mutex<lru::LruCache<String, (Instant, Vec<Value>)>>>,
+    website_streams_cache: Arc<
+        Mutex<lru::LruCache<String, (Instant, Vec<crate::providers::moviebox::website::WebStream>)>>,
+    >,
+    website_captions_cache: Arc<
+        Mutex<lru::LruCache<String, (Instant, Vec<crate::providers::models::SubtitleOption>)>>,
+    >,
+    web_bearer: Arc<RwLock<Option<(Instant, String)>>>,
+    web_bearer_lock: Arc<tokio::sync::Mutex<()>>,
     play_info_cache: Arc<Mutex<lru::LruCache<String, (Instant, Value)>>>,
 }
 
@@ -187,6 +195,9 @@ impl MovieBoxClient {
             ugc_uploads_cache: Arc::new(Mutex::new(lru::LruCache::new(ugc_cap))),
             website_detail_urls: Arc::new(Mutex::new(lru::LruCache::new(website_detail_cap))),
             website_streams_cache: Arc::new(Mutex::new(lru::LruCache::new(website_streams_cap))),
+            website_captions_cache: Arc::new(Mutex::new(lru::LruCache::new(website_streams_cap))),
+            web_bearer: Arc::new(RwLock::new(None)),
+            web_bearer_lock: Arc::new(tokio::sync::Mutex::new(())),
             play_info_cache: Arc::new(Mutex::new(lru::LruCache::new(play_info_cap))),
         }
     }
@@ -378,7 +389,38 @@ impl MovieBoxClient {
         cache.put(subject_id.to_string(), detail_url);
     }
 
-    pub(crate) fn cached_website_streams(&self, key: &str) -> Option<Vec<Value>> {
+    pub(crate) fn uses_custom_hosts(&self) -> bool {
+        self.custom_hosts.is_some()
+    }
+
+    pub(crate) fn web_bearer_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.web_bearer_lock
+    }
+
+    pub(crate) fn cached_web_bearer(&self) -> Option<String> {
+        let guard = self.web_bearer.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((stored_at, token)) = guard.as_ref() {
+            if stored_at.elapsed() < WEB_BEARER_TTL && !token.is_empty() {
+                return Some(token.clone());
+            }
+        }
+        None
+    }
+
+    pub(crate) fn cache_web_bearer(&self, token: String) {
+        let mut guard = self.web_bearer.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((Instant::now(), token));
+    }
+
+    pub(crate) fn clear_web_bearer(&self) {
+        let mut guard = self.web_bearer.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
+    pub(crate) fn cached_website_streams(
+        &self,
+        key: &str,
+    ) -> Option<Vec<crate::providers::moviebox::website::WebStream>> {
         let mut cache = self
             .website_streams_cache
             .lock()
@@ -392,12 +434,45 @@ impl MovieBoxClient {
         None
     }
 
-    pub(crate) fn cache_website_streams(&self, key: &str, streams: Vec<Value>) {
+    pub(crate) fn cache_website_streams(
+        &self,
+        key: &str,
+        streams: Vec<crate::providers::moviebox::website::WebStream>,
+    ) {
         let mut cache = self
             .website_streams_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         cache.put(key.to_string(), (Instant::now(), streams));
+    }
+
+    pub(crate) fn cached_website_captions(
+        &self,
+        key: &str,
+    ) -> Option<Vec<crate::providers::models::SubtitleOption>> {
+        let mut cache = self
+            .website_captions_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((stored_at, val)) = cache.get(key) {
+            if stored_at.elapsed() < WEBSITE_STREAMS_CACHE_TTL {
+                return Some(val.clone());
+            }
+        }
+        cache.pop(key);
+        None
+    }
+
+    pub(crate) fn cache_website_captions(
+        &self,
+        key: &str,
+        captions: Vec<crate::providers::models::SubtitleOption>,
+    ) {
+        let mut cache = self
+            .website_captions_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.put(key.to_string(), (Instant::now(), captions));
     }
 
     fn play_info_cache_full_key(&self, base_key: &str) -> String {
@@ -452,6 +527,10 @@ impl MovieBoxClient {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.website_streams_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.website_captions_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();

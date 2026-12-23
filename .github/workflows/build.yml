@@ -2,16 +2,71 @@ name: Build MovieBox TV APK
 
 on:
   workflow_dispatch:
+    inputs:
+      release_type:
+        description: "What to publish"
+        type: choice
+        options: [release, prerelease, draft, artifact-only]
+        default: release
+      version:
+        description: "New version, e.g. 0.1.32 (empty = keep current)"
+        type: string
+        default: ""
+      ref:
+        description: "Build an older commit SHA, tag or branch (empty = latest)"
+        type: string
+        default: ""
+      since:
+        description: "Changelog starts after this tag/commit (empty = last release)"
+        type: string
+        default: ""
+      notes:
+        description: "Extra note shown above the changelog"
+        type: string
+        default: ""
+      run_tests:
+        description: "Run Rust tests and clippy"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
+
+concurrency:
+  group: moviebox-tv-build
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      RELEASE_TYPE: ${{ inputs.release_type }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Set version
+        id: ver
+        env:
+          NEW: ${{ inputs.version }}
+        run: |
+          CUR=$(grep -m1 '^version' moviebox/Cargo.toml | cut -d'"' -f2)
+          if [ -n "$NEW" ]; then
+            NEW="${NEW#v}"
+            if ! [[ "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Version must look like 0.1.32"; exit 1
+            fi
+            if [ "$(printf '%s\n%s\n' "$CUR" "$NEW" | sort -V | tail -n1)" != "$NEW" ]; then
+              echo "::error::$NEW is older than $CUR. TVs can't install a lower version."; exit 1
+            fi
+            sed -i "0,/^version *=.*/s//version = \"$NEW\"/" moviebox/Cargo.toml
+            sed -i "/^name = \"moviebox-tui\"\$/{n;s/.*/version = \"$NEW\"/}" moviebox/Cargo.lock
+            CUR="$NEW"
+          fi
+          echo "version=$CUR" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust for Android
         run: |
@@ -20,6 +75,7 @@ jobs:
           rustc --version
 
       - name: Run Rust tests and clippy
+        if: inputs.run_tests
         continue-on-error: true
         working-directory: moviebox
         run: |
@@ -55,7 +111,6 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           if [ -f android-tv/app/moviebox.keystore ]; then
-            echo "keystore size: $(stat -c %s android-tv/app/moviebox.keystore) bytes"
             keytool -list -keystore android-tv/app/moviebox.keystore -storepass "$KEYSTORE_PASSWORD" -alias moviebox
           fi
 
@@ -65,11 +120,13 @@ jobs:
         run: bash build-apk.sh
 
       - name: Stage release APKs
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           mkdir -p dist
           for f in android-tv/app/build/outputs/apk/release/*.apk; do
             base="$(basename "$f" .apk)"
-            cp "$f" "dist/MovieBox-Tv-${base}-${{ github.run_number }}.apk"
+            cp "$f" "dist/MovieBox-Tv-${VERSION}-${base}-${GITHUB_RUN_NUMBER}.apk"
           done
           ls -lh dist/
 
@@ -78,9 +135,48 @@ jobs:
           name: MovieBox-APKs
           path: dist/*.apk
 
+      - name: Save new version to the repo
+        if: inputs.version != '' && inputs.ref == '' && env.RELEASE_TYPE != 'artifact-only'
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          if ! git diff --quiet -- moviebox/Cargo.toml moviebox/Cargo.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Bump version to $VERSION" moviebox/Cargo.toml moviebox/Cargo.lock
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi
+
+      - name: Write changelog
+        if: env.RELEASE_TYPE != 'artifact-only'
+        id: log
+        env:
+          SINCE: ${{ inputs.since }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          FROM="${SINCE:-$(git tag -l 'v[0-9]*' --merged HEAD | sort -V | tail -n1)}"
+          if [ -n "$FROM" ]; then RANGE="$FROM..HEAD"; else RANGE="HEAD"; fi
+          LOG=$(git log "$RANGE" --no-merges --pretty='- %s (%h)' | head -n 50)
+          {
+            if [ -n "$NOTES" ]; then printf '%s\n\n' "$NOTES"; fi
+            echo "## What's changed"
+            echo "${LOG:-- Rebuild of $(git rev-parse --short HEAD)}"
+            if [ -n "$FROM" ]; then
+              printf '\n**Full changes:** %s/%s/compare/%s...%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$FROM" "$(git rev-parse --short HEAD)"
+            fi
+          } > changelog.md
+          cat changelog.md >> "$GITHUB_STEP_SUMMARY"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Release
+        if: env.RELEASE_TYPE != 'artifact-only'
         uses: softprops/action-gh-release@v2
         with:
+          # Keep the tag as v<run number>: the in-app updater reads it
           tag_name: v${{ github.run_number }}
-          name: MovieBox TV v${{ github.run_number }}
+          target_commitish: ${{ steps.log.outputs.sha }}
+          name: MovieBox TV ${{ steps.ver.outputs.version }} (build ${{ github.run_number }})
+          body_path: changelog.md
           files: dist/*.apk
+          prerelease: ${{ env.RELEASE_TYPE == 'prerelease' }}
+          draft: ${{ env.RELEASE_TYPE == 'draft' }}

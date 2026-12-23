@@ -52,6 +52,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private var textPx = 28
     private var isTvDevice = false
     private var kbdShown = false
+    private var tvKeyboard: TvKeyboard? = null
     private var asked = false
     private var pendingThemeMigration: String? = null
 
@@ -109,6 +110,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             posterOverlay,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
+        if (isTv) tvKeyboard = TvKeyboard(this, termStack, ::send)
         rootLayout.addView(termStack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         postersFile = File(filesDir, "posters.tsv")
@@ -501,11 +503,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             }
             title == "mb:kbd:on" -> handler.post {
                 kbdShown = true
-                if (isTvDevice) dialogs.showTvInputDialog() else showKeyboard()
+                if (isTvDevice) tvKeyboard?.show() else showKeyboard()
             }
             title == "mb:kbd:off" -> handler.post {
                 kbdShown = false
-                dialogs.dismissTvInputDialog()
+                tvKeyboard?.hide()
                 hideKeyboard()
                 terminalView.requestFocus()
             }

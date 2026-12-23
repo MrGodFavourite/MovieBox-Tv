@@ -92,9 +92,9 @@ class InputController(
         val now = SystemClock.uptimeMillis()
         if (e.repeatCount > 0) {
             val minGapMs = when {
-                e.repeatCount >= 18 -> 20L
-                e.repeatCount >= 8 -> 35L
-                else -> 75L
+                e.repeatCount >= 18 -> 60L
+                e.repeatCount >= 8 -> 80L
+                else -> 110L
             }
             if (seq == "\r" || seq == " " || now - lastKeyAt < minGapMs) return true
         }

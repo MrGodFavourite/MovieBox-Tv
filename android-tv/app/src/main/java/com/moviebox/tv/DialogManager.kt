@@ -566,11 +566,11 @@ class DialogManager(
         addAction("Browse") { send("/browse\r") }
         addAction("Watch history") { send("/history\r") }
         addAction("Favorites") { send("/favorites\r") }
-        addAction("Addons / TV sources") { send("/config\r") }
-        addAction("Live TV") { onOpenLiveTv() }
-        addAction("Live TV (TUI / M3U)") { send("/list\r") }
-        addAction("Live TV sources") { send("/list sources\r") }
-        addAction("Refresh channels") { send("/list refresh\r") }
+        addAction("Addons") { send("/config\r") }
+        addAction("Live TV (AnyFilm)") { onOpenLiveTv() }
+        addAction("Live TV (IPTV / M3U)") { send("/list\r") }
+        addAction("IPTV sources") { send("/list sources\r") }
+        addAction("Refresh IPTV channels") { send("/list refresh\r") }
 
         addSection("APP")
         addAction("Settings") { send("/settings\r") }

@@ -169,30 +169,35 @@ pub fn meta_detail_to_media_details(detail: &MetaDetail) -> MediaDetails {
 }
 
 pub fn parse_quality(text: &str) -> Option<String> {
-    let upper = text.to_ascii_uppercase();
-    if upper.contains("2160P") || upper.contains("4K") || upper.contains("UHD") {
-        Some("2160p".to_string())
-    } else if upper.contains("1080P")
-        || upper.contains("FHD")
-        || upper.contains("FULL HD")
-        || upper.contains("FULLHD")
-    {
-        Some("1080p".to_string())
-    } else if upper.contains("720P")
-        || upper
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| w == "HD")
-    {
-        Some("720p".to_string())
-    } else if upper.contains("480P")
-        || upper
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| w == "SD")
-    {
-        Some("480p".to_string())
+    let upper = text.to_ascii_uppercase().replace("FULL HD", "FHD");
+    let words: Vec<&str> = upper.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    let has = |tags: &[&str]| words.iter().any(|w| tags.contains(w));
+    // An explicit line count wins: "UHD BluRay 1080p" is a 1080p file.
+    // "HD" alone is ignored if part of an audio name such as "DTS-HD".
+    let plain_hd = words
+        .iter()
+        .enumerate()
+        .any(|(i, w)| *w == "HD" && (i == 0 || words[i - 1] != "DTS"));
+    let quality = if has(&["2160P"]) {
+        "2160p"
+    } else if has(&["1080P", "1080I"]) {
+        "1080p"
+    } else if has(&["720P"]) {
+        "720p"
+    } else if has(&["480P"]) {
+        "480p"
+    } else if has(&["4K", "UHD"]) {
+        "2160p"
+    } else if has(&["FHD", "FULLHD"]) {
+        "1080p"
+    } else if plain_hd {
+        "720p"
+    } else if has(&["SD"]) {
+        "480p"
     } else {
-        None
-    }
+        return None;
+    };
+    Some(quality.to_string())
 }
 
 pub fn parse_codec(text: &str) -> Option<String> {
@@ -589,7 +594,16 @@ pub fn stream_item_to_release(
         }
     }
 
-    let quality = parse_quality(&combined_text);
+    // Most reliable first: the real file name, then the stream's own text.
+    // The addon's name line comes last, as it often lists every resolution.
+    let quality = stream
+        .behavior_hints
+        .as_ref()
+        .and_then(|h| h.filename.as_deref())
+        .and_then(parse_quality)
+        .or_else(|| parse_quality(title_str))
+        .or_else(|| parse_quality(desc_str))
+        .or_else(|| parse_quality(stream_name_str));
     let codec = parse_codec(&combined_text);
     let language = parse_audio_tracks(&combined_text);
 

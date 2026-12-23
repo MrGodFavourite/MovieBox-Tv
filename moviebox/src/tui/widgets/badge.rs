@@ -16,6 +16,7 @@ pub fn resolution_label(resolution: i64) -> &'static str {
         480 | 576 => "480p",
         360 => "360p",
         _ if resolution > 0 => "HD",
+        0 => "?",
         _ => "SD",
     }
 }
@@ -37,6 +38,7 @@ pub fn resolution_badge_spans<'a>(
                 480 | 540 | 576 => "[480p]",
                 360 => "[360p]",
                 _ if resolution > 0 => "[HD]",
+                0 => "[?]",
                 _ => "[SD]",
             };
             return vec![
@@ -53,6 +55,7 @@ pub fn resolution_badge_spans<'a>(
             480 | 540 | 576 => " 480p  ",
             360 => " 360p  ",
             _ if resolution > 0 => "  HD   ",
+            0 => "   ?   ",
             _ => "  SD   ",
         };
         let badge_bg = theme.surface0_color();
@@ -72,6 +75,7 @@ pub fn resolution_badge_spans<'a>(
             480 | 540 | 576 => ("[480p]", theme.text_dim.add_modifier(Modifier::BOLD)),
             360 => ("[360p]", theme.text_dim.add_modifier(Modifier::BOLD)),
             _ if resolution > 0 => ("[HD]", theme.text.add_modifier(Modifier::BOLD)),
+            0 => ("[?]", theme.text_dim),
             _ => ("[SD]", theme.text_dim),
         };
         return vec![Span::styled(format!("{:<7}", label), style), Span::raw(" ")];
@@ -518,7 +522,7 @@ mod tests {
         assert_eq!(resolution_label(480), "480p");
         assert_eq!(resolution_label(576), "480p");
         assert_eq!(resolution_label(360), "360p");
-        assert_eq!(resolution_label(0), "SD");
+        assert_eq!(resolution_label(0), "?");
     }
     #[test]
     fn test_render_media_tag_spans() {

@@ -2,8 +2,10 @@ package com.moviebox.tv
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -18,13 +20,13 @@ import android.text.InputType
 import android.text.format.Formatter
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -52,7 +54,7 @@ class DialogManager(
     private val onExitApp: () -> Unit
 ) {
     private var menuDialog: AlertDialog? = null
-    private var tvInputDialog: AlertDialog? = null
+    private var tvInputDialog: Dialog? = null
     private var tvInputDismissedByApp = false
 
     private data class DownloadChoice(
@@ -64,75 +66,23 @@ class DialogManager(
     )
 
     fun showTypeDialog() {
-        val input = EditText(activity).apply {
-            hint = "Type text or /command"
-            setSingleLine(true)
-            setTextColor(palette.colText)
-            setHintTextColor(0xFF9399B2.toInt())
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
-            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        lateinit var dlg: Dialog
+        val input = buildSearchInput("Type text or /command")
+        fun submit() {
+            if (!dlg.isShowing) return
+            val txt = input.text.toString()
+            dlg.dismiss()
+            if (txt.isNotEmpty()) send(txt + "\r")
         }
-        val dlg = AlertDialog.Builder(activity)
-            .setTitle("Type text")
-            .setView(input)
-            .setPositiveButton("Send") { _, _ ->
-                val txt = input.text.toString()
-                if (txt.isNotEmpty()) send(txt + "\r")
-            }
-            .setNegativeButton("Cancel", null)
-            .create()
-        input.setOnEditorActionListener { _, actionId, event ->
-            val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
-            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE || isEnter) {
-                val txt = input.text.toString()
-                dlg.dismiss()
-                if (txt.isNotEmpty()) send(txt + "\r")
-                true
-            } else {
-                false
-            }
-        }
-        palette.styleDialogWindow(dlg)
-        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        dlg.show()
-        input.postDelayed({
-            if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
-                input.requestFocus()
-                val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-            }
-        }, 120)
+        dlg = buildSearchDialog("Type text", "Send", input, ::submit)
+        showWithKeyboard(dlg, input)
     }
 
     fun showTvInputDialog() {
         if (tvInputDialog?.isShowing == true) return
-        val dp = palette::dp
-        val input = EditText(activity).apply {
-            hint = "Search or type /command"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
-            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            setTextColor(palette.colText)
-            setHintTextColor(0xFF9399B2.toInt())
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                setColor(palette.colSurface)
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), palette.colAccent)
-            }
-        }
-        val box = FrameLayout(activity).apply {
-            setPadding(dp(20), dp(12), dp(20), dp(8))
-            addView(
-                input,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-        }
+        val input = buildSearchInput("Search or type /command")
         var submitted = false
-        lateinit var dlg: AlertDialog
+        lateinit var dlg: Dialog
         fun submit() {
             if (submitted) return
             submitted = true
@@ -145,25 +95,7 @@ class DialogManager(
             refocusTerminal()
             if (txt.isNotEmpty()) send(txt + "\r") else send("\u001b")
         }
-        input.setOnEditorActionListener { _, actionId, event ->
-            val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
-            if (actionId == EditorInfo.IME_ACTION_SEARCH ||
-                actionId == EditorInfo.IME_ACTION_DONE ||
-                actionId == EditorInfo.IME_ACTION_GO ||
-                isEnter
-            ) {
-                submit()
-                true
-            } else {
-                false
-            }
-        }
-        dlg = AlertDialog.Builder(activity)
-            .setTitle("Search")
-            .setView(box)
-            .setPositiveButton("Search") { _, _ -> submit() }
-            .setNegativeButton("Cancel", null)
-            .create()
+        dlg = buildSearchDialog("Search", "Search", input, ::submit)
         dlg.setOnDismissListener {
             tvInputDialog = null
             val byApp = tvInputDismissedByApp
@@ -177,16 +109,157 @@ class DialogManager(
         }
         tvInputDismissedByApp = false
         tvInputDialog = dlg
-        palette.styleDialogWindow(dlg)
-        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        showWithKeyboard(dlg, input)
+    }
+
+    private fun rounded(fill: Int, stroke: Int, strokeDp: Int, radiusDp: Int) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = palette.dp(radiusDp).toFloat()
+        setStroke(palette.dp(strokeDp), stroke)
+    }
+
+    private fun buildSearchInput(hintText: String) = EditText(activity).apply {
+        val dp = palette::dp
+        id = View.generateViewId()
+        hint = hintText
+        setSingleLine(true)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
+        imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        textSize = 18f
+        setTextColor(palette.colText)
+        setHintTextColor(0xFF9399B2.toInt())
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        background = rounded(palette.colSurface, palette.colAccent, 2, 8)
+    }
+
+    /** Button with a solid highlight when the remote's D-pad focus is on it. */
+    private fun buildDialogButton(label: String, onClick: () -> Unit) = Button(activity).apply {
+        val dp = palette::dp
+        id = View.generateViewId()
+        text = label
+        isAllCaps = false
+        textSize = 15f
+        stateListAnimator = null
+        minHeight = dp(40)
+        minimumHeight = dp(40)
+        setPadding(dp(20), 0, dp(20), 0)
+        setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(palette.colBase, palette.colText)
+            )
+        )
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), rounded(palette.colAccent, palette.colAccent, 1, 8))
+            addState(intArrayOf(), rounded(palette.colSurface, palette.colSurface, 1, 8))
+        }
+        setOnClickListener { onClick() }
+    }
+
+    /**
+     * A single self-drawn card pinned to the top of the screen. It does not use AlertDialog,
+     * whose vendor-themed panels drew a second frame on some TVs, and it leaves the lower
+     * part of the screen free for the Android TV / Fire TV on-screen keyboard.
+     */
+    private fun buildSearchDialog(
+        title: String,
+        actionLabel: String,
+        input: EditText,
+        submit: () -> Unit
+    ): Dialog {
+        val dp = palette::dp
+        val dlg = Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar)
+        val cancel = buildDialogButton("Cancel") { dlg.dismiss() }
+        val action = buildDialogButton(actionLabel, submit)
+
+        val buttons = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(12), 0, 0)
+            addView(cancel)
+            addView(
+                action,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(12) }
+            )
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            background = rounded(palette.colBase, palette.colSurface, 1, 12)
+            addView(
+                TextView(activity).apply {
+                    text = title
+                    textSize = 20f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(palette.colText)
+                    setPadding(0, 0, 0, dp(10))
+                }
+            )
+            addView(
+                input,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(buttons)
+        }
+
+        input.nextFocusDownId = action.id
+        cancel.nextFocusUpId = input.id
+        action.nextFocusUpId = input.id
+        // Remote OK on the field re-opens the keyboard after it has been closed with Back.
+        input.setOnClickListener { showSoftKeyboard(input) }
+        input.setOnEditorActionListener { _, actionId, event ->
+            val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                isEnter
+            ) {
+                submit()
+                true
+            } else {
+                false
+            }
+        }
+
+        dlg.setContentView(card)
+        return dlg
+    }
+
+    private fun showSoftKeyboard(input: EditText) {
+        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        // Flag 0 (explicit request): TVs have no touchscreen and may ignore SHOW_IMPLICIT.
+        imm?.showSoftInput(input, 0)
+    }
+
+    private fun showWithKeyboard(dlg: Dialog, input: EditText) {
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            attributes = attributes.apply { y = palette.dp(27) }
+            setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            )
+        }
         dlg.show()
+        val screenWidth = activity.resources.displayMetrics.widthPixels
+        dlg.window?.setLayout(
+            minOf(screenWidth - palette.dp(32), palette.dp(560)),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        input.requestFocus()
         input.postDelayed({
             if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
                 input.requestFocus()
-                val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                showSoftKeyboard(input)
             }
-        }, 120)
+        }, 200)
     }
 
     fun dismissTvInputDialog() {

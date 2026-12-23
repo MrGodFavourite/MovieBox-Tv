@@ -294,6 +294,18 @@ impl Release {
     pub fn direct_url(&self) -> Option<&str> {
         self.mirrors.first().map(|m| m.resolver_url.as_str())
     }
+
+    /// Stable identity across progressive addon re-sorts so D-pad focus stays
+    /// on the exact stream the user is highlighting even when late addons
+    /// insert higher-ranked entries above it.
+    pub fn stable_key(&self) -> String {
+        let url = self
+            .mirrors
+            .first()
+            .map(|m| m.resolver_url.as_str())
+            .unwrap_or("");
+        format!("{}|{}|{}", self.source_label(), url, self.filename)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

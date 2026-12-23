@@ -125,6 +125,49 @@ impl MovieBoxService {
             return Ok(cached);
         }
 
+        let stale_manifest = manifest_url.to_string();
+        let stale_type = r#type.to_string();
+        let stale_cat = catalog_id.to_string();
+        if let Ok(Some(stale)) = tokio::task::spawn_blocking(move || {
+            crate::cache::get_addon_catalog_cache_stale(
+                &stale_manifest,
+                &stale_type,
+                &stale_cat,
+                None,
+            )
+        })
+        .await
+            && !stale.is_empty()
+        {
+            let bg_client = self.addon_client.clone();
+            let bg_manifest = manifest_url.to_string();
+            let bg_type = r#type.to_string();
+            let bg_cat = catalog_id.to_string();
+            tokio::spawn(async move {
+                let base_url = crate::providers::addons::AddonClient::base_addon_url(&bg_manifest);
+                if let Ok(metas) = bg_client
+                    .fetch_catalog(&base_url, &bg_type, &bg_cat, None)
+                    .await
+                {
+                    let items: Vec<CatalogItem> = metas
+                        .iter()
+                        .map(crate::providers::addons::adapter::meta_to_catalog_item)
+                        .collect();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::cache::set_addon_catalog_cache_typed(
+                            &bg_manifest,
+                            &bg_type,
+                            &bg_cat,
+                            None,
+                            &items,
+                        );
+                    })
+                    .await;
+                }
+            });
+            return Ok(stale);
+        }
+
         let base_url = crate::providers::addons::AddonClient::base_addon_url(manifest_url);
         let metas = self
             .addon_client

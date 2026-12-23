@@ -424,6 +424,334 @@ pub fn render_media_tag_spans<'a>(
     spans
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NuvioBadgeSet {
+    pub cached: bool,
+    pub resolution: i64,
+    pub hdr: Option<&'static str>,
+    pub audio: Option<&'static str>,
+    pub channels: Option<&'static str>,
+    pub codec: Option<&'static str>,
+    pub bit_depth: Option<&'static str>,
+    pub source: Option<&'static str>,
+    pub warning: Option<&'static str>,
+    pub size: Option<String>,
+    pub language: Option<String>,
+}
+
+pub fn extract_nuvio_badges(release: &crate::providers::models::Release) -> NuvioBadgeSet {
+    let source_label = release.source_label();
+    let codec_hint = release.codec.as_deref().unwrap_or("");
+    let combined = format!("{} {} {}", release.filename, source_label, codec_hint);
+    let lower = combined.to_ascii_lowercase();
+
+    let cached = combined.contains('⚡')
+        || lower.contains("cached")
+        || lower.contains("instant")
+        || lower.contains("[rd+]")
+        || lower.contains("[tb+]")
+        || lower.contains("[ad+]")
+        || lower.contains("[pm+]")
+        || lower.contains("[ed+]")
+        || lower.contains("rd+")
+        || lower.contains("tb+")
+        || lower.contains("ad+")
+        || lower.contains("pm+");
+
+    let base_tags = extract_media_tags(&combined, codec_hint);
+
+    let hdr = if lower.contains("dolby vision")
+        || lower.contains("dolbyvision")
+        || lower.contains("dovi")
+        || lower.contains("dv+hdr")
+        || lower.contains("hdr+dv")
+        || lower.contains(".dv.")
+        || lower.contains(" dv ")
+        || lower.contains("-dv")
+        || lower.contains("|dv")
+    {
+        if lower.contains("hdr10+") || lower.contains("hdr10plus") {
+            Some("DV·HDR10+")
+        } else if lower.contains("hdr") {
+            Some("DV·HDR")
+        } else {
+            Some("DV")
+        }
+    } else if lower.contains("hdr10+") || lower.contains("hdr10plus") {
+        Some("HDR10+")
+    } else if lower.contains("hdr10") {
+        Some("HDR10")
+    } else if lower.contains("hlg") {
+        Some("HLG")
+    } else {
+        base_tags.hdr
+    };
+
+    let audio = if lower.contains("atmos") {
+        Some("ATMOS")
+    } else if lower.contains("truehd") || lower.contains("true-hd") {
+        Some("TrueHD")
+    } else if lower.contains("dts-hd") || lower.contains("dtshd") || lower.contains("dts:x") || lower.contains("dtsx") {
+        Some("DTS-HD")
+    } else if lower.contains("dts") {
+        Some("DTS")
+    } else if lower.contains("ddp") || lower.contains("dd+") || lower.contains("eac3") || lower.contains("e-ac-3") {
+        Some("DD+")
+    } else if lower.contains("ac3") || lower.contains("dd5.1") {
+        Some("DD")
+    } else if lower.contains("aac") {
+        Some("AAC")
+    } else {
+        None
+    };
+
+    let channels = if lower.contains("7.1") {
+        Some("7.1")
+    } else if lower.contains("5.1") || lower.contains("ddp5.1") || lower.contains("dd5.1") {
+        Some("5.1")
+    } else if lower.contains("2.0") {
+        Some("2.0")
+    } else {
+        None
+    };
+
+    let bit_depth = if lower.contains("12bit") || lower.contains("12-bit") {
+        Some("12bit")
+    } else if lower.contains("10bit") || lower.contains("10-bit") {
+        Some("10bit")
+    } else {
+        None
+    };
+
+    let warning = if lower.contains("hdcam") || lower.contains("camrip") || lower.contains(".cam.") {
+        Some("CAM")
+    } else if lower.contains("telesync") || lower.contains("hdts") || lower.contains(".ts.") {
+        Some("TS")
+    } else {
+        None
+    };
+
+    let source = if warning.is_some() {
+        None
+    } else {
+        base_tags.source
+    };
+
+    let size = release
+        .size_bytes
+        .filter(|&b| b > 0)
+        .map(|b| crate::tui::text::format_file_size(b as f64));
+
+    let language = release
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| crate::providers::fourkhdhub::parser::detect_language(&release.filename));
+
+    NuvioBadgeSet {
+        cached,
+        resolution: release.resolution_i64(),
+        hdr,
+        audio,
+        channels,
+        codec: base_tags.codec,
+        bit_depth,
+        source,
+        warning,
+        size,
+        language,
+    }
+}
+
+fn nuvio_pill<'a>(
+    label: String,
+    accent: ratatui::style::Color,
+    filled: bool,
+    theme: &'a Theme,
+    basic_terminal: bool,
+    modal_active: bool,
+) -> Vec<Span<'a>> {
+    if modal_active {
+        let text = if basic_terminal {
+            format!("[{label}]")
+        } else {
+            format!(" {label} ")
+        };
+        return vec![
+            Span::styled(
+                text,
+                Style::default()
+                    .bg(theme.surface0_color())
+                    .fg(theme.muted.fg.unwrap_or(theme.base)),
+            ),
+            Span::raw(" "),
+        ];
+    }
+    if basic_terminal {
+        return vec![
+            Span::styled(
+                format!("[{label}]"),
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+        ];
+    }
+    let style = if filled {
+        Style::default()
+            .bg(accent)
+            .fg(theme.crust_color())
+            .add_modifier(Modifier::BOLD)
+    } else {
+        let bg = if theme.is_light {
+            theme.surface2_color()
+        } else {
+            theme.surface1_color()
+        };
+        Style::default()
+            .bg(bg)
+            .fg(accent)
+            .add_modifier(Modifier::BOLD)
+    };
+    vec![Span::styled(format!(" {label} "), style), Span::raw(" ")]
+}
+
+/// Renders a Nuvio-style row of color-coded media badge pills for a stream.
+pub fn render_nuvio_badge_bar<'a>(
+    badges: &NuvioBadgeSet,
+    theme: &'a Theme,
+    basic_terminal: bool,
+    modal_active: bool,
+) -> Vec<Span<'a>> {
+    let mut spans = Vec::new();
+    let gold = theme.rating.fg.unwrap_or(theme.base);
+    let green = theme.success.fg.unwrap_or(theme.base);
+    let blue = theme.sapphire.fg.unwrap_or(theme.base);
+    let teal = theme.teal.fg.unwrap_or(theme.base);
+    let lavender = theme.lavender.fg.unwrap_or(theme.base);
+    let rose = theme.rosewater.fg.unwrap_or(theme.base);
+    let red = theme.error.fg.unwrap_or(theme.base);
+    let neutral = theme.text.fg.unwrap_or(theme.base);
+
+    if badges.cached {
+        let lbl = if basic_terminal {
+            "CACHED".to_string()
+        } else {
+            "⚡ CACHED".to_string()
+        };
+        spans.extend(nuvio_pill(lbl, green, true, theme, basic_terminal, modal_active));
+    }
+
+    if let Some(warn) = badges.warning {
+        spans.extend(nuvio_pill(
+            warn.to_string(),
+            red,
+            true,
+            theme,
+            basic_terminal,
+            modal_active,
+        ));
+    }
+
+    let res_label = resolution_label(badges.resolution);
+    if res_label != "?" {
+        let (res_color, filled) = match badges.resolution {
+            2160 | 4320 => (gold, true),
+            1080 => (blue, false),
+            720 => (teal, false),
+            -1 => (lavender, false),
+            _ => (neutral, false),
+        };
+        spans.extend(nuvio_pill(
+            res_label.to_string(),
+            res_color,
+            filled,
+            theme,
+            basic_terminal,
+            modal_active,
+        ));
+    }
+
+    if let Some(hdr) = badges.hdr {
+        spans.extend(nuvio_pill(
+            hdr.to_string(),
+            gold,
+            false,
+            theme,
+            basic_terminal,
+            modal_active,
+        ));
+    }
+
+    if let Some(audio) = badges.audio {
+        let is_premium = audio == "ATMOS" || audio == "TrueHD";
+        spans.extend(nuvio_pill(
+            audio.to_string(),
+            if is_premium { gold } else { blue },
+            false,
+            theme,
+            basic_terminal,
+            modal_active,
+        ));
+    }
+
+    if let Some(ch) = badges.channels {
+        spans.extend(nuvio_pill(
+            ch.to_string(),
+            blue,
+            false,
+            theme,
+            basic_terminal,
+            modal_active,
+        ));
+    }
+
+    if let Some(source) = badges.source {
+        let is_remux = source.contains("REMUX");
+        spans.extend(nuvio_pill(
+            source.to_string(),
+            if is_remux { gold } else { lavender },
+            is_remux,
+            theme,
+            basic_terminal,
+            modal_active,
+        ));
+    }
+
+    if let Some(codec) = badges.codec {
+        let label = match badges.bit_depth {
+            Some(bits) => format!("{codec} {bits}"),
+            None => codec.to_string(),
+        };
+        spans.extend(nuvio_pill(label, teal, false, theme, basic_terminal, modal_active));
+    }
+
+    if let Some(size) = &badges.size {
+        spans.extend(nuvio_pill(
+            size.clone(),
+            neutral,
+            false,
+            theme,
+            basic_terminal,
+            modal_active,
+        ));
+    }
+
+    if let Some(lang) = &badges.language {
+        spans.extend(nuvio_pill(
+            lang.clone(),
+            rose,
+            false,
+            theme,
+            basic_terminal,
+            modal_active,
+        ));
+    }
+
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

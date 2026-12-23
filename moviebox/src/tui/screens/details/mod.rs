@@ -1,7 +1,7 @@
 use crate::models::MediaDetails;
 pub(crate) use crate::tui::widgets::{
-    extract_media_tags, loading_spinner as stream_loading_spinner, render_poster_placeholder,
-    resolution_badge_spans,
+    extract_media_tags, extract_nuvio_badges, loading_spinner as stream_loading_spinner,
+    render_nuvio_badge_bar, render_poster_placeholder, resolution_badge_spans,
 };
 use crate::tui::{
     state::AppState,
@@ -1027,6 +1027,11 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
     let visible_count = list.len();
     let show_addon_bar = addon_filter_bar_visible(state) && streams_area.height >= 4;
 
+    let badge_suffix = if state.stream_badge_filter != crate::tui::state::StreamBadgeFilter::All {
+        format!(" [{}]", state.stream_badge_filter.label())
+    } else {
+        String::new()
+    };
     let streams_title = if visible_count > 0 {
         let selected = state
             .resource_list_state
@@ -1041,27 +1046,30 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
         let avail = streams_area.width.saturating_sub(4) as usize;
         let title_full = if visible_count > 1 {
             format!(
-                " {marker}Streams ({visible_count}) · {}/{} ",
+                " {marker}Streams ({visible_count}){badge_suffix} · {}/{} ",
                 selected + 1,
                 visible_count
             )
         } else {
-            format!(" {marker}Streams (1) ")
+            format!(" {marker}Streams (1){badge_suffix} ")
         };
         if avail > 0 && crate::tui::text::width(&title_full) > avail {
-            let title_medium = format!(" {marker}Streams ({visible_count}) ");
+            let title_medium = format!(" {marker}Streams ({visible_count}){badge_suffix} ");
             if crate::tui::text::width(&title_medium) <= avail {
                 title_medium
             } else {
-                format!(" {marker}Streams ")
+                format!(" {marker}Streams{badge_suffix} ")
             }
         } else {
             title_full
         }
     } else if streams_focused && !modal_active {
-        format!(" {}Streams ", focus_title_marker(state.basic_terminal))
+        format!(
+            " {}Streams{badge_suffix} ",
+            focus_title_marker(state.basic_terminal)
+        )
     } else {
-        " Streams ".to_string()
+        format!(" Streams{badge_suffix} ")
     };
     let streams_block = Block::default()
         .borders(Borders::ALL)
@@ -1285,16 +1293,10 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             .collect();
 
         let selected_detail_paragraph = selected_idx.and_then(|idx| list.get(idx)).map(|file| {
-            let codec_str = file.codec.as_deref().unwrap_or("None").to_uppercase();
-            let tags = extract_media_tags(&file.filename, &codec_str);
+            let nuvio_badges = extract_nuvio_badges(file);
+            let badge_spans =
+                render_nuvio_badge_bar(&nuvio_badges, theme, state.basic_terminal, modal_active);
             let upload_by = resolve_source_label(file);
-            let mut meta_parts = vec![upload_by];
-            if let Some(hdr) = tags.hdr {
-                meta_parts.push(hdr.to_string());
-            }
-            if let Some(audio) = tags.audio {
-                meta_parts.push(audio.to_string());
-            }
             let full_name = crate::tui::text::clean_stream_text(&file.filename);
             let name_display = if full_name.is_empty() {
                 file.filename.clone()
@@ -1311,13 +1313,15 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             } else {
                 theme.teal
             };
-            Paragraph::new(vec![
-                Line::from(vec![
-                    Span::styled(format!("[{}] ", meta_parts.join(" · ")), tag_style),
-                    Span::styled(name_display, detail_style),
-                ]),
-            ])
-            .wrap(Wrap { trim: true })
+            let mut lines = Vec::with_capacity(2);
+            if !badge_spans.is_empty() {
+                lines.push(Line::from(badge_spans));
+            }
+            lines.push(Line::from(vec![
+                Span::styled(format!("[{upload_by}] "), tag_style),
+                Span::styled(name_display, detail_style),
+            ]));
+            Paragraph::new(lines).wrap(Wrap { trim: true })
         });
 
         let inner = streams_block.inner(streams_area);
@@ -1330,7 +1334,8 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
         vertical_constraints.push(Constraint::Min(3));
         let show_detail_strip = selected_detail_paragraph.is_some() && inner.height >= 7;
         if show_detail_strip {
-            vertical_constraints.push(Constraint::Length(2));
+            let strip_height = if inner.height >= 9 { 3 } else { 2 };
+            vertical_constraints.push(Constraint::Length(strip_height));
         }
 
         let inner_chunks = Layout::default()
@@ -1403,7 +1408,19 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             }
         });
 
-        let msg = if let Some(filtered_msg) = active_addon_empty_msg {
+        let active_badge_empty_msg = (state.stream_badge_filter
+            != crate::tui::state::StreamBadgeFilter::All
+            && !state.selected_resources.is_empty())
+        .then(|| {
+            format!(
+                "No streams match badge filter [{}].  (Press b to cycle, 0 for All)",
+                state.stream_badge_filter.label()
+            )
+        });
+
+        let msg = if let Some(badge_msg) = active_badge_empty_msg {
+            badge_msg
+        } else if let Some(filtered_msg) = active_addon_empty_msg {
             filtered_msg
         } else if waiting_for_language {
             "Choose an audio track to load streams.".to_string()

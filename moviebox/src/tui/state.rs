@@ -10,6 +10,76 @@ pub enum Screen {
     Details,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StreamBadgeFilter {
+    #[default]
+    All,
+    Uhd4K,
+    Fhd1080,
+    Cached,
+    HdrDv,
+    DualHindi,
+}
+
+impl StreamBadgeFilter {
+    pub const ALL: [Self; 6] = [
+        Self::All,
+        Self::Uhd4K,
+        Self::Fhd1080,
+        Self::Cached,
+        Self::HdrDv,
+        Self::DualHindi,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Uhd4K => "4K",
+            Self::Fhd1080 => "1080p",
+            Self::Cached => "Cached",
+            Self::HdrDv => "HDR/DV",
+            Self::DualHindi => "Hindi/Dual",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&f| f == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|&f| f == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub fn matches(self, release: &Release) -> bool {
+        if self == Self::All {
+            return true;
+        }
+        let badges = crate::tui::widgets::extract_nuvio_badges(release);
+        match self {
+            Self::All => true,
+            Self::Uhd4K => matches!(badges.resolution, 2160 | 4320),
+            Self::Fhd1080 => badges.resolution == 1080,
+            Self::Cached => badges.cached,
+            Self::HdrDv => badges.hdr.is_some(),
+            Self::DualHindi => {
+                let lang = badges
+                    .language
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let fname = release.filename.to_ascii_lowercase();
+                lang.contains("hindi")
+                    || lang.contains("dual")
+                    || lang.contains("multi")
+                    || fname.contains("hindi")
+                    || fname.contains("dual")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum DetailsPane {
     #[default]
@@ -201,6 +271,7 @@ pub struct AppState {
     pub selected_resources: Vec<Release>,
     pub addon_stream_statuses: Vec<crate::providers::addons::AddonStreamStatus>,
     pub addon_stream_filter: Option<String>,
+    pub stream_badge_filter: StreamBadgeFilter,
     pub stream_pool: std::collections::HashMap<String, SubjectStreamPool>,
     pub fetch_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub is_waiting_for_download_stream: bool,
@@ -408,6 +479,7 @@ impl Default for AppState {
             selected_resources: vec![],
             addon_stream_statuses: vec![],
             addon_stream_filter: None,
+            stream_badge_filter: StreamBadgeFilter::All,
             stream_pool: std::collections::HashMap::new(),
             fetch_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             is_waiting_for_download_stream: false,
@@ -609,6 +681,7 @@ impl AppState {
         self.selected_resources.clear();
         self.addon_stream_statuses.clear();
         self.addon_stream_filter = None;
+        self.stream_badge_filter = StreamBadgeFilter::All;
         self.active_subject_id = None;
         self.available_seasons.clear();
         self.available_episode_numbers.clear();
@@ -1057,14 +1130,17 @@ impl AppState {
     }
 
     pub fn visible_resources(&self) -> Vec<&Release> {
-        match &self.addon_stream_filter {
-            Some(addon_name) => self
-                .selected_resources
-                .iter()
-                .filter(|r| crate::providers::addons::release_matches_addon(r, addon_name))
-                .collect(),
-            None => self.selected_resources.iter().collect(),
-        }
+        self.selected_resources
+            .iter()
+            .filter(|r| {
+                self.addon_stream_filter
+                    .as_deref()
+                    .is_none_or(|addon_name| {
+                        crate::providers::addons::release_matches_addon(r, addon_name)
+                    })
+                    && self.stream_badge_filter.matches(r)
+            })
+            .collect()
     }
 
     pub fn set_addon_filter(&mut self, filter: Option<String>) {
@@ -1072,6 +1148,22 @@ impl AppState {
         let visible_len = self.visible_resources().len();
         self.resource_list_state
             .select(if visible_len == 0 { None } else { Some(0) });
+    }
+
+    pub fn set_badge_filter(&mut self, filter: StreamBadgeFilter) {
+        self.stream_badge_filter = filter;
+        let visible_len = self.visible_resources().len();
+        self.resource_list_state
+            .select(if visible_len == 0 { None } else { Some(0) });
+    }
+
+    pub fn cycle_badge_filter(&mut self, forward: bool) {
+        let next = if forward {
+            self.stream_badge_filter.next()
+        } else {
+            self.stream_badge_filter.prev()
+        };
+        self.set_badge_filter(next);
     }
 
     pub fn cycle_addon_filter(&mut self, forward: bool) {

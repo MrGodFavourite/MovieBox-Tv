@@ -212,7 +212,20 @@ impl App {
                 Some(true)
             }
             crate::tui::commands::SlashCommand::Config => {
-                if self.state.is_tv_mode {
+                let arg = trimmed
+                    .split_once(char::is_whitespace)
+                    .map(|(_, rest)| rest.trim())
+                    .unwrap_or("");
+                if let Some(url) = arg
+                    .strip_prefix("add ")
+                    .or_else(|| arg.strip_prefix("ADD "))
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                {
+                    self.action_sender
+                        .send(Action::AddonAddManifest(url.to_string()))
+                        .ok();
+                } else if self.state.is_tv_mode {
                     self.action_sender.send(Action::ShowTvConfig).ok();
                 } else if self.state.active_provider
                     == crate::providers::models::ProviderKind::Addons

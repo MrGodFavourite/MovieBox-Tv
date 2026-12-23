@@ -574,8 +574,20 @@ pub fn stream_item_to_release(
     let stream_name_str = stream.name.as_deref().unwrap_or_default();
     let title_str = stream.title.as_deref().unwrap_or_default();
     let desc_str = stream.description.as_deref().unwrap_or_default();
+    let folder_name_str = stream
+        .behavior_hints
+        .as_ref()
+        .and_then(|h| h.folder_name.as_deref())
+        .unwrap_or_default();
+    let binge_group_str = stream
+        .behavior_hints
+        .as_ref()
+        .and_then(|h| h.binge_group.as_deref())
+        .filter(|g| g.len() <= 1024)
+        .unwrap_or_default();
 
-    let combined_text = format!("{stream_name_str} {title_str} {desc_str}");
+    let combined_text =
+        format!("{stream_name_str} {title_str} {desc_str} {folder_name_str} {binge_group_str}");
 
     if season > 0 && episode > 0 {
         // The addon's own filename hint is the most reliable statement of
@@ -594,15 +606,17 @@ pub fn stream_item_to_release(
         }
     }
 
-    // Most reliable first: the real file name, then the stream's own text.
-    // The addon's name line comes last, as it often lists every resolution.
+    // Most reliable first: the real file name, then season-pack folderName,
+    // stream text, bingeGroup (AIOStreams pipe-delimited metadata), and addon name.
     let quality = stream
         .behavior_hints
         .as_ref()
         .and_then(|h| h.filename.as_deref())
         .and_then(parse_quality)
+        .or_else(|| parse_quality(folder_name_str))
         .or_else(|| parse_quality(title_str))
         .or_else(|| parse_quality(desc_str))
+        .or_else(|| parse_quality(binge_group_str))
         .or_else(|| parse_quality(stream_name_str));
     let codec = parse_codec(&combined_text);
     let language = parse_audio_tracks(&combined_text);

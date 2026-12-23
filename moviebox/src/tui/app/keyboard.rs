@@ -1364,12 +1364,36 @@ impl App {
                                 self.state.cycle_addon_filter(true);
                             }
                         }
+                        KeyCode::Char('b') => {
+                            if !self.state.subtitle_popup
+                                && !self.state.player_picker_popup
+                                && !self.state.is_download_subtitle_popup
+                            {
+                                self.state.cycle_badge_filter(true);
+                                let label = self.state.stream_badge_filter.label();
+                                self.state
+                                    .set_status_default(format!("Badge filter: {label}"));
+                            }
+                        }
+                        KeyCode::Char('B') => {
+                            if !self.state.subtitle_popup
+                                && !self.state.player_picker_popup
+                                && !self.state.is_download_subtitle_popup
+                            {
+                                self.state.cycle_badge_filter(false);
+                                let label = self.state.stream_badge_filter.label();
+                                self.state
+                                    .set_status_default(format!("Badge filter: {label}"));
+                            }
+                        }
                         KeyCode::Char('0') => {
                             if !self.state.subtitle_popup
                                 && !self.state.player_picker_popup
                                 && !self.state.is_download_subtitle_popup
                             {
                                 self.state.set_addon_filter(None);
+                                self.state
+                                    .set_badge_filter(crate::tui::state::StreamBadgeFilter::All);
                             }
                         }
                         KeyCode::Char(c @ '1'..='9') => {

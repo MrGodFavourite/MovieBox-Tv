@@ -558,6 +558,7 @@ class DialogManager(
         }
 
         addSection("THIS TITLE")
+        addAction("Cycle stream badge filter") { sendShortcut("b") }
         addAction("Favorite / Unfavorite") { sendShortcut("f") }
         addAction("Download") { sendShortcut("d") }
 
@@ -567,6 +568,7 @@ class DialogManager(
         addAction("Watch history") { send("/history\r") }
         addAction("Favorites") { send("/favorites\r") }
         addAction("Addons") { send("/config\r") }
+        addAction("Addons from phone (Web)") { showPhoneAddonWebDialog() }
         addAction("Live TV (AnyFilm)") { onOpenLiveTv() }
         addAction("Live TV (IPTV / M3U)") { send("/list\r") }
         addAction("IPTV sources") { send("/list sources\r") }
@@ -587,5 +589,85 @@ class DialogManager(
 
         dlg.show()
         firstBtn?.requestFocus()
+    }
+
+    private fun showPhoneAddonWebDialog() {
+        val dp = palette::dp
+        val statusTv = TextView(activity).apply {
+            text = "Waiting for URL from your phone browser..."
+            setTextColor(palette.colText)
+            alpha = 0.75f
+            textSize = 14f
+            setPadding(0, dp(10), 0, dp(12))
+        }
+        val server = AddonWebServer { url ->
+            send("/config add $url\r")
+            statusTv.text = "Sent to MovieBox-Tv: $url"
+            Toast.makeText(activity, "Installing addon from phone...", Toast.LENGTH_SHORT).show()
+        }
+        val url = server.start()
+        if (url == null) {
+            Toast.makeText(activity, "Could not start local web server.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(20), dp(22), dp(18))
+            background = GradientDrawable().apply {
+                setColor(palette.colBase)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), palette.colSurface)
+            }
+        }
+        val titleTv = TextView(activity).apply {
+            text = "Add Addons from Phone"
+            setTextColor(palette.colAccent)
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val hintTv = TextView(activity).apply {
+            text = "Open this link on your phone (same Wi-Fi) and paste any Stremio / AIOStreams / Nuvio URL:"
+            setTextColor(palette.colText)
+            textSize = 14f
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        val urlTv = TextView(activity).apply {
+            text = url
+            setTextColor(palette.colAccent)
+            textSize = 20f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(palette.colMantle)
+                cornerRadius = dp(8).toFloat()
+            }
+        }
+        lateinit var dlg: AlertDialog
+        val closeBtn = Button(activity).apply {
+            text = "Close"
+            isAllCaps = false
+            setTextColor(palette.colText)
+            setBackgroundColor(palette.colSurface)
+            isFocusable = true
+            setOnClickListener { dlg.dismiss() }
+        }
+        root.addView(titleTv)
+        root.addView(hintTv)
+        root.addView(urlTv)
+        root.addView(statusTv)
+        root.addView(closeBtn)
+
+        dlg = AlertDialog.Builder(activity)
+            .setView(root)
+            .setCancelable(true)
+            .create()
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.setOnDismissListener {
+            server.stop()
+            refocusTerminal()
+        }
+        dlg.show()
+        closeBtn.requestFocus()
     }
 }

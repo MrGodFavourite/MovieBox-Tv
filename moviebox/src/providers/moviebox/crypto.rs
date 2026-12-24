@@ -395,6 +395,7 @@ pub fn build_signed_headers_with_options(
     headers
 }
 
+#[cfg(test)]
 pub(crate) fn generate_client_info_and_ua() -> (String, String) {
     generate_client_info_and_ua_for_region(&crate::config::resolved_moviebox_region(None))
 }

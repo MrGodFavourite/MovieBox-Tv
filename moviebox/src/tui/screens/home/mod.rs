@@ -63,10 +63,6 @@ impl HomeLayoutTier {
             Self::Wide
         }
     }
-
-    pub(crate) fn is_compact(self) -> bool {
-        self == Self::Compact
-    }
 }
 
 pub struct LandingRows {

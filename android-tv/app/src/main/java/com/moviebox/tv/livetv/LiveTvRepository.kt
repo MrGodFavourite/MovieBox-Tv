@@ -1,9 +1,8 @@
 package com.moviebox.tv.livetv
 
 import android.content.Context
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -45,9 +44,143 @@ internal fun okhttp3.Call.executeClosed(): Response {
     }
 }
 
-internal val liveTvMoshi: Moshi = Moshi.Builder()
-    .add(KotlinJsonAdapterFactory())
-    .build()
+/** Streams a successful HTTP response line-by-line without buffering the entire playlist in RAM. */
+private inline fun <T> okhttp3.Call.executeLines(block: (Sequence<String>) -> T): T? {
+    return execute().use { resp ->
+        if (!resp.isSuccessful) return null
+        val body = resp.body ?: return null
+        body.charStream().buffered().useLines(block)
+    }
+}
+
+private fun JSONObject.optStr(key: String): String? =
+    if (isNull(key)) null else optString(key, "").takeIf { it.isNotEmpty() }
+
+private fun serializeUnifiedChannels(channels: List<UnifiedChannel>): String {
+    val arr = JSONArray()
+    for (ch in channels) {
+        val o = JSONObject()
+        o.put("id", ch.id)
+        o.put("name", ch.name)
+        if (ch.logo != null) o.put("logo", ch.logo)
+        o.put("category", ch.category)
+        o.put("streamUrl", ch.streamUrl)
+        if (ch.isJioTv) o.put("isJioTv", true)
+        if (ch.directKeyId != null) o.put("directKeyId", ch.directKeyId)
+        if (ch.directKey != null) o.put("directKey", ch.directKey)
+        if (ch.directCookie != null) o.put("directCookie", ch.directCookie)
+        if (ch.isDirectWorker) o.put("isDirectWorker", true)
+        if (!ch.headers.isNullOrEmpty()) {
+            val hObj = JSONObject()
+            for ((k, v) in ch.headers) hObj.put(k, v)
+            o.put("headers", hObj)
+        }
+        arr.put(o)
+    }
+    return arr.toString()
+}
+
+private fun parseUnifiedChannels(json: String): List<UnifiedChannel> {
+    if (json.isBlank()) return emptyList()
+    val arr = JSONArray(json)
+    val out = ArrayList<UnifiedChannel>(arr.length())
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val id = o.optStr("id") ?: ""
+        val name = o.optStr("name") ?: continue
+        val streamUrl = o.optStr("streamUrl") ?: continue
+        val headersObj = o.optJSONObject("headers")
+        val headers = if (headersObj != null && headersObj.length() > 0) {
+            val map = LinkedHashMap<String, String>(headersObj.length())
+            val keys = headersObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = headersObj.optStr(k)
+                if (v != null) map[k] = v
+            }
+            map.takeIf { it.isNotEmpty() }
+        } else null
+        out.add(
+            UnifiedChannel(
+                id = id,
+                name = name,
+                logo = o.optStr("logo"),
+                category = o.optStr("category") ?: "General",
+                streamUrl = streamUrl,
+                isJioTv = o.optBoolean("isJioTv", false),
+                directKeyId = o.optStr("directKeyId"),
+                directKey = o.optStr("directKey"),
+                directCookie = o.optStr("directCookie"),
+                isDirectWorker = o.optBoolean("isDirectWorker", false),
+                headers = headers
+            )
+        )
+    }
+    return out
+}
+
+private fun parseManishWorkerChannels(json: String): List<ManishWorkerChannelItem> {
+    if (json.isBlank()) return emptyList()
+    val arr = JSONArray(json)
+    val out = ArrayList<ManishWorkerChannelItem>(arr.length())
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        out.add(
+            ManishWorkerChannelItem(
+                id = o.optStr("id"),
+                name = o.optStr("name"),
+                url = o.optStr("url"),
+                logo = o.optStr("logo"),
+                category = o.optStr("category"),
+                cat = o.optStr("cat"),
+                keyId = o.optStr("keyId"),
+                key = o.optStr("key"),
+                cookie = o.optStr("cookie")
+            )
+        )
+    }
+    return out
+}
+
+private fun parseFallbackKeys(json: String): List<FallbackChannelKey> {
+    if (json.isBlank()) return emptyList()
+    val arr = JSONArray(json)
+    val out = ArrayList<FallbackChannelKey>(arr.length())
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val keysArr = o.optJSONArray("keys")
+        val pairs = if (keysArr != null) {
+            val list = ArrayList<ClearKeyPair>(keysArr.length())
+            for (j in 0 until keysArr.length()) {
+                val ko = keysArr.optJSONObject(j) ?: continue
+                list.add(ClearKeyPair(keyId = ko.optStr("keyId"), key = ko.optStr("key")))
+            }
+            list
+        } else null
+        out.add(
+            FallbackChannelKey(
+                id = o.optStr("id"),
+                keyId = o.optStr("keyId"),
+                key = o.optStr("key"),
+                keys = pairs
+            )
+        )
+    }
+    return out
+}
+
+private fun parseCountriesJson(json: String): List<CountryItem> {
+    if (json.isBlank()) return emptyList()
+    val arr = JSONArray(json)
+    val out = ArrayList<CountryItem>(arr.length())
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val name = o.optStr("name") ?: continue
+        val code = o.optStr("code") ?: continue
+        out.add(CountryItem(name = name, code = code, flag = o.optStr("flag")))
+    }
+    return out
+}
 
 // Precompiled regexes for fast M3U parsing without per-line allocations
 private val TVG_ID_REGEX = Regex("tvg-id=\"([^\"]*)\"")
@@ -105,9 +238,7 @@ internal fun getCachedChannels(context: Context, countryCode: String): CachedCha
     }
     return try {
         val json = file.readText()
-        val listType = Types.newParameterizedType(List::class.java, UnifiedChannel::class.java)
-        val adapter = liveTvMoshi.adapter<List<UnifiedChannel>>(listType)
-        val parsed = adapter.fromJson(json).orEmpty()
+        val parsed = parseUnifiedChannels(json)
         if (parsed.isEmpty()) {
             CachedChannelsResult(emptyList(), isFresh = false)
         } else {
@@ -130,9 +261,7 @@ internal fun saveChannelsToCache(context: Context, countryCode: String, channels
     try {
         val file = getChannelsCacheFile(context, countryCode)
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        val listType = Types.newParameterizedType(List::class.java, UnifiedChannel::class.java)
-        val adapter = liveTvMoshi.adapter<List<UnifiedChannel>>(listType)
-        tmp.writeText(adapter.toJson(channels))
+        tmp.writeText(serializeUnifiedChannels(channels))
         tmp.setLastModified(now)
         if (!tmp.renameTo(file)) {
             if (file.exists()) file.delete()
@@ -196,6 +325,12 @@ private fun parseM3uEntries(
     content: String,
     preferTvgName: Boolean = false,
     resetDrmOnExtInf: Boolean = false
+): List<RawM3uEntry> = parseM3uEntries(content.lineSequence(), preferTvgName, resetDrmOnExtInf)
+
+private fun parseM3uEntries(
+    lines: Sequence<String>,
+    preferTvgName: Boolean = false,
+    resetDrmOnExtInf: Boolean = false
 ): List<RawM3uEntry> {
     val entries = mutableListOf<RawM3uEntry>()
     var currentId = ""
@@ -206,7 +341,7 @@ private fun parseM3uEntries(
     var currentToken: String? = null
     val currentHeaders = mutableMapOf<String, String>()
 
-    for (line in content.lines()) {
+    for (line in lines) {
         val trimmed = line.trim()
         when {
             trimmed.startsWith("#EXTINF:") -> {
@@ -303,8 +438,11 @@ private fun parseM3uEntries(
     return entries
 }
 
-internal fun parseM3uPlaylist(content: String, mode: M3uParseMode): List<UnifiedChannel> {
-    val entries = parseM3uEntries(content)
+internal fun parseM3uPlaylist(content: String, mode: M3uParseMode): List<UnifiedChannel> =
+    parseM3uPlaylist(content.lineSequence(), mode)
+
+internal fun parseM3uPlaylist(lines: Sequence<String>, mode: M3uParseMode): List<UnifiedChannel> {
+    val entries = parseM3uEntries(lines)
     val channels = ArrayList<UnifiedChannel>(entries.size)
     for (entry in entries) {
         if (entry.name.isEmpty()) continue
@@ -377,10 +515,17 @@ internal fun getActiveDynamicJioCookie(): String? {
             .build()
         val cResp = liveHttpClient.newCall(cReq).executeClosed()
         val cBody = cResp.body?.string() ?: ""
-        val listType = Types.newParameterizedType(List::class.java, Map::class.java)
-        val mapAdapter = liveTvMoshi.adapter<List<Map<String, Any>>>(listType)
-        val cookieList = mapAdapter.fromJson(cBody)
-        val fullCookie = cookieList?.firstNotNullOfOrNull { it["cookie"] as? String }
+        val cookieArr = if (cBody.isNotBlank()) JSONArray(cBody) else null
+        var fullCookie: String? = null
+        if (cookieArr != null) {
+            for (i in 0 until cookieArr.length()) {
+                val c = cookieArr.optJSONObject(i)?.optStr("cookie")
+                if (!c.isNullOrBlank()) {
+                    fullCookie = c
+                    break
+                }
+            }
+        }
         val token = if (!fullCookie.isNullOrBlank()) {
             fullCookie.substringAfter("__hdnea__=").trim()
         } else {
@@ -426,10 +571,11 @@ internal fun fetchZioChannels(): Pair<Map<String, ZioChannelInfo>, Map<String, Z
             .url("https://raw.githubusercontent.com/sportlive18/sportlink-update/main/zio.m3u?t=$now")
             .header("Cache-Control", "no-cache")
             .build()
-        val resp = liveHttpClient.newCall(req).executeClosed()
-        if (resp.isSuccessful) {
-            val content = resp.body?.string() ?: ""
-            for (entry in parseM3uEntries(content, preferTvgName = true, resetDrmOnExtInf = true)) {
+        val entries = liveHttpClient.newCall(req).executeLines { lines ->
+            parseM3uEntries(lines, preferTvgName = true, resetDrmOnExtInf = true)
+        }
+        if (entries != null) {
+            for (entry in entries) {
                 val keysMap = mutableMapOf<String, String>()
                 entry.licenseKey?.split(",")?.forEach { pair ->
                     val parts = pair.split(":")
@@ -483,9 +629,7 @@ internal fun fetchManishWorkerChannels(): Triple<List<ManishWorkerChannelItem>, 
         val resp = liveHttpClient.newCall(req).executeClosed()
         if (resp.isSuccessful) {
             val body = resp.body?.string() ?: ""
-            val listType = Types.newParameterizedType(List::class.java, ManishWorkerChannelItem::class.java)
-            val adapter = liveTvMoshi.adapter<List<ManishWorkerChannelItem>>(listType)
-            val list = adapter.fromJson(body) ?: emptyList()
+            val list = parseManishWorkerChannels(body)
             val byId = mutableMapOf<String, ManishWorkerChannelItem>()
             val byName = mutableMapOf<String, ManishWorkerChannelItem>()
             for (item in list) {
@@ -518,9 +662,7 @@ internal fun warmFallbackKeysIfNeeded() {
         val fReq = Request.Builder().url("https://jjtvxweb.pages.dev/jstr4web.json").build()
         val fResp = liveHttpClient.newCall(fReq).executeClosed()
         val fBody = fResp.body?.string() ?: ""
-        val listType = Types.newParameterizedType(List::class.java, FallbackChannelKey::class.java)
-        val fAdapter = liveTvMoshi.adapter<List<FallbackChannelKey>>(listType)
-        fallbackKeysCache = fAdapter.fromJson(fBody)
+        fallbackKeysCache = parseFallbackKeys(fBody)
     } catch (_: Exception) {
     }
 }
@@ -530,9 +672,7 @@ internal fun fetchCountriesList(): List<CountryItem> {
     val req = Request.Builder().url("https://iptv-org.github.io/api/countries.json").build()
     val resp = liveHttpClient.newCall(req).executeClosed()
     val body = resp.body?.string() ?: ""
-    val listType = Types.newParameterizedType(List::class.java, CountryItem::class.java)
-    val adapter = liveTvMoshi.adapter<List<CountryItem>>(listType)
-    val rawList = adapter.fromJson(body) ?: emptyList()
+    val rawList = parseCountriesJson(body)
 
     val result = mutableListOf<CountryItem>()
     result.add(CountryItem(name = "AnyFilm TV", code = "AF", flag = "🎬"))
@@ -594,14 +734,12 @@ private fun fetchIndiaPlaylist(urls: List<String>, catName: String): List<Unifie
                 .header("Cache-Control", "no-cache, no-store, must-revalidate")
                 .header("Pragma", "no-cache")
                 .build()
-            val resp = liveHttpClient.newCall(req).executeClosed()
-            if (resp.isSuccessful) {
-                val body = resp.body?.string().orEmpty()
-                val parsed = parseM3uPlaylist(body, M3uParseMode.JIO).map {
+            val parsed = liveHttpClient.newCall(req).executeLines { lines ->
+                parseM3uPlaylist(lines, M3uParseMode.JIO).map {
                     it.copy(category = catName, isJioTv = false)
                 }
-                if (parsed.isNotEmpty()) return parsed
             }
+            if (!parsed.isNullOrEmpty()) return parsed
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -616,13 +754,9 @@ private fun fetchGlobalCategory(url: String, catName: String): List<UnifiedChann
             .url(url)
             .header("User-Agent", "Mozilla/5.0")
             .build()
-        val resp = liveHttpClient.newCall(req).executeClosed()
-        if (resp.isSuccessful) {
-            val body = resp.body?.string().orEmpty()
-            parseM3uPlaylist(body, M3uParseMode.ANYFILM).map { it.copy(category = catName) }
-        } else {
-            emptyList()
-        }
+        liveHttpClient.newCall(req).executeLines { lines ->
+            parseM3uPlaylist(lines, M3uParseMode.ANYFILM).map { it.copy(category = catName) }
+        } ?: emptyList()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -659,14 +793,12 @@ internal suspend fun fetchChannelsForCountry(
                                 .header("Cache-Control", "no-cache, no-store, must-revalidate")
                                 .header("Pragma", "no-cache")
                                 .build()
-                            val resp = liveHttpClient.newCall(req).executeClosed()
-                            if (resp.isSuccessful) {
-                                val body = resp.body?.string() ?: ""
-                                val res = parseM3uPlaylist(body, M3uParseMode.JIO)
-                                if (res.isNotEmpty()) {
-                                    parsedChannels = res
-                                    break
-                                }
+                            val res = liveHttpClient.newCall(req).executeLines { lines ->
+                                parseM3uPlaylist(lines, M3uParseMode.JIO)
+                            }
+                            if (!res.isNullOrEmpty()) {
+                                parsedChannels = res
+                                break
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -728,16 +860,14 @@ internal suspend fun fetchChannelsForCountry(
                                 .header("Cache-Control", "no-cache, no-store, must-revalidate")
                                 .header("Pragma", "no-cache")
                                 .build()
-                            val fcResp = liveHttpClient.newCall(fcReq).executeClosed()
-                            if (fcResp.isSuccessful) {
-                                val fcBody = fcResp.body?.string() ?: ""
-                                val parsed = parseM3uPlaylist(fcBody, M3uParseMode.STANDARD)
+                            val parsed = liveHttpClient.newCall(fcReq).executeLines { lines ->
+                                parseM3uPlaylist(lines, M3uParseMode.STANDARD)
                                     .filter(::isLiveEventChannel)
                                     .map { it.copy(category = "Fancode", isJioTv = false) }
-                                if (parsed.isNotEmpty()) {
-                                    fcList = parsed
-                                    break
-                                }
+                            }
+                            if (!parsed.isNullOrEmpty()) {
+                                fcList = parsed
+                                break
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -762,16 +892,12 @@ internal suspend fun fetchChannelsForCountry(
                         .header("Cache-Control", "no-cache, no-store, must-revalidate")
                         .header("Pragma", "no-cache")
                         .build()
-                    val sonyResp = liveHttpClient.newCall(sonyReq).executeClosed()
-                    if (sonyResp.isSuccessful) {
-                        val sonyBody = sonyResp.body?.string() ?: ""
-                        parseM3uPlaylist(sonyBody, M3uParseMode.STANDARD).map { ch ->
+                    liveHttpClient.newCall(sonyReq).executeLines { lines ->
+                        parseM3uPlaylist(lines, M3uParseMode.STANDARD).map { ch ->
                             val mappedLogo = ch.logo?.takeIf { it.isNotBlank() } ?: getSonyChannelLogo(ch.name)
                             ch.copy(category = "Sony LIV", logo = mappedLogo, isJioTv = false)
                         }
-                    } else {
-                        emptyList()
-                    }
+                    } ?: emptyList()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -789,15 +915,11 @@ internal suspend fun fetchChannelsForCountry(
                         .header("Cache-Control", "no-cache, no-store, must-revalidate")
                         .header("Pragma", "no-cache")
                         .build()
-                    val sunResp = liveHttpClient.newCall(sunReq).executeClosed()
-                    if (sunResp.isSuccessful) {
-                        val sunBody = sunResp.body?.string() ?: ""
-                        parseM3uPlaylist(sunBody, M3uParseMode.JIO).map {
+                    liveHttpClient.newCall(sunReq).executeLines { lines ->
+                        parseM3uPlaylist(lines, M3uParseMode.JIO).map {
                             it.copy(category = "SunXT", isJioTv = false)
                         }
-                    } else {
-                        emptyList()
-                    }
+                    } ?: emptyList()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -880,12 +1002,10 @@ internal suspend fun fetchChannelsForCountry(
                 for (u in urls) {
                     try {
                         val req = Request.Builder().url(u).header("User-Agent", "Mozilla/5.0").build()
-                        val resp = liveHttpClient.newCall(req).executeClosed()
-                        if (resp.isSuccessful) {
-                            val body = resp.body?.string().orEmpty()
-                            val parsed = parseM3uPlaylist(body, M3uParseMode.ANYFILM)
-                            if (parsed.isNotEmpty()) return@async parsed
+                        val parsed = liveHttpClient.newCall(req).executeLines { lines ->
+                            parseM3uPlaylist(lines, M3uParseMode.ANYFILM)
                         }
+                        if (!parsed.isNullOrEmpty()) return@async parsed
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -910,12 +1030,10 @@ internal suspend fun fetchChannelsForCountry(
             val countryParam = selectedCountryCode.lowercase()
             val url = "https://iptv-org.github.io/iptv/countries/$countryParam.m3u"
             val req = Request.Builder().url(url).build()
-            val resp = liveHttpClient.newCall(req).executeClosed()
-            if (!resp.isSuccessful) {
-                throw Exception("No playlist available for $selectedCountryName")
-            }
-            val m3uContent = resp.body?.string() ?: ""
-            parseM3uPlaylist(m3uContent, M3uParseMode.STANDARD).distinctBy { it.id to it.name }
+            val parsed = liveHttpClient.newCall(req).executeLines { lines ->
+                parseM3uPlaylist(lines, M3uParseMode.STANDARD).distinctBy { it.id to it.name }
+            } ?: throw Exception("No playlist available for $selectedCountryName")
+            parsed
         }
     }
 }

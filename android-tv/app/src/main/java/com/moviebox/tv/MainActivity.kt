@@ -1,6 +1,7 @@
 package com.moviebox.tv
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -38,6 +39,7 @@ import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -45,6 +47,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionClient {
+
+    companion object {
+        @Volatile
+        private var activeInstances = 0
+    }
 
     private lateinit var terminalView: TerminalView
     private lateinit var rootLayout: LinearLayout
@@ -85,6 +92,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeInstances++
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("moviebox", MODE_PRIVATE)
         palette = ThemePalette(this)
@@ -408,6 +416,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
     override fun onResume() {
         super.onResume()
         if (::updater.isInitialized) updater.onResume()
+        if (::player.isInitialized) player.onActivityResumed()
     }
 
     override fun onStop() {
@@ -477,6 +486,14 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         pendingThemeMigration?.let {
             env["MOVIEBOX_MIGRATE_THEME"] = it
             pendingThemeMigration = null
+        }
+        val memInfo = ActivityManager.MemoryInfo()
+        (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memInfo)
+        val totalRamMb = memInfo.totalMem / (1024L * 1024L)
+        env["MOVIEBOX_PROXY_MAX_CACHE_MB"] = when {
+            totalRamMb in 1..1536 -> "16"
+            totalRamMb in 1537..2560 -> "32"
+            else -> "64"
         }
         env["MOVIEBOX_PLAYER"] = "android"
         env["MOVIEBOX_ANDROID_PLAYER_PATH"] = File(filesDir, "open.sh").absolutePath
@@ -564,11 +581,13 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
                         sb.append("(not found)\n\n")
                         return
                     }
-                    val bytes = file.readBytes()
-                    val slice = if (bytes.size > maxBytes) {
-                        bytes.copyOfRange(bytes.size - maxBytes, bytes.size)
-                    } else {
-                        bytes
+                    val slice = RandomAccessFile(file, "r").use { raf ->
+                        val len = raf.length()
+                        val toRead = minOf(len, maxBytes.toLong()).toInt()
+                        if (len > toRead) raf.seek(len - toRead)
+                        val buf = ByteArray(toRead)
+                        raf.readFully(buf)
+                        buf
                     }
                     sb.append(String(slice, Charsets.UTF_8)).append("\n\n")
                 }
@@ -623,6 +642,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         else if (::input.isInitialized && input.dispatchKeyEvent(e)) true else super.dispatchKeyEvent(e)
 
     override fun onDestroy() {
+        activeInstances = (activeInstances - 1).coerceAtLeast(0)
         handler.removeCallbacksAndMessages(null)
         if (::dialogs.isInitialized) {
             dialogs.dismissAll()
@@ -634,20 +654,20 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
             player.stopObserver()
             player.stopKeepAlive()
         }
+        if (postersLazy.isInitialized()) posters.shutdown()
         uiExecutor.shutdownNow()
         netExecutor.shutdownNow()
         if (isFinishing) {
-            if (postersLazy.isInitialized()) posters.shutdown()
             if (::backup.isInitialized) backup.backupAsync()
             ioExecutor.shutdown()
-            try {
-                ioExecutor.awaitTermination(3000, TimeUnit.MILLISECONDS)
-            } catch (_: InterruptedException) {
-            }
             val runningSession = session
             runningSession?.write("q")
             super.onDestroy()
             kotlin.concurrent.thread(name = "moviebox-shutdown") {
+                try {
+                    ioExecutor.awaitTermination(3000, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                }
                 val deadline = System.currentTimeMillis() + 350L
                 while (runningSession != null && runningSession.isRunning && System.currentTimeMillis() < deadline) {
                     try {
@@ -657,10 +677,13 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
                     }
                 }
                 runningSession?.finishIfRunning()
-                android.os.Process.killProcess(android.os.Process.myPid())
+                if (activeInstances == 0) {
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
             }
             return
         }
+        ioExecutor.shutdownNow()
         super.onDestroy()
     }
 

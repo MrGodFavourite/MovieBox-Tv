@@ -99,7 +99,7 @@ impl App {
                 let _ = crossterm::execute!(std::io::stdout(), style);
                 self.state.cursor_beam = want_beam;
             }
-            if self.state.dirty || last_window_title.is_empty() {
+            if !self.state.native_ui && (self.state.dirty || last_window_title.is_empty()) {
                 let title = self.contextual_title();
                 if title != last_window_title {
                     let _ = crate::tui::terminal::set_window_title(&title);

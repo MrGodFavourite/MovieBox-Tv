@@ -204,7 +204,29 @@ impl Resolve for FallbackResolver {
     }
 }
 
+fn shared_dns_resolver() -> Arc<FallbackResolver> {
+    static RESOLVER: std::sync::LazyLock<Arc<FallbackResolver>> =
+        std::sync::LazyLock::new(|| Arc::new(FallbackResolver::new()));
+    RESOLVER.clone()
+}
+
+pub fn shared_http_client() -> reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        build_http_client(|| http_client_builder_base().timeout(std::time::Duration::from_secs(15)))
+    });
+    CLIENT.clone()
+}
+
 pub fn http_client_builder_base() -> reqwest::ClientBuilder {
+    #[cfg(target_os = "android")]
+    const MAX_IDLE_PER_HOST: usize = 4;
+    #[cfg(target_os = "android")]
+    const IDLE_TIMEOUT_SECS: u64 = 45;
+    #[cfg(not(target_os = "android"))]
+    const MAX_IDLE_PER_HOST: usize = 8;
+    #[cfg(not(target_os = "android"))]
+    const IDLE_TIMEOUT_SECS: u64 = 90;
+
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
@@ -221,11 +243,11 @@ pub fn http_client_builder_base() -> reqwest::ClientBuilder {
                 attempt.follow()
             }
         }))
-        .dns_resolver(Arc::new(FallbackResolver::new()))
+        .dns_resolver(shared_dns_resolver())
         .tcp_nodelay(true)
         .tcp_keepalive(Some(std::time::Duration::from_secs(45)))
-        .pool_idle_timeout(Some(std::time::Duration::from_secs(90)))
-        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(IDLE_TIMEOUT_SECS)))
+        .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
         .connect_timeout(std::time::Duration::from_secs(15))
 }
 

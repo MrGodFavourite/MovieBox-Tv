@@ -10,6 +10,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -20,7 +21,7 @@ class AddonWebServer(
     private val onAddUrl: (String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newCachedThreadPool()
+    private var executor: ExecutorService? = null
     @Volatile
     private var running = false
     private var serverSocket: ServerSocket? = null
@@ -38,14 +39,20 @@ class AddonWebServer(
                 return null
             }
         }
+        val pool = Executors.newFixedThreadPool(4)
+        executor = pool
         serverSocket = socket
         port = socket.localPort
         running = true
-        executor.execute {
+        pool.execute {
             while (running) {
                 try {
                     val client = socket.accept()
-                    executor.execute { handleClient(client) }
+                    if (!pool.isShutdown) {
+                        pool.execute { handleClient(client) }
+                    } else {
+                        try { client.close() } catch (_: Exception) {}
+                    }
                 } catch (_: Exception) {
                     if (!running) break
                 }
@@ -62,7 +69,8 @@ class AddonWebServer(
         } catch (_: Exception) {
         }
         serverSocket = null
-        executor.shutdownNow()
+        executor?.shutdownNow()
+        executor = null
     }
 
     private fun readHeaderLine(input: BufferedInputStream): String? {

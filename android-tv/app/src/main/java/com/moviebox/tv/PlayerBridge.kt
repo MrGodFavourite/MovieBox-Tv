@@ -31,6 +31,10 @@ class PlayerBridge(
     private var playObserver: FileObserver? = null
     @Volatile
     private var activePlaybackStatePath: String? = null
+    @Volatile
+    private var keepAliveActive = false
+    @Volatile
+    private var lastLaunchAtMs = 0L
 
     fun writeOpenScript() {
         val script = File(filesDir, "open.sh")
@@ -131,22 +135,33 @@ class PlayerBridge(
         }
 
     private fun startKeepAlive() {
+        keepAliveActive = true
         try {
             val svc = Intent(activity, KeepAliveService::class.java)
             if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(svc) else activity.startService(svc)
         } catch (_: Exception) {
+            keepAliveActive = false
         }
     }
 
     fun stopKeepAlive() {
+        keepAliveActive = false
         try {
             activity.stopService(Intent(activity, KeepAliveService::class.java))
         } catch (_: Exception) {
         }
     }
 
+    /** Stops KeepAliveService once the user genuinely returns from an external player. */
+    fun onActivityResumed() {
+        if (keepAliveActive && System.currentTimeMillis() - lastLaunchAtMs > 1500L) {
+            stopKeepAlive()
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun launchPlayer(intent: Intent): Boolean {
+        lastLaunchAtMs = System.currentTimeMillis()
         startKeepAlive()
         return try {
             activity.startActivityForResult(intent, REQ_PLAY)
@@ -159,7 +174,12 @@ class PlayerBridge(
 
     fun onActivityResult(requestCode: Int, data: Intent?) {
         if (requestCode != REQ_PLAY) return
-        stopKeepAlive()
+        val elapsed = System.currentTimeMillis() - lastLaunchAtMs
+        // SingleTask players often fire an immediate empty RESULT_CANCELED while launching;
+        // keep KeepAliveService running until MainActivity.onResume() when the user returns.
+        if (data != null || elapsed > 1500L) {
+            stopKeepAlive()
+        }
         val statePath = activePlaybackStatePath
         activePlaybackStatePath = null
         if (data == null || statePath.isNullOrEmpty()) return

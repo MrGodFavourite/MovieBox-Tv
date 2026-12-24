@@ -876,7 +876,13 @@ fn sweep_cache_dir() {
         return;
     }
     const MAX_AGE_SECS: u64 = 31 * 24 * 60 * 60;
+    #[cfg(target_os = "android")]
+    const POSTER_MAX_FILES: usize = 150;
+    #[cfg(target_os = "android")]
+    const POSTER_MAX_BYTES: u64 = 40 * 1024 * 1024;
+    #[cfg(not(target_os = "android"))]
     const POSTER_MAX_FILES: usize = 500;
+    #[cfg(not(target_os = "android"))]
     const POSTER_MAX_BYTES: u64 = 200 * 1024 * 1024;
 
     let mut poster_files: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();

@@ -28,10 +28,7 @@ impl Default for MovieBoxService {
 
 impl MovieBoxService {
     pub fn new() -> Self {
-        let http_client = crate::net::http_client_builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .unwrap_or_default();
+        let http_client = crate::net::shared_http_client();
 
         Self {
             client: MovieBoxClient::new(),

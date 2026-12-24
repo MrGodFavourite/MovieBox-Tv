@@ -848,7 +848,7 @@ impl App {
     }
 
     pub(super) fn prefetch_visible_posters(&mut self) {
-        if !self.state.image_supported || self.state.search_results.is_empty() {
+        if self.state.native_ui || !self.state.image_supported || self.state.search_results.is_empty() {
             return;
         }
         let total = self.state.search_results.len();
@@ -874,7 +874,7 @@ impl App {
         &mut self,
         results: Vec<(String, Option<String>, ProviderKind)>,
     ) {
-        if !self.state.image_supported {
+        if self.state.native_ui || !self.state.image_supported {
             return;
         }
 

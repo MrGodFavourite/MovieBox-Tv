@@ -217,7 +217,7 @@ private fun Poster(source: String?, width: Int, height: Int, modifier: Modifier 
 @Composable
 private fun HomeScreen(ui: NativeUi, state: UiState) {
     val home = state.home ?: return
-    val rows = homeRows(home)
+    val rows = remember(home) { homeRows(home) }
     val cursor = ui.home
     val row = cursor.row.coerceAtMost(rows.size - 1)
 

@@ -13,16 +13,6 @@
     public java.lang.String getPath();
 }
 
-# Keep Live TV Moshi models and Kotlin reflection metadata for R8 release builds
--keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
--keep class kotlin.Metadata { *; }
--keep class com.moviebox.tv.livetv.UnifiedChannel { *; }
--keep class com.moviebox.tv.livetv.ClearKeyPair { *; }
--keep class com.moviebox.tv.livetv.FallbackChannelKey { *; }
--keep class com.moviebox.tv.livetv.CountryItem { *; }
--keep class com.moviebox.tv.livetv.ManishWorkerChannelItem { *; }
--keep class com.squareup.moshi.** { *; }
--dontwarn com.squareup.moshi.**
 
 # OkHttp / DoH optional platform integrations
 -dontwarn okhttp3.**

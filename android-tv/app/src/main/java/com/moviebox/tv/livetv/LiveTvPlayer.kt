@@ -293,6 +293,8 @@ fun UnifiedLiveTvPlayerDialog(
 
     DisposableEffect(Unit) {
         onDispose {
+            retryJob?.cancel()
+            retryJob = null
             if (!isTv) activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             updateSystemBars(false)
             exoPlayer.stop()

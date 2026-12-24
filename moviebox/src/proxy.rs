@@ -68,13 +68,57 @@ impl SegmentCache {
         false
     }
 
+    fn max_cache_bytes() -> usize {
+        static MAX_BYTES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+            if let Ok(raw) = std::env::var("MOVIEBOX_PROXY_MAX_CACHE_MB")
+                && let Ok(mb) = raw.trim().parse::<usize>()
+                && mb >= 4
+            {
+                return mb.saturating_mul(1024 * 1024);
+            }
+            #[cfg(target_os = "android")]
+            {
+                if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+                    for line in meminfo.lines() {
+                        if let Some(rest) = line.strip_prefix("MemTotal:") {
+                            if let Some(kb) = rest
+                                .split_whitespace()
+                                .next()
+                                .and_then(|s| s.parse::<u64>().ok())
+                            {
+                                let mb = kb / 1024;
+                                if mb <= 1536 {
+                                    return 16 * 1024 * 1024;
+                                } else if mb <= 2560 {
+                                    return 32 * 1024 * 1024;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            MAX_CACHED_SEGMENTS * MAX_SEGMENT_BYTES
+        });
+        *MAX_BYTES
+    }
+
     fn insert(&self, url: String, content_type: String, data: Arc<[u8]>) {
+        let budget = Self::max_cache_bytes();
+        if data.len() > budget {
+            return;
+        }
         if let Ok(mut lock) = self.completed.lock() {
             if lock.iter().any(|(u, _, _)| u == &url) {
                 return;
             }
-            if lock.len() >= MAX_CACHED_SEGMENTS {
-                lock.pop_front();
+            let mut used: usize = lock.iter().map(|(_, _, b)| b.len()).sum();
+            while (lock.len() >= MAX_CACHED_SEGMENTS || used.saturating_add(data.len()) > budget)
+                && !lock.is_empty()
+            {
+                if let Some((_, _, evicted)) = lock.pop_front() {
+                    used = used.saturating_sub(evicted.len());
+                }
             }
             lock.push_back((url, content_type, data));
         }

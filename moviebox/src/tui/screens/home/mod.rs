@@ -668,7 +668,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
 
         if !state.tv_config_popup
             && !state.addon_manager_popup
-            && !update_active
             && !state.show_settings_popup
             && !state.show_help
         {
@@ -681,7 +680,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
         if state.landing_deck_visible()
             && !state.tv_config_popup
             && !state.addon_manager_popup
-            && !update_active
             && !state.show_settings_popup
         {
             render_landing_deck(frame, vertical_chunks[rows.favorites], state, theme);
@@ -689,7 +687,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             && !state.tv_config_popup
             && !state.addon_manager_popup
             && !suggestions_open
-            && !update_active
             && !state.show_settings_popup
             && area.height >= 26
         {

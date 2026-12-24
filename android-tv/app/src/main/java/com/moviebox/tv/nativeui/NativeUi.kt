@@ -98,7 +98,7 @@ fun filterOptions(d: Details, kind: FilterKind, filter: StreamFilter): List<Filt
         FilterKind.SOURCE -> {
             val counts = linkedMapOf<String, Pair<String, Int>>()
             for (s in base) {
-                val name = s.addon.trim().ifEmpty { continue }
+                val name = s.addon.trim(); if (name.isEmpty()) continue
                 val key = name.lowercase(java.util.Locale.US)
                 val cur = counts[key]
                 counts[key] = (cur?.first ?: name) to ((cur?.second ?: 0) + 1)

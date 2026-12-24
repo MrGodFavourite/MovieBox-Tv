@@ -287,7 +287,14 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
         if (pageTarget != null && filteredChannels.isNotEmpty()) {
             pageTarget.coerceIn(0, filteredChannels.lastIndex)
         } else if (lastFocusedChannelKey != null) {
-            val idx = filteredChannels.indexOfFirst { channelIdentityKey(it) == lastFocusedChannelKey }
+            // Normally the last focused index still matches: avoid scanning
+            // every channel on each D-pad press.
+            val last = filteredChannels.getOrNull(lastFocusedIndex)
+            val idx = if (last != null && channelIdentityKey(last) == lastFocusedChannelKey) {
+                lastFocusedIndex
+            } else {
+                filteredChannels.indexOfFirst { channelIdentityKey(it) == lastFocusedChannelKey }
+            }
             if (idx >= 0) idx else 0
         } else {
             0

@@ -244,7 +244,8 @@ fun UnifiedLiveTvPlayerDialog(
                 2500,
                 4000
             )
-            .setPrioritizeTimeOverSizeThresholds(true)
+            // Low-RAM boxes keep the byte cap, so high-bitrate streams stay bounded.
+            .setPrioritizeTimeOverSizeThresholds(!lowRam)
             .build()
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)

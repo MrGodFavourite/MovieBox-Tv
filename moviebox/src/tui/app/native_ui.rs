@@ -8,12 +8,27 @@
 use super::App;
 use crate::providers::models::ProviderKind;
 use crate::tui::action::Action;
-use crate::tui::state::{DetailsPane, HomeDeckTab, HomeTopFocus, InputMode, Screen};
+use crate::tui::state::{
+    DetailsPane, HomeDeckTab, HomeTopFocus, InputMode, Screen, SettingsCategory,
+    settings_player_label,
+};
 use crate::tui::widgets::extract_nuvio_badges;
 use serde_json::{Value, json};
 
 const TRENDING_TAB: &str = "2";
 const MAX_ITEMS: usize = 120;
+
+fn row(label: &str, value: &str) -> Value {
+    json!({ "label": label, "value": value })
+}
+
+fn list(title: &str, rows: Vec<Value>, selected: Option<usize>) -> Value {
+    json!({ "kind": "list", "title": title, "rows": rows, "selected": selected.unwrap_or(0) })
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
 
 fn image_ref(id: &str, url: Option<&str>) -> Value {
     match crate::cache::find_cached_image_path(id) {
@@ -23,13 +38,189 @@ fn image_ref(id: &str, url: Option<&str>) -> Value {
 }
 
 impl App {
-    fn native_ui_visible(&self) -> bool {
+    pub(super) fn native_ui_visible(&self) -> bool {
         let s = &self.state;
+        // Text entry and Live TV stay in the terminal.
         !(s.is_tv_mode
-            || s.show_help
             || s.input_mode == InputMode::Editing
             || s.settings_download_dir_input.is_some()
-            || s.has_active_modal())
+            || (s.has_active_modal() && self.native_popup().is_none()))
+    }
+
+    /// Popups the native screens can draw themselves, so opening one does not
+    /// drop the user into the terminal. Keys still go to the terminal, so the
+    /// order here must match the priority in `handle_key`.
+    fn native_popup(&self) -> Option<Value> {
+        let s = &self.state;
+        if s.show_help {
+            return Some(self.native_help());
+        }
+        if s.show_provider_popup {
+            let rows = s
+                .available_providers()
+                .iter()
+                .map(|p| row(p.label(), ""))
+                .collect();
+            return Some(list("Provider", rows, s.provider_list_state.selected()));
+        }
+        if s.show_browse_popup {
+            let rows = if s.active_provider == ProviderKind::Addons {
+                crate::providers::addons::models::curated_catalog_presets(&s.installed_addons)
+                    .iter()
+                    .map(|target| row(&target.label, ""))
+                    .collect()
+            } else {
+                crate::tui::state::BrowsePreset::ALL
+                    .iter()
+                    .map(|preset| row(preset.label(), ""))
+                    .collect()
+            };
+            return Some(list("Browse", rows, s.browse_list_state.selected()));
+        }
+        if s.player_picker_popup {
+            let rows = s
+                .available_players
+                .iter()
+                .map(|k| row(k.label(), ""))
+                .collect();
+            return Some(list("Player", rows, s.player_picker_state.selected()));
+        }
+        if s.show_sources_popup {
+            let rows = ProviderKind::ENABLED
+                .iter()
+                .map(|p| row(p.label(), on_off(s.provider_enabled(*p))))
+                .collect();
+            return Some(list("Streaming Sources", rows, s.sources_list_state.selected()));
+        }
+        if s.show_theme_popup {
+            let rows = crate::tui::theme::AVAILABLE_THEMES
+                .iter()
+                .map(|name| row(name, ""))
+                .collect();
+            return Some(list("Theme", rows, s.theme_list_state.selected()));
+        }
+        if s.show_settings_popup {
+            // Typing a folder path needs the terminal and its keyboard.
+            if s.settings_download_dir_input.is_some() {
+                return None;
+            }
+            return Some(self.native_settings());
+        }
+        if s.addon_manager_popup {
+            // The core only reads these keys on Home, outside text entry.
+            if s.addon_input_active || s.active_screen != Screen::Home {
+                return None;
+            }
+            let mut rows: Vec<Value> = s
+                .installed_addons
+                .iter()
+                .map(|a| row(&a.name, on_off(a.enabled)))
+                .collect();
+            rows.push(row("Add addon URL", ""));
+            return Some(list("Addons", rows, Some(s.addon_manager_selected)));
+        }
+        if s.tv_config_popup {
+            return None;
+        }
+        if s.show_overview_modal {
+            if s.active_screen != Screen::Details {
+                return None;
+            }
+            return Some(json!({
+                "kind": "text",
+                "title": s.overview_modal_title,
+                "lines": s.overview_modal_content.lines().collect::<Vec<_>>(),
+            }));
+        }
+        if s.subtitle_popup || s.is_download_subtitle_popup {
+            let rows = s
+                .subtitle_list
+                .iter()
+                .map(|(name, _)| row(&crate::tui::text::format_subtitle_label(name), ""))
+                .collect();
+            return Some(list("Subtitles", rows, s.subtitle_list_state.selected()));
+        }
+        None
+    }
+
+    fn native_help(&self) -> Value {
+        let (left, right) =
+            crate::tui::screens::help::build_help_columns(&self.state, &self.theme);
+        let mut lines = vec![
+            "TV remote: OK selects, hold OK opens the menu, Back closes.".to_string(),
+            String::new(),
+        ];
+        for line in left.iter().chain(right.iter()) {
+            lines.push(line.spans.iter().map(|x| x.content.as_ref()).collect());
+        }
+        json!({ "kind": "text", "title": "Help", "lines": lines })
+    }
+
+    /// Same rows, in the same order, as `widgets/settings.rs`.
+    fn native_settings(&self) -> Value {
+        let s = &self.state;
+        let rows = match s.settings_category {
+            SettingsCategory::General => {
+                let player = s
+                    .default_player
+                    .as_deref()
+                    .filter(|k| !k.is_empty() && *k != "auto")
+                    .or_else(|| s.available_players.first().map(|p| p.config_key()));
+                let folder = s
+                    .download_dir
+                    .as_ref()
+                    .map(crate::logging::sanitize_path)
+                    .unwrap_or_else(|| {
+                        crate::logging::sanitize_path(crate::service::resolve_download_dir(None))
+                    });
+                let compat = if s.moviebox_extended_compat {
+                    "Extended"
+                } else {
+                    "Classic"
+                };
+                vec![
+                    row("Automatic Updates", on_off(s.auto_update)),
+                    row("Default Media Player", settings_player_label(player)),
+                    row("Download Folder", &folder),
+                    row("MovieBox Compatibility", compat),
+                ]
+            }
+            SettingsCategory::ContentModes => {
+                let enabled = ProviderKind::ENABLED
+                    .iter()
+                    .filter(|p| s.provider_enabled(**p))
+                    .count();
+                vec![
+                    row("Streaming Mode", on_off(s.streaming_enabled)),
+                    row("Streaming Sources", &format!("{enabled} Active")),
+                    row("Live TV Mode", on_off(s.tv_enabled)),
+                ]
+            }
+            SettingsCategory::Appearance => {
+                let theme = if s.active_theme_kind.is_empty() {
+                    "Mocha"
+                } else {
+                    s.active_theme_kind.as_str()
+                };
+                vec![row("Theme", theme)]
+            }
+            SettingsCategory::StorageInfo => vec![
+                row("Check for Updates", "Check"),
+                row("Re-check BDIX Network", "Run"),
+                row("Clear Disk Cache", "Purge"),
+                row("Clear Watch History", "Clear"),
+                row("GitHub Repository", "Open"),
+            ],
+        };
+        let tabs: Vec<&str> = SettingsCategory::ALL.iter().map(|c| c.title()).collect();
+        let tab = SettingsCategory::ALL
+            .iter()
+            .position(|c| *c == s.settings_category)
+            .unwrap_or(0);
+        let mut popup = list("Settings", rows, Some(s.settings_selected_row));
+        popup["tabs"] = json!(tabs);
+        popup["tab"] = json!(tab);
+        popup
     }
 
     /// Loads the trending row once whenever the home screen is empty.
@@ -76,10 +267,11 @@ impl App {
             "resolving": s.is_resolving_playback,
             "status": if s.status_timer > 0 { s.status_message.as_str() } else { "" },
             "note": note,
+            "popup": self.native_popup(),
+            // Whole percent only: speed and ETA changes would rewrite the file constantly.
             "download": s.download_progress.map(|p| json!({
-                "progress": p,
+                "progress": p.floor(),
                 "title": s.download_title,
-                "status": s.download_status,
             })),
         });
         if s.active_screen == Screen::Details {
@@ -365,6 +557,8 @@ impl App {
                 self.action_sender.send(Action::ToggleSettingsPopup).ok();
             }
             "addons" => {
+                // The addon list only takes remote keys on Home.
+                self.state.active_screen = Screen::Home;
                 self.action_sender.send(Action::ShowAddonManager).ok();
             }
             "favorites" => {

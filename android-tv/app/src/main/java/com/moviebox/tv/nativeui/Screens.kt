@@ -14,14 +14,18 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -40,10 +44,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -88,6 +92,7 @@ fun NativeRoot(ui: NativeUi) {
                 state.onDetails -> state.details?.let { DetailsScreen(ui, state, it) }
                 else -> HomeScreen(ui, state)
             }
+            state.popup?.let { PopupScreen(ui, it) }
             Banner(state)
         }
     }
@@ -112,6 +117,76 @@ private fun BoxScope.Banner(state: UiState) {
             .background(Color(0xF01C1C21))
             .padding(horizontal = 36.dp, vertical = 16.dp)
     )
+}
+
+@Composable
+private fun PopupScreen(ui: NativeUi, popup: Popup) {
+    Box(Modifier.fillMaxSize().background(Color(0xE6000000)), contentAlignment = Alignment.Center) {
+        Column(Modifier.width(1400.dp).panel(30).padding(40.dp)) {
+            Text(popup.title, color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(24.dp))
+            if (popup.tabs.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    popup.tabs.forEachIndexed { i, tab ->
+                        Text(tab, color = if (i == popup.tab) Color.Black else Color.White, fontSize = 28.sp,
+                            modifier = Modifier.panel(30, if (i == popup.tab) Color.White else Color(0xFF1C1C21))
+                                .padding(horizontal = 28.dp, vertical = 10.dp))
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+            if (popup.isText) PopupText(ui, popup.lines) else PopupList(popup)
+        }
+    }
+}
+
+@Composable
+private fun PopupList(popup: Popup) {
+    val selected = popup.selected.coerceIn(0, (popup.rows.size - 1).coerceAtLeast(0))
+    val list = rememberLazyListState()
+    LaunchedEffect(selected, popup.rows.size) {
+        if (popup.rows.isNotEmpty()) list.scrollToItem((selected - 3).coerceAtLeast(0))
+    }
+    LazyColumn(state = list, modifier = Modifier.heightIn(max = 800.dp)) {
+        itemsIndexed(popup.rows) { i, item ->
+            val on = i == selected
+            Row(
+                Modifier.fillMaxWidth()
+                    .panel(18, if (on) Color(0xFF0E3A46) else Color.Transparent,
+                        if (on) Cyan else Color.Transparent, 5)
+                    .padding(horizontal = 30.dp, vertical = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(item.label, color = Color.White, fontSize = 34.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (item.value.isNotEmpty()) {
+                    Spacer(Modifier.width(30.dp))
+                    Text(item.value, color = if (on) Cyan else Grey, fontSize = 31.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 700.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopupText(ui: NativeUi, lines: List<String>) {
+    val scroll = rememberScrollState()
+    val step = (150 * LocalDensity.current.density).toInt().coerceAtLeast(1)
+    val wanted = ui.popupScroll
+    LaunchedEffect(wanted) {
+        // Do not let extra Down presses pile up past the end.
+        val max = scroll.maxValue
+        if (max != Int.MAX_VALUE && wanted > (max + step - 1) / step) {
+            ui.popupScroll = (max + step - 1) / step
+        } else {
+            scroll.animateScrollTo(wanted * step)
+        }
+    }
+    Column(Modifier.fillMaxWidth().heightIn(max = 850.dp).verticalScroll(scroll)) {
+        lines.forEach { Text(it, color = Color(0xFFD4D4DA), fontSize = 30.sp, lineHeight = 44.sp) }
+    }
 }
 
 private fun Modifier.at(x: Int, y: Int) = offset(x = x.dp, y = y.dp)
@@ -190,8 +265,9 @@ private fun HomeScreen(ui: NativeUi, state: UiState) {
         )
     }
     val first = (row - 1).coerceAtLeast(0)
-    rows.getOrNull(first)?.let { CardRow(it, 279, cursor.cols[it.kind] ?: 0, row == first) }
-    rows.getOrNull(first + 1)?.let { CardRow(it, 925, cursor.cols[it.kind] ?: 0, row == first + 1) }
+    // Keyed by row kind so each row keeps its own scroll position when rows shift.
+    rows.getOrNull(first)?.let { key(it.kind) { CardRow(it, 279, cursor.cols[it.kind] ?: 0, row == first) } }
+    rows.getOrNull(first + 1)?.let { key(it.kind) { CardRow(it, 925, cursor.cols[it.kind] ?: 0, row == first + 1) } }
 
     val active = rows.getOrNull(row)
     val card = active?.cards?.getOrNull((cursor.cols[active.kind] ?: 0).coerceAtMost(active.cards.size - 1))
@@ -232,8 +308,8 @@ private fun Hint(key: String, label: String) {
 
 @Composable
 private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
-    val list = rememberLazyListState()
     val index = selected.coerceIn(0, data.cards.size - 1)
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = (index - 1).coerceAtLeast(0))
     LaunchedEffect(data.kind, index) { list.animateScrollToItem((index - 1).coerceAtLeast(0)) }
     Text(data.title, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.SemiBold,
         maxLines = 1, modifier = Modifier.at(130, y))
@@ -583,13 +659,21 @@ private fun icon(item: MenuItem): ImageVector = when (item) {
     MenuItem.SETTINGS -> Icons.Outlined.Settings
 }
 
+/** Dimmed posters behind the menu: one scrim is far cheaper than 24 translucent layers. */
+@Composable
+private fun MenuBackdrop(home: Home?) {
+    val images = remember(home) {
+        home?.let { h -> (h.results + h.continueWatching + h.favorites).mapNotNull { it.image }.take(24) }.orEmpty()
+    }
+    images.forEachIndexed { i, image ->
+        Poster(image, 257, 390, Modifier.at(109 + (i % 8) * 300, 350 + (i / 8) * 432))
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)))
+}
+
 @Composable
 private fun MenuScreen(state: UiState, m: MenuCursor) {
-    // Dimmed posters behind the menu.
-    val images = state.home?.let { h -> (h.results + h.continueWatching + h.favorites).mapNotNull { it.image } }.orEmpty()
-    images.take(24).forEachIndexed { i, image ->
-        Poster(image, 257, 390, Modifier.at(109 + (i % 8) * 300, 350 + (i / 8) * 432).alpha(0.18f))
-    }
+    MenuBackdrop(state.home)
 
     Column(Modifier.at(109, 210).size(596.dp, 1042.dp).panel(30).padding(horizontal = 46.dp)) {
         Row(Modifier.height(176.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -1,9 +1,11 @@
 package com.moviebox.tv.nativeui
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Snapshot written by the Rust core (moviebox/src/tui/app/native_ui.rs). */
+@Immutable
 data class Card(
     val title: String,
     val year: String,
@@ -17,6 +19,7 @@ data class Card(
     val episode: Int
 )
 
+@Immutable
 data class Stream(
     val index: Int,
     val resolution: Int,
@@ -30,6 +33,7 @@ data class Stream(
     val https: Boolean
 )
 
+@Immutable
 data class Home(
     val query: String,
     val title: String,
@@ -39,6 +43,7 @@ data class Home(
     val error: String?
 )
 
+@Immutable
 data class Details(
     val title: String,
     val year: String?,
@@ -61,6 +66,22 @@ data class Details(
     val error: String?
 )
 
+@Immutable
+data class PopupRow(val label: String, val value: String)
+
+/** A menu or text popup that the Rust core is waiting on. */
+@Immutable
+data class Popup(
+    val title: String,
+    val isText: Boolean,
+    val rows: List<PopupRow>,
+    val lines: List<String>,
+    val selected: Int,
+    val tabs: List<String>,
+    val tab: Int
+)
+
+@Immutable
 data class UiState(
     val visible: Boolean = false,
     val onDetails: Boolean = false,
@@ -71,7 +92,8 @@ data class UiState(
     val message: String? = null,
     val download: String? = null,
     val home: Home? = null,
-    val details: Details? = null
+    val details: Details? = null,
+    val popup: Popup? = null
 )
 
 private fun JSONObject.text(key: String): String? =
@@ -171,6 +193,21 @@ fun parseUiState(json: String): UiState {
         message = note ?: o.text("status"),
         download = download,
         home = home,
-        details = details
+        details = details,
+        popup = o.optJSONObject("popup")?.let { p ->
+            val rows = p.optJSONArray("rows")
+            Popup(
+                title = p.optString("title"),
+                isText = p.optString("kind") == "text",
+                rows = rows.map { i ->
+                    val r = rows!!.getJSONObject(i)
+                    PopupRow(r.optString("label"), r.optString("value"))
+                },
+                lines = p.strings("lines"),
+                selected = p.optInt("selected"),
+                tabs = p.strings("tabs"),
+                tab = p.optInt("tab")
+            )
+        }
     )
 }

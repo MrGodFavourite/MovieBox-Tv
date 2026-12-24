@@ -4,18 +4,22 @@ import android.app.Activity
 import android.os.Handler
 import android.view.KeyEvent
 import android.view.View
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import java.io.File
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class RowKind(val id: String) { CONTINUE("cw"), RESULTS("results"), FAVORITES("fav") }
 
+@Immutable
 data class HomeRow(val kind: RowKind, val title: String, val cards: List<Card>)
 
 /** Home focus. row = -1 is the top bar (col 0 = search, 1..4 = tabs). */
+@Immutable
 data class HomeCursor(val row: Int = 0, val cols: Map<RowKind, Int> = emptyMap(), val top: Int = 0)
 
 enum class Zone { BUTTONS, SEASONS, EPISODES, LANGUAGES, FILTERS, STREAMS }
@@ -26,6 +30,7 @@ enum class FilterKind(val label: String) {
     LANGUAGE("Language")
 }
 
+@Immutable
 data class StreamFilter(
     val source: String? = null,
     val quality: String? = null,
@@ -34,8 +39,10 @@ data class StreamFilter(
     val active: Boolean get() = source != null || quality != null || language != null
 }
 
+@Immutable
 data class FilterOption(val value: String?, val label: String, val count: Int)
 
+@Immutable
 data class DetailsCursor(
     val zone: Zone = Zone.BUTTONS,
     val index: Int = 0,
@@ -147,6 +154,7 @@ enum class MenuItem(val label: String) {
 
 enum class MenuArea { SIDE, TABS, KEYS }
 
+@Immutable
 data class MenuCursor(
     val area: MenuArea = MenuArea.SIDE,
     val side: Int = 0,
@@ -182,6 +190,7 @@ class NativeUi(
     val view: ComposeView,
     private val handler: Handler,
     private val io: ExecutorService,
+    private val onReady: () -> Unit,
     private val sendToTerminal: (String) -> Unit,
     private val onVisibility: (Boolean) -> Unit,
     private val onLiveTv: () -> Unit,
@@ -196,11 +205,14 @@ class NativeUi(
         private set
     var menu by mutableStateOf<MenuCursor?>(null)
         private set
+    /** Scroll position of a text popup, in steps. Lists are scrolled by the core. */
+    var popupScroll by mutableStateOf(0)
 
     private val files = activity.filesDir
     private var detailsTitle: String? = null
     private var previewTask: Runnable? = null
     private var okHeld = false
+    private var lastMoveAt = 0L
     private var okPressed = false
 
     val visible: Boolean get() = state.visible
@@ -211,16 +223,23 @@ class NativeUi(
         view.setContent { NativeRoot(this) }
     }
 
+    private val refreshQueued = AtomicBoolean(false)
+
     /** Reads and parses off the main thread so scrolling never stalls. */
     fun refresh() {
-        if (io.isShutdown) return
+        // One pending read is enough: it always picks up the newest file.
+        if (io.isShutdown || !refreshQueued.compareAndSet(false, true)) return
         io.execute {
+            refreshQueued.set(false)
             val next = try {
                 parseUiState(File(files, "ui.json").readText())
             } catch (_: Exception) {
                 return@execute
             }
-            handler.post { show(next) }
+            handler.post {
+                onReady()
+                show(next)
+            }
         }
     }
 
@@ -229,7 +248,11 @@ class NativeUi(
     private fun show(next: UiState) {
         if (activity.isFinishing || activity.isDestroyed) return
         val changed = next.visible != state.visible
+        if (next.popup?.title != state.popup?.title) popupScroll = 0
         state = next
+        // Opening a title again starts from a clean cursor and filter.
+        if (next.visible && !next.onDetails) detailsTitle = null
+        if (next.popup != null) menu = null
         next.details?.let {
             if (it.title != detailsTitle) {
                 detailsTitle = it.title
@@ -255,7 +278,7 @@ class NativeUi(
         }
     }
 
-    private fun command(line: String) {
+    fun command(line: String) {
         try {
             File(files, "ui-cmd.txt").appendText("$line\n")
             sendToTerminal("\u001b[24~") // F12: "read the command file"
@@ -274,6 +297,13 @@ class NativeUi(
         val isOk = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
             code == KeyEvent.KEYCODE_NUMPAD_ENTER
         val down = e.action == KeyEvent.ACTION_DOWN
+        // A held D-pad repeats faster than a slow box can redraw, so moves queue
+        // up and the highlight keeps running after release. Cap the repeat rate.
+        if (down && code in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (e.repeatCount > 0 && e.eventTime - lastMoveAt < 90) return true
+            lastMoveAt = e.eventTime
+        }
+        if (state.popup != null) return popupKey(code, isOk, down, e.repeatCount)
         if (isOk) {
             // Short press selects; long press opens the menu (same as before).
             // A release whose press happened before these screens appeared is ignored.
@@ -307,6 +337,35 @@ class NativeUi(
             else -> typed(e, down)
         }
         return handled
+    }
+
+    /** The core owns popup selection, so keys are passed straight through to it. */
+    private fun popupKey(code: Int, isOk: Boolean, down: Boolean, repeat: Int): Boolean {
+        val isText = state.popup?.isText == true
+        if (isOk) {
+            if (down && repeat == 0) {
+                okPressed = true
+            } else if (!down) {
+                // Text popups have nothing to select, so OK closes them.
+                if (okPressed) sendToTerminal(if (isText) "\u001b" else "\r")
+                okPressed = false
+            }
+            return true
+        }
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> if (down) {
+                if (isText) popupScroll = (popupScroll - 1).coerceAtLeast(0) else sendToTerminal("\u001b[A")
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (down) {
+                if (isText) popupScroll++ else sendToTerminal("\u001b[B")
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (down && !isText) sendToTerminal("\u001b[D")
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (down && !isText) sendToTerminal("\u001b[C")
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> if (!down) sendToTerminal("\u001b")
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_SEARCH -> Unit
+            else -> return false
+        }
+        return true
     }
 
     private fun typed(e: KeyEvent, down: Boolean): Boolean {

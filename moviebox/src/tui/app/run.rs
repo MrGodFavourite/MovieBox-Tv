@@ -150,7 +150,10 @@ impl App {
                     log::warn!("transient draw warning: {err}");
                 }
                 #[cfg(target_os = "android")]
-                if self.state.native_posters {
+                // Overlay posters are not shown under the native screens.
+                if self.state.native_posters
+                    && !(self.state.native_ui && self.native_ui_visible())
+                {
                     self.sync_native_posters();
                 }
                 if self.state.native_ui {

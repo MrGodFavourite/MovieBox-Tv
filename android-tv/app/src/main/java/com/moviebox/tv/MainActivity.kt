@@ -2,6 +2,7 @@ package com.moviebox.tv
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -11,6 +12,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.KeyEvent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -21,9 +23,13 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.ComposeView
+import coil.Coil
+import coil.ImageLoader
+import coil.memory.MemoryCache
 import com.moviebox.tv.nativeui.NativeUi
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
@@ -52,6 +58,12 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
 
     private val handler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    /** Screen updates have their own thread so slow jobs can never freeze the TV UI. */
+    private val uiExecutor = Executors.newSingleThreadExecutor()
+    private val netExecutor = Executors.newSingleThreadExecutor()
+    /** Covers the terminal until the native screens have their first state. */
+    private var splash: View? = null
+    private val hideSplashTask = Runnable { hideSplash() }
     private var session: TerminalSession? = null
     private var sessionDone = false
     private var textPx = 28
@@ -70,6 +82,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("moviebox", MODE_PRIVATE)
         palette = ThemePalette(this)
+        setUpImageLoader()
 
         val isTv = packageManager.hasSystemFeature("android.software.leanback") ||
             packageManager.hasSystemFeature("amazon.hardware.fire_tv")
@@ -142,7 +155,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         posters = PosterManager(this, posterOverlay, postersFile, handler, palette::dp, ::applyAmbientBackdrop)
         backup = BackupManager(filesDir, prefs, ::hasStorage, ioExecutor)
         player = PlayerBridge(this, filesDir, prefs, palette, handler, ioExecutor, ::send)
-        updater = UpdateManager(this, prefs, palette, handler, ioExecutor)
+        updater = UpdateManager(this, prefs, palette, handler, netExecutor)
         dialogs = DialogManager(
             activity = this,
             prefs = prefs,
@@ -151,14 +164,14 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
             getActiveProvider = { activeProvider },
             onSwitchProvider = { prov ->
                 activeProvider = prov
-                send("/provider $prov\r")
+                sendFromMenu("/provider $prov\r")
             },
             hasStorage = ::hasStorage,
             isKeyboardShown = { kbdShown },
             setKeyboardShown = { kbdShown = it },
             hideKeyboard = ::hideKeyboard,
             refocusTerminal = { terminalView.requestFocus() },
-            send = ::send,
+            send = ::sendFromMenu,
             onPickPlayer = { player.pickPlayer(null) },
             onAdjustTextSize = { delta -> setTextSize(textPx + delta) },
             onRestartSession = { restartSession() },
@@ -199,13 +212,25 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
                 activity = this,
                 view = compose,
                 handler = handler,
-                io = ioExecutor,
+                io = uiExecutor,
+                onReady = ::hideSplash,
                 sendToTerminal = ::send,
                 onVisibility = ::onNativeVisibility,
                 onLiveTv = ::openLiveTv,
                 onSettings = { dialogs.showMenu() },
                 onExit = ::confirmExit
             )
+            val cover = TextView(this).apply {
+                text = "MOVIEBOX\n\nStarting\u2026"
+                gravity = Gravity.CENTER
+                textSize = 24f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.BLACK)
+                visibility = View.GONE
+            }
+            frame.addView(cover, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            splash = cover
+            showSplash()
         }
         setContentView(frame)
 
@@ -242,6 +267,18 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         }
     }
 
+    /** A smaller poster cache than Coil's default, to suit low-memory TV boxes. */
+    private fun setUpImageLoader() {
+        val app = applicationContext
+        Coil.setImageLoader(
+            ImageLoader.Builder(app)
+                .memoryCache { MemoryCache.Builder(app).maxSizePercent(0.15).build() }
+                .allowRgb565(true)
+                .respectCacheHeaders(false)
+                .build()
+        )
+    }
+
     private fun applyAmbientBackdrop(rgbColor: Int?) {
         if (!::ambientBackdrop.isInitialized) return
         if (rgbColor == null) {
@@ -255,6 +292,19 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
             intArrayOf(topTint, Color.TRANSPARENT)
         )
         ambientBackdrop.visibility = View.VISIBLE
+    }
+
+    private fun showSplash() {
+        val cover = splash ?: return
+        cover.visibility = View.VISIBLE
+        handler.removeCallbacks(hideSplashTask)
+        // Fallback: if no state ever arrives, reveal the terminal so errors can be read.
+        handler.postDelayed(hideSplashTask, 10_000L)
+    }
+
+    private fun hideSplash() {
+        handler.removeCallbacks(hideSplashTask)
+        splash?.visibility = View.GONE
     }
 
     /** The terminal keeps focus underneath; alpha 0 means it is not painted. */
@@ -281,6 +331,21 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
 
     private fun send(s: String) {
         session?.write(s)
+    }
+
+    /**
+     * Menu entries and the Type box send whole lines. With the native screens they
+     * go through the command file: typed into the terminal they would flash it,
+     * or run as single-key shortcuts.
+     */
+    private fun sendFromMenu(s: String) {
+        val native = nativeUi
+        val isLine = s.length > 1 && s.endsWith("\r") && !s.startsWith("\u001b")
+        if (native != null && isLine && (s.startsWith("/") || native.visible)) {
+            native.command("search " + s.dropLast(1))
+        } else {
+            send(s)
+        }
     }
 
     private fun openLiveTv() {
@@ -338,12 +403,15 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (::posters.isInitialized) posters.onTrimMemory(level)
+        // Frees poster memory for the video player; the disk cache reloads them.
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) Coil.imageLoader(this).memoryCache?.clear()
     }
 
     private fun restartSession(restore: Boolean = false) {
         posters.clearAll()
         postersFile.delete()
         nativeUi?.hide()
+        showSplash()
         File(filesDir, "ui.json").delete()
         File(filesDir, "ui-cmd.txt").delete()
         // Clear first, so the old session's exit is not treated as a crash.
@@ -401,7 +469,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
 
     private fun runMovieBoxSelfTest() {
         Toast.makeText(this, "Running MovieBox self-test...", Toast.LENGTH_SHORT).show()
-        ioExecutor.execute {
+        kotlin.concurrent.thread {
             val bin = File(applicationInfo.nativeLibraryDir, "libmoviebox.so").absolutePath
             val output = try {
                 val pb = ProcessBuilder(bin, "--moviebox-self-test")
@@ -414,10 +482,22 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
                 env["MOVIEBOX_CACHE_DIR"] = File(cacheDir, "moviebox").absolutePath
                 pb.redirectErrorStream(true)
                 val proc = pb.start()
-                val finished = proc.waitFor(45, TimeUnit.SECONDS)
-                val text = proc.inputStream.bufferedReader().use { it.readText() }.trim()
-                if (!finished) {
-                    proc.destroyForcibly()
+                var timedOut = false
+                val killer = Runnable {
+                    timedOut = true
+                    proc.destroy()
+                }
+                handler.postDelayed(killer, 45_000L)
+                // Read while the process runs: a full pipe would otherwise block it forever.
+                val collected = StringBuilder()
+                try {
+                    proc.inputStream.bufferedReader().forEachLine { collected.appendLine(it) }
+                } catch (_: Exception) {
+                }
+                proc.waitFor()
+                handler.removeCallbacks(killer)
+                val text = collected.toString().trim()
+                if (timedOut) {
                     (if (text.isNotEmpty()) "$text\n\n" else "") + "Timed out after 45 seconds."
                 } else if (text.isNotEmpty()) {
                     text
@@ -513,8 +593,14 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         handleBack()
     }
 
+    private fun swallowDuringSplash(e: KeyEvent): Boolean =
+        splash?.visibility == View.VISIBLE &&
+            (e.keyCode == KeyEvent.KEYCODE_ENTER || e.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                e.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER)
+
     override fun dispatchKeyEvent(e: KeyEvent): Boolean =
-        if (nativeUi?.onKey(e) == true) true
+        if (swallowDuringSplash(e)) true
+        else if (nativeUi?.onKey(e) == true) true
         else if (::input.isInitialized && input.dispatchKeyEvent(e)) true else super.dispatchKeyEvent(e)
 
     override fun onDestroy() {
@@ -529,6 +615,8 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
             player.stopObserver()
             player.stopKeepAlive()
         }
+        uiExecutor.shutdownNow()
+        netExecutor.shutdownNow()
         if (isFinishing) {
             if (::posters.isInitialized) posters.shutdown()
             if (::backup.isInitialized) backup.backupAsync()
@@ -645,6 +733,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
     override fun onSessionFinished(finishedSession: TerminalSession) {
         if (finishedSession !== session) return
         nativeUi?.hide()
+        hideSplash()
         posters.clearAll()
         sessionDone = true
         if (finishedSession.exitStatus == 0) {

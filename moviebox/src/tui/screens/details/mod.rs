@@ -1130,7 +1130,11 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             )
         };
 
-        let header = Row::new(header_cells).style(header_style).bottom_margin(0);
+        let inner_preview_h = streams_area.height.saturating_sub(2);
+        let header_gap = if inner_preview_h >= 12 { 1 } else { 0 };
+        let header = Row::new(header_cells)
+            .style(header_style)
+            .bottom_margin(header_gap);
 
         let moviebox_dub_lang = details
             .dubs
@@ -1313,28 +1317,66 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             } else {
                 theme.teal
             };
+            let framed_card = inner_preview_h >= 10 && !state.basic_terminal;
             let mut lines = Vec::with_capacity(2);
             if !badge_spans.is_empty() {
-                lines.push(Line::from(badge_spans));
+                let mut badge_line = Vec::with_capacity(badge_spans.len() + 1);
+                if framed_card {
+                    badge_line.push(Span::raw(" "));
+                }
+                badge_line.extend(badge_spans);
+                lines.push(Line::from(badge_line));
             }
-            lines.push(Line::from(vec![
-                Span::styled(format!("[{upload_by}] "), tag_style),
-                Span::styled(name_display, detail_style),
-            ]));
-            Paragraph::new(lines).wrap(Wrap { trim: true })
+            let mut source_line = Vec::with_capacity(3);
+            if framed_card {
+                source_line.push(Span::raw(" "));
+            }
+            source_line.push(Span::styled(format!("[{upload_by}] "), tag_style));
+            source_line.push(Span::styled(name_display, detail_style));
+            lines.push(Line::from(source_line));
+
+            let para = Paragraph::new(lines).wrap(Wrap { trim: true });
+            if framed_card {
+                let card_border = if modal_active {
+                    theme.muted
+                } else {
+                    theme.surface1
+                };
+                para.block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(ratatui::widgets::BorderType::Rounded)
+                        .border_style(card_border),
+                )
+            } else {
+                para
+            }
         });
 
         let inner = streams_block.inner(streams_area);
         frame.render_widget(streams_block, streams_area);
 
+        let show_addon_gap = show_addon_bar && inner.height >= 13;
+        let framed_detail_card =
+            selected_detail_paragraph.is_some() && inner.height >= 10 && !state.basic_terminal;
+        let show_detail_strip = selected_detail_paragraph.is_some() && inner.height >= 7;
+
         let mut vertical_constraints = Vec::new();
         if show_addon_bar {
             vertical_constraints.push(Constraint::Length(1));
         }
+        if show_addon_gap {
+            vertical_constraints.push(Constraint::Length(1));
+        }
         vertical_constraints.push(Constraint::Min(3));
-        let show_detail_strip = selected_detail_paragraph.is_some() && inner.height >= 7;
         if show_detail_strip {
-            let strip_height = if inner.height >= 9 { 3 } else { 2 };
+            let strip_height = if framed_detail_card {
+                4
+            } else if inner.height >= 9 {
+                3
+            } else {
+                2
+            };
             vertical_constraints.push(Constraint::Length(strip_height));
         }
 
@@ -1349,10 +1391,15 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                 layout_addon_filter_pills(state, inner_chunks[chunk_idx], theme, modal_active);
             frame.render_widget(Paragraph::new(filter_line), inner_chunks[chunk_idx]);
             chunk_idx += 1;
+            if show_addon_gap {
+                chunk_idx += 1;
+            }
         }
 
+        let col_gap = if inner.width >= 72 { 2 } else { 1 };
         let streams_table = Table::new(table_rows, widths)
             .header(header)
+            .column_spacing(col_gap)
             .row_highlight_style(streams_highlight_style)
             .highlight_symbol(streams_highlight_symbol);
         frame.render_stateful_widget(

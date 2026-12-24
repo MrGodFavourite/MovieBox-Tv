@@ -179,17 +179,22 @@ impl App {
         let streams: Vec<Value> = s
             .visible_resources()
             .iter()
-            .take(MAX_ITEMS)
-            .map(|r| {
+            .enumerate()
+            .map(|(idx, r)| {
                 let badges = extract_nuvio_badges(r);
+                let server = r.source_label();
+                let addon = crate::providers::addons::extract_addon_name_from_label(server);
+                let addon = if addon.is_empty() { server } else { addon };
                 json!({
+                    "index": idx,
                     "resolution": badges.resolution,
                     "codec": badges.codec,
                     "source": badges.source,
                     "hdr": badges.hdr,
                     "language": badges.language,
                     "size": r.size_bytes,
-                    "server": r.source_label(),
+                    "server": server,
+                    "addon": addon,
                     "https": r.direct_url().is_some_and(|u| u.starts_with("https://")),
                 })
             })

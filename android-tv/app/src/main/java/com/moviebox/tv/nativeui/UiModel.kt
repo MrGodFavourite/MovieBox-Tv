@@ -18,6 +18,7 @@ data class Card(
 )
 
 data class Stream(
+    val index: Int,
     val resolution: Int,
     val codec: String?,
     val source: String?,
@@ -25,6 +26,7 @@ data class Stream(
     val language: String?,
     val size: Long,
     val server: String,
+    val addon: String,
     val https: Boolean
 )
 
@@ -135,14 +137,18 @@ fun parseUiState(json: String): UiState {
             languageIndex = d.optInt("languageIndex"),
             streams = a.map { i ->
                 val s = a!!.getJSONObject(i)
+                val server = s.optString("server")
+                val addon = s.text("addon") ?: server.substringBefore(" · ").trim().ifEmpty { server }
                 Stream(
+                    index = s.optInt("index", i),
                     resolution = s.optInt("resolution"),
                     codec = s.text("codec"),
                     source = s.text("source"),
                     hdr = s.text("hdr"),
                     language = s.text("language"),
                     size = s.optLong("size"),
-                    server = s.optString("server"),
+                    server = server,
+                    addon = addon,
                     https = s.optBoolean("https")
                 )
             },

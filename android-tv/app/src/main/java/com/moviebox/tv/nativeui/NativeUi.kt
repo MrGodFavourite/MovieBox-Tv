@@ -18,9 +18,127 @@ data class HomeRow(val kind: RowKind, val title: String, val cards: List<Card>)
 /** Home focus. row = -1 is the top bar (col 0 = search, 1..4 = tabs). */
 data class HomeCursor(val row: Int = 0, val cols: Map<RowKind, Int> = emptyMap(), val top: Int = 0)
 
-enum class Zone { BUTTONS, SEASONS, EPISODES, LANGUAGES, STREAMS }
+enum class Zone { BUTTONS, SEASONS, EPISODES, LANGUAGES, FILTERS, STREAMS }
 
-data class DetailsCursor(val zone: Zone = Zone.BUTTONS, val index: Int = 0, val stream: Int = 0)
+enum class FilterKind(val label: String) {
+    SOURCE("Source"),
+    QUALITY("Quality"),
+    LANGUAGE("Language")
+}
+
+data class StreamFilter(
+    val source: String? = null,
+    val quality: String? = null,
+    val language: String? = null
+) {
+    val active: Boolean get() = source != null || quality != null || language != null
+}
+
+data class FilterOption(val value: String?, val label: String, val count: Int)
+
+data class DetailsCursor(
+    val zone: Zone = Zone.BUTTONS,
+    val index: Int = 0,
+    val stream: Int = 0,
+    val filter: StreamFilter = StreamFilter(),
+    val openFilter: FilterKind? = null,
+    val optionIndex: Int = 0
+)
+
+fun qualityBucket(resolution: Int): String = when {
+    resolution >= 2160 -> "4K UHD"
+    resolution > 0 -> "${resolution}p"
+    else -> "Auto"
+}
+
+private fun qualityRank(label: String): Int = when (label) {
+    "4K UHD" -> 2160
+    "Auto" -> 0
+    else -> label.removeSuffix("p").toIntOrNull() ?: 1
+}
+
+fun streamLanguages(s: Stream): List<String> =
+    s.language
+        ?.split(',', '/', '|', '+')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.distinctBy { it.lowercase(java.util.Locale.US) }
+        .orEmpty()
+
+fun streamMatchesFilter(
+    s: Stream,
+    filter: StreamFilter,
+    ignore: FilterKind? = null
+): Boolean {
+    if (ignore != FilterKind.SOURCE && filter.source != null &&
+        !s.addon.equals(filter.source, ignoreCase = true)
+    ) {
+        return false
+    }
+    if (ignore != FilterKind.QUALITY && filter.quality != null &&
+        qualityBucket(s.resolution) != filter.quality
+    ) {
+        return false
+    }
+    if (ignore != FilterKind.LANGUAGE && filter.language != null &&
+        streamLanguages(s).none { it.equals(filter.language, ignoreCase = true) }
+    ) {
+        return false
+    }
+    return true
+}
+
+fun filteredStreams(d: Details, filter: StreamFilter): List<Stream> =
+    if (!filter.active) d.streams else d.streams.filter { streamMatchesFilter(it, filter) }
+
+fun filterOptions(d: Details, kind: FilterKind, filter: StreamFilter): List<FilterOption> {
+    val base = d.streams.filter { streamMatchesFilter(it, filter, ignore = kind) }
+    val options = mutableListOf(FilterOption(null, "All", base.size))
+    when (kind) {
+        FilterKind.SOURCE -> {
+            val counts = linkedMapOf<String, Pair<String, Int>>()
+            for (s in base) {
+                val name = s.addon.trim().ifEmpty { continue }
+                val key = name.lowercase(java.util.Locale.US)
+                val cur = counts[key]
+                counts[key] = (cur?.first ?: name) to ((cur?.second ?: 0) + 1)
+            }
+            counts.values
+                .sortedWith(
+                    compareByDescending<Pair<String, Int>> { it.second }
+                        .thenBy { it.first.lowercase(java.util.Locale.US) }
+                )
+                .forEach { (name, count) -> options.add(FilterOption(name, name, count)) }
+        }
+        FilterKind.QUALITY -> {
+            val counts = linkedMapOf<String, Int>()
+            for (s in base) {
+                val q = qualityBucket(s.resolution)
+                counts[q] = (counts[q] ?: 0) + 1
+            }
+            counts.entries
+                .sortedByDescending { qualityRank(it.key) }
+                .forEach { (q, count) -> options.add(FilterOption(q, q, count)) }
+        }
+        FilterKind.LANGUAGE -> {
+            val counts = linkedMapOf<String, Pair<String, Int>>()
+            for (s in base) {
+                for (lang in streamLanguages(s)) {
+                    val key = lang.lowercase(java.util.Locale.US)
+                    val cur = counts[key]
+                    counts[key] = (cur?.first ?: lang) to ((cur?.second ?: 0) + 1)
+                }
+            }
+            counts.values
+                .sortedWith(
+                    compareByDescending<Pair<String, Int>> { it.second }
+                        .thenBy { it.first.lowercase(java.util.Locale.US) }
+                )
+                .forEach { (lang, count) -> options.add(FilterOption(lang, lang, count)) }
+        }
+    }
+    return options
+}
 
 enum class MenuItem(val label: String) {
     SEARCH("Search"), BROWSE("Browse"), FAVORITE("Favorite / Unfavorite"), DOWNLOAD("Download"),
@@ -116,8 +234,18 @@ class NativeUi(
             if (it.title != detailsTitle) {
                 detailsTitle = it.title
                 details = DetailsCursor(stream = it.streamIndex)
-            } else if (it.streams.isNotEmpty() && details.stream >= it.streams.size) {
-                details = details.copy(stream = 0)
+            } else {
+                val visibleCount = filteredStreams(it, details.filter).size
+                if (visibleCount > 0 && details.stream >= visibleCount) {
+                    details = details.copy(stream = 0)
+                } else if (visibleCount == 0 && details.zone == Zone.STREAMS) {
+                    details = details.copy(
+                        zone = if (it.streams.isNotEmpty()) Zone.FILTERS else Zone.BUTTONS,
+                        index = 0,
+                        stream = 0,
+                        openFilter = null
+                    )
+                }
             }
         }
         if (!next.visible) menu = null
@@ -197,6 +325,9 @@ class NativeUi(
         val h = state.home
         when {
             menu != null -> menu = null
+            state.onDetails && details.openFilter != null -> {
+                details = details.copy(openFilter = null)
+            }
             state.onDetails -> sendToTerminal("\u001b")
             h != null && h.query.isNotEmpty() -> command("home")
             else -> onExit()
@@ -244,20 +375,34 @@ class NativeUi(
         if (d.series && d.seasons.isNotEmpty()) add(Zone.SEASONS)
         if (d.series && d.episodes.isNotEmpty()) add(Zone.EPISODES)
         if (d.languages.size > 1) add(Zone.LANGUAGES)
-        if (d.streams.isNotEmpty()) add(Zone.STREAMS)
+        if (d.streams.isNotEmpty()) add(Zone.FILTERS)
+        if (filteredStreams(d, details.filter).isNotEmpty()) add(Zone.STREAMS)
     }
 
     private fun moveDetails(dx: Int, dy: Int) {
         val d = state.details ?: return
+        val open = details.openFilter
+        if (open != null) {
+            if (dx != 0) {
+                val options = filterOptions(d, open, details.filter)
+                val maxIdx = (options.size - 1).coerceAtLeast(0)
+                details = details.copy(optionIndex = (details.optionIndex + dx).coerceIn(0, maxIdx))
+                return
+            }
+            if (dy != 0) {
+                details = details.copy(openFilter = null)
+            }
+        }
         val zones = zones(d)
         val zone = if (details.zone in zones) details.zone else Zone.BUTTONS
+        val visibleStreams = filteredStreams(d, details.filter)
         if (zone == Zone.STREAMS && dy != 0) {
             val next = details.stream + dy
-            if (next >= 0 && next < d.streams.size) {
+            if (next >= 0 && next < visibleStreams.size) {
                 details = details.copy(zone = zone, stream = next)
                 return
             }
-            if (next >= d.streams.size) return
+            if (next >= visibleStreams.size) return
         }
         if (dy != 0) {
             val next = zones[(zones.indexOf(zone) + dy).coerceIn(0, zones.size - 1)]
@@ -265,18 +410,23 @@ class NativeUi(
                 Zone.SEASONS -> d.seasonIndex
                 Zone.EPISODES -> d.episodeIndex
                 Zone.LANGUAGES -> d.languageIndex
+                Zone.FILTERS -> 0
                 else -> 0
             }
-            if (next != zone) details = details.copy(zone = next, index = index)
+            if (next != zone) details = details.copy(zone = next, index = index, openFilter = null)
         } else if (dx != 0 && zone != Zone.STREAMS) {
             val count = when (zone) {
                 Zone.BUTTONS -> 4
                 Zone.SEASONS -> d.seasons.size
                 Zone.EPISODES -> d.episodes.size
                 Zone.LANGUAGES -> d.languages.size
+                Zone.FILTERS -> if (details.filter.active) 4 else 3
                 Zone.STREAMS -> 1
             }
-            details = details.copy(zone = zone, index = (details.index + dx).coerceIn(0, count - 1))
+            details = details.copy(
+                zone = zone,
+                index = (details.index + dx).coerceIn(0, (count - 1).coerceAtLeast(0))
+            )
         }
     }
 
@@ -330,17 +480,64 @@ class NativeUi(
 
     private fun selectDetails() {
         val d = state.details ?: return
+        val visibleStreams = filteredStreams(d, details.filter)
+        val activeStream = visibleStreams.getOrNull(details.stream)
         when (details.zone) {
             Zone.BUTTONS -> when (details.index) {
-                0 -> if (d.streams.isNotEmpty()) command("play ${details.stream}")
+                0 -> activeStream?.let { command("play ${it.index}") }
                 1 -> command("favorite")
-                2 -> if (d.streams.isNotEmpty()) command("download ${details.stream}")
-                else -> if (d.streams.isNotEmpty()) details = details.copy(zone = Zone.STREAMS)
+                2 -> activeStream?.let { command("download ${it.index}") }
+                else -> {
+                    if (visibleStreams.isNotEmpty()) {
+                        details = details.copy(zone = Zone.STREAMS, openFilter = null)
+                    } else if (d.streams.isNotEmpty()) {
+                        details = details.copy(zone = Zone.FILTERS, index = 0, openFilter = null)
+                    }
+                }
             }
             Zone.SEASONS -> command("season ${details.index}")
             Zone.EPISODES -> command("episode ${details.index}")
             Zone.LANGUAGES -> command("language ${details.index}")
-            Zone.STREAMS -> command("play ${details.stream}")
+            Zone.FILTERS -> {
+                val open = details.openFilter
+                if (open != null) {
+                    val options = filterOptions(d, open, details.filter)
+                    val chosen = options.getOrNull(details.optionIndex)?.value
+                    val nextFilter = when (open) {
+                        FilterKind.SOURCE -> details.filter.copy(source = chosen)
+                        FilterKind.QUALITY -> details.filter.copy(quality = chosen)
+                        FilterKind.LANGUAGE -> details.filter.copy(language = chosen)
+                    }
+                    details = details.copy(
+                        filter = nextFilter,
+                        openFilter = null,
+                        optionIndex = 0,
+                        stream = 0
+                    )
+                } else if (details.index == 3 && details.filter.active) {
+                    details = details.copy(
+                        filter = StreamFilter(),
+                        index = 0,
+                        stream = 0,
+                        openFilter = null,
+                        optionIndex = 0
+                    )
+                } else {
+                    val kind = FilterKind.entries.getOrNull(details.index) ?: return
+                    val options = filterOptions(d, kind, details.filter)
+                    val currentVal = when (kind) {
+                        FilterKind.SOURCE -> details.filter.source
+                        FilterKind.QUALITY -> details.filter.quality
+                        FilterKind.LANGUAGE -> details.filter.language
+                    }
+                    val currentIdx = options.indexOfFirst {
+                        (it.value == null && currentVal == null) ||
+                            (it.value != null && currentVal != null && it.value.equals(currentVal, ignoreCase = true))
+                    }.coerceAtLeast(0)
+                    details = details.copy(openFilter = kind, optionIndex = currentIdx)
+                }
+            }
+            Zone.STREAMS -> activeStream?.let { command("play ${it.index}") }
         }
     }
 
@@ -383,8 +580,13 @@ class NativeUi(
                     MenuItem.BROWSE -> command("browse")
                     MenuItem.FAVORITE -> toggleFavorite()
                     MenuItem.DOWNLOAD -> {
-                        if (state.onDetails) command("download ${details.stream}")
-                        else focusedCard()?.let { command("open $it") }
+                        if (state.onDetails) {
+                            state.details?.let { d ->
+                                filteredStreams(d, details.filter).getOrNull(details.stream)
+                            }?.let { command("download ${it.index}") }
+                        } else {
+                            focusedCard()?.let { command("open $it") }
+                        }
                     }
                     MenuItem.HISTORY -> command("search /history")
                     MenuItem.LIVE_TV -> onLiveTv()

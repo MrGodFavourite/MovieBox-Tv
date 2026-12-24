@@ -370,47 +370,174 @@ private fun Picker(labels: List<String>, current: Int, cursor: DetailsCursor, zo
 
 @Composable
 private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
+    val visibleStreams = remember(d.streams, cursor.filter) { filteredStreams(d, cursor.filter) }
     val list = rememberLazyListState()
-    val selected = cursor.stream.coerceIn(0, (d.streams.size - 1).coerceAtLeast(0))
-    LaunchedEffect(selected) { list.animateScrollToItem((selected - 1).coerceAtLeast(0)) }
+    val selected = cursor.stream.coerceIn(0, (visibleStreams.size - 1).coerceAtLeast(0))
+    LaunchedEffect(selected, visibleStreams.size) {
+        if (visibleStreams.isNotEmpty()) {
+            list.animateScrollToItem((selected - 1).coerceAtLeast(0))
+        }
+    }
     Column(Modifier.at(752, y).size(1716.dp, (1340 - y).dp).panel(30, Color(0xFF101014), Color(0xFF222228))
-        .padding(horizontal = 34.dp, vertical = 30.dp)) {
+        .padding(horizontal = 34.dp, vertical = 22.dp)) {
         val header = when {
+            d.streams.isNotEmpty() && cursor.filter.active ->
+                "STREAM SELECTOR — ${visibleStreams.size} OF ${d.streams.size} SOURCES"
             d.streams.isNotEmpty() -> "STREAM SELECTOR — ${d.streams.size} SOURCES AVAILABLE"
             d.fetching -> "STREAM SELECTOR — LOADING SOURCES…"
             else -> d.error ?: "STREAM SELECTOR — NO SOURCES YET"
         }
-        Text(header, color = Grey, fontSize = 29.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        Spacer(Modifier.height(16.dp))
-        LazyColumn(state = list) {
-            itemsIndexed(d.streams) { i, s ->
-                val on = i == selected
-                val focused = on && cursor.zone == Zone.STREAMS
-                Row(
-                    Modifier.fillMaxWidth().height(93.dp)
-                        .panel(18, if (on) Color(0xFF0C1A20) else Color.Transparent,
-                            if (on) Cyan else Color.Transparent, if (focused) 6 else 3)
-                        .padding(horizontal = 26.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val res = resolutionLabel(s.resolution)
-                    Text("Stream #%02d • %s".format(i + 1, res), color = Color.White, fontSize = 31.sp,
-                        maxLines = 1, modifier = Modifier.width(386.dp))
-                    Text(sizeLabel(s.size), color = Grey, fontSize = 31.sp, maxLines = 1, modifier = Modifier.width(176.dp))
-                    Row(Modifier.width(720.dp), horizontalArrangement = Arrangement.spacedBy(17.dp)) {
-                        if (s.resolution > 0) Chip(if (s.resolution >= 2160) "4K" else res, Color(0xFF0E5A6B))
-                        s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
-                        s.source?.let { Chip(it, Color(0xFF17406F)) }
-                        s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
-                        s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
-                        if (s.https) Chip("HTTPS", Color(0xFF14653A))
+        Text(header, color = Grey, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (d.streams.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            StreamFilterBar(d, cursor)
+        }
+        Spacer(Modifier.height(12.dp))
+        if (d.streams.isNotEmpty() && visibleStreams.isEmpty()) {
+            Text(
+                "No streams match the active filters — select Reset or change a filter.",
+                color = Grey,
+                fontSize = 28.sp,
+                modifier = Modifier.padding(top = 24.dp)
+            )
+        } else {
+            LazyColumn(state = list) {
+                itemsIndexed(visibleStreams) { i, s ->
+                    val on = i == selected
+                    val focused = on && cursor.zone == Zone.STREAMS
+                    Row(
+                        Modifier.fillMaxWidth().height(84.dp)
+                            .panel(18, if (on) Color(0xFF0C1A20) else Color.Transparent,
+                                if (on) Cyan else Color.Transparent, if (focused) 6 else 3)
+                            .padding(horizontal = 26.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val res = resolutionLabel(s.resolution)
+                        Text("Stream #%02d • %s".format(i + 1, res), color = Color.White, fontSize = 30.sp,
+                            maxLines = 1, modifier = Modifier.width(386.dp))
+                        Text(sizeLabel(s.size), color = Grey, fontSize = 30.sp, maxLines = 1, modifier = Modifier.width(176.dp))
+                        Row(Modifier.width(720.dp), horizontalArrangement = Arrangement.spacedBy(17.dp)) {
+                            if (s.resolution > 0) Chip(if (s.resolution >= 2160) "4K" else res, Color(0xFF0E5A6B))
+                            s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
+                            s.source?.let { Chip(it, Color(0xFF17406F)) }
+                            s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
+                            s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
+                            if (s.https) Chip("HTTPS", Color(0xFF14653A))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        val rate = bitrate(s.size, d.duration)
+                        Text(listOfNotNull(s.server.take(22), rate).joinToString(" • "), color = Grey,
+                            fontSize = 27.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.weight(1f))
-                    val rate = bitrate(s.size, d.duration)
-                    Text(listOfNotNull(s.server.take(22), rate).joinToString(" • "), color = Grey,
-                        fontSize = 27.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StreamFilterBar(d: Details, cursor: DetailsCursor) {
+    val open = cursor.openFilter
+    if (open != null) {
+        val options = remember(d.streams, open, cursor.filter) {
+            filterOptions(d, open, cursor.filter)
+        }
+        val list = rememberLazyListState()
+        val idx = cursor.optionIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+        LaunchedEffect(open, idx, options.size) {
+            if (options.isNotEmpty()) {
+                list.animateScrollToItem((idx - 2).coerceIn(0, options.size - 1))
+            }
+        }
+        val currentVal = when (open) {
+            FilterKind.SOURCE -> cursor.filter.source
+            FilterKind.QUALITY -> cursor.filter.quality
+            FilterKind.LANGUAGE -> cursor.filter.language
+        }
+        Row(
+            Modifier.fillMaxWidth().height(54.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${open.label.uppercase()}:",
+                color = Cyan,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Spacer(Modifier.width(16.dp))
+            LazyRow(
+                state = list,
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(options) { i, opt ->
+                    val focused = i == idx
+                    val active = (opt.value == null && currentVal == null) ||
+                        (opt.value != null && currentVal != null && opt.value.equals(currentVal, ignoreCase = true))
+                    val fill = when {
+                        active -> Color.White
+                        focused -> Color(0xFF0E3A46)
+                        else -> Color(0xFF1C1C21)
+                    }
+                    val textColor = if (active) Color.Black else Color.White
+                    val stroke = if (focused) Cyan else Line
+                    Text(
+                        "${opt.label} (${opt.count})",
+                        color = textColor,
+                        fontSize = 25.sp,
+                        fontWeight = if (active || focused) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .panel(26, fill, stroke, if (focused) 4 else 2)
+                            .padding(horizontal = 22.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val buttons = buildList {
+        add(Triple("Source", cursor.filter.source ?: "All", cursor.filter.source != null))
+        add(Triple("Quality", cursor.filter.quality ?: "All", cursor.filter.quality != null))
+        add(Triple("Language", cursor.filter.language ?: "All", cursor.filter.language != null))
+        if (cursor.filter.active) add(Triple("Reset", "", true))
+    }
+    Row(
+        Modifier.fillMaxWidth().height(54.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        buttons.forEachIndexed { i, (label, value, isActive) ->
+            val focused = cursor.zone == Zone.FILTERS && cursor.index == i
+            val isReset = label == "Reset"
+            val fill = when {
+                isReset && focused -> Red
+                isReset -> Color(0xFF2B181E)
+                isActive -> Color(0xFF0E3A46)
+                focused -> Color(0xFF24242C)
+                else -> Color(0xFF1A1A20)
+            }
+            val stroke = when {
+                focused -> Cyan
+                isReset -> Red
+                isActive -> Color(0xFF1F6E80)
+                else -> Line
+            }
+            val text = if (isReset) "Reset" else "$label: $value ▾"
+            Text(
+                text,
+                color = Color.White,
+                fontSize = 25.sp,
+                fontWeight = if (focused || isActive) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .panel(26, fill, stroke, if (focused) 4 else 2)
+                    .padding(horizontal = 24.dp, vertical = 8.dp)
+            )
         }
     }
 }

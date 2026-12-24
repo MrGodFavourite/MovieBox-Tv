@@ -353,6 +353,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                             y: poster_area.y,
                             w: poster_area.width,
                             h: poster_area.height,
+                            kind: 2,
                         },
                     );
                 }
@@ -418,7 +419,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
     let title_style = if modal_active {
         theme.muted
     } else {
-        theme.title.add_modifier(Modifier::BOLD)
+        theme.text.add_modifier(Modifier::BOLD)
     };
     let title_w = crate::tui::text::width(title);
     if title_w <= text_width {
@@ -455,25 +456,34 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                 theme.subtext1,
             )
         };
-    let mut badge_spans = vec![Span::styled(type_str, b_type_s)];
+    let pill_bg = theme.surface0_color();
+    let make_pill = |label: String, style: Style| -> Span<'static> {
+        if state.basic_terminal || modal_active {
+            Span::styled(label, style)
+        } else {
+            Span::styled(format!(" {label} "), style.bg(pill_bg))
+        }
+    };
+    let mut badge_spans: Vec<Span<'static>> = Vec::new();
     if !year.is_empty() && year != "N/A" {
-        badge_spans.insert(0, Span::styled(bullet_sep, b_sep_s));
-        badge_spans.insert(0, Span::styled(year, b_year_s));
+        badge_spans.push(make_pill(year.to_string(), b_year_s));
+        badge_spans.push(Span::styled(bullet_sep, b_sep_s));
     }
+    badge_spans.push(make_pill(type_str.to_string(), b_type_s));
 
     if !duration.trim().is_empty() && duration != "N/A" {
         badge_spans.push(Span::styled(bullet_sep, b_sep_s));
-        badge_spans.push(Span::styled(duration, b_dur_s));
+        badge_spans.push(make_pill(duration.to_string(), b_dur_s));
     }
 
     if !imdb_rating.trim().is_empty() && imdb_rating != "N/A" {
         badge_spans.push(Span::styled(bullet_sep, b_sep_s));
-        if state.basic_terminal {
-            badge_spans.push(Span::styled("IMDb ", b_rating_s));
+        let rating_txt = if state.basic_terminal {
+            format!("IMDb {imdb_rating}")
         } else {
-            badge_spans.push(Span::styled("★ ", b_rating_s));
-        }
-        badge_spans.push(Span::styled(imdb_rating, b_rating_s));
+            format!("★ {imdb_rating}")
+        };
+        badge_spans.push(make_pill(rating_txt, b_rating_s));
     }
 
     let audio_str = if has_languages {
@@ -658,6 +668,49 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
 
     if has_extra_meta {
         rendered_lines.push(Line::from(extra_meta_spans));
+    }
+    if !state.basic_terminal && rendered_lines.len() < total_height {
+        let fav_active = state.is_selected_details_favorited();
+        let fav_label = if fav_active { " ★ Favorited " } else { " ★ Favorite " };
+        let action_line = if modal_active {
+            Line::from(vec![
+                Span::styled(" ▶ Play ", theme.muted),
+                Span::raw("  "),
+                Span::styled(fav_label, theme.muted),
+                Span::raw("  "),
+                Span::styled(" ⬇ Download ", theme.muted),
+                Span::raw("  "),
+                Span::styled(" Sources ", theme.muted),
+            ])
+        } else {
+            let dark_pill = Style::default()
+                .bg(Color::Rgb(28, 28, 34))
+                .fg(Color::Rgb(228, 232, 240))
+                .add_modifier(Modifier::BOLD);
+            Line::from(vec![
+                Span::styled(
+                    " ▶ Play ",
+                    Style::default()
+                        .bg(Color::Rgb(255, 255, 255))
+                        .fg(Color::Rgb(0, 0, 0))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    fav_label,
+                    if fav_active {
+                        dark_pill.fg(Color::Rgb(250, 204, 21))
+                    } else {
+                        dark_pill
+                    },
+                ),
+                Span::raw("  "),
+                Span::styled(" ⬇ Download ", dark_pill),
+                Span::raw("  "),
+                Span::styled(" Sources ", dark_pill),
+            ])
+        };
+        rendered_lines.push(action_line);
     }
 
     let meta_p = Paragraph::new(rendered_lines);
@@ -1046,12 +1099,12 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
         let avail = streams_area.width.saturating_sub(4) as usize;
         let title_full = if visible_count > 1 {
             format!(
-                " {marker}Streams ({visible_count}){badge_suffix} · {}/{} ",
+                " {marker}STREAM SELECTOR — {visible_count} SOURCES AVAILABLE{badge_suffix} · {}/{} ",
                 selected + 1,
                 visible_count
             )
         } else {
-            format!(" {marker}Streams (1){badge_suffix} ")
+            format!(" {marker}STREAM SELECTOR — 1 SOURCE AVAILABLE{badge_suffix} ")
         };
         if avail > 0 && crate::tui::text::width(&title_full) > avail {
             let title_medium = format!(" {marker}Streams ({visible_count}){badge_suffix} ");
@@ -1275,11 +1328,49 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                     })
                     .unwrap_or_else(|| "-".to_string());
 
+                let codec_cell = if modal_active || state.basic_terminal || codec_display == "-" {
+                    Cell::from(Span::styled(codec_display, primary_style))
+                } else {
+                    let c_bg = if codec_display.contains("HEVC") || codec_display.contains("265") {
+                        Color::Rgb(109, 40, 217)
+                    } else {
+                        Color::Rgb(76, 29, 149)
+                    };
+                    Cell::from(Span::styled(
+                        format!(" {codec_display} "),
+                        Style::default()
+                            .bg(c_bg)
+                            .fg(Color::Rgb(255, 255, 255))
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                };
+                let format_cell = if modal_active || state.basic_terminal || format_display == "-" {
+                    Cell::from(Span::styled(format_display, primary_style))
+                } else {
+                    Cell::from(Span::styled(
+                        format!(" {format_display} "),
+                        Style::default()
+                            .bg(Color::Rgb(29, 78, 216))
+                            .fg(Color::Rgb(255, 255, 255))
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                };
+                let lang_cell = if modal_active || state.basic_terminal || lang_display == "-" {
+                    Cell::from(Span::styled(lang_display, secondary_style))
+                } else {
+                    Cell::from(Span::styled(
+                        format!(" {lang_display} "),
+                        Style::default()
+                            .bg(Color::Rgb(39, 39, 42))
+                            .fg(Color::Rgb(228, 228, 231))
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                };
                 let mut cells = vec![
                     Cell::from(ratatui::text::Line::from(res_badge)),
-                    Cell::from(Span::styled(codec_display, primary_style)),
-                    Cell::from(Span::styled(format_display, primary_style)),
-                    Cell::from(Span::styled(lang_display, secondary_style)),
+                    codec_cell,
+                    format_cell,
+                    lang_cell,
                     Cell::from(Span::styled(size_formatted, primary_style)),
                 ];
                 if show_release_col {

@@ -95,33 +95,36 @@ pub fn resolution_badge_spans<'a>(
             }
         }
         2160 | 4320 => {
-            let accent_color = theme.rating.fg.unwrap_or(theme.base);
+            let pill_bg = ratatui::style::Color::Rgb(8, 145, 178);
+            let pill_fg = ratatui::style::Color::Rgb(255, 255, 255);
             if is_selected {
-                (accent_color, selected_fg, "  4K   ")
+                (ratatui::style::Color::Rgb(6, 182, 212), selected_fg, "  4K   ")
             } else if is_light {
-                (theme.surface2_color(), accent_color, "  4K   ")
+                (theme.surface2_color(), pill_bg, "  4K   ")
             } else {
-                (theme.surface1_color(), accent_color, "  4K   ")
+                (pill_bg, pill_fg, "  4K   ")
             }
         }
         1080 => {
-            let accent_color = theme.sapphire.fg.unwrap_or(theme.base);
+            let pill_bg = ratatui::style::Color::Rgb(14, 116, 144);
+            let pill_fg = ratatui::style::Color::Rgb(255, 255, 255);
             if is_selected {
-                (accent_color, selected_fg, " 1080p ")
+                (ratatui::style::Color::Rgb(56, 189, 248), selected_fg, " 1080p ")
             } else if is_light {
-                (theme.surface2_color(), accent_color, " 1080p ")
+                (theme.surface2_color(), pill_bg, " 1080p ")
             } else {
-                (theme.surface1_color(), accent_color, " 1080p ")
+                (pill_bg, pill_fg, " 1080p ")
             }
         }
         720 => {
-            let accent_color = theme.teal.fg.unwrap_or(theme.base);
+            let pill_bg = ratatui::style::Color::Rgb(21, 94, 117);
+            let pill_fg = ratatui::style::Color::Rgb(224, 242, 254);
             if is_selected {
-                (accent_color, selected_fg, " 720p  ")
+                (theme.teal.fg.unwrap_or(theme.base), selected_fg, " 720p  ")
             } else if is_light {
-                (theme.surface2_color(), accent_color, " 720p  ")
+                (theme.surface2_color(), pill_bg, " 720p  ")
             } else {
-                (theme.surface1_color(), accent_color, " 720p  ")
+                (pill_bg, pill_fg, " 720p  ")
             }
         }
         480 | 540 | 576 => (

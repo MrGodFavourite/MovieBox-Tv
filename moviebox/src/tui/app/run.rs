@@ -92,6 +92,8 @@ impl App {
         let mut last_window_title = String::new();
         #[cfg(target_os = "android")]
         let mut last_android_theme = String::new();
+        #[cfg(target_os = "android")]
+        let mut last_android_provider = String::new();
 
         loop {
             let want_beam =
@@ -134,6 +136,13 @@ impl App {
                     last_android_theme.clear();
                     last_android_theme.push_str(cur_theme);
                     let title = format!("mb:theme:{cur_theme}");
+                    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
+                }
+                let cur_provider = self.state.active_provider.label();
+                if cur_provider != last_android_provider {
+                    last_android_provider.clear();
+                    last_android_provider.push_str(cur_provider);
+                    let title = format!("mb:provider:{cur_provider}");
                     let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
                 }
                 let want = self.state.input_mode == crate::tui::state::InputMode::Editing
@@ -612,8 +621,8 @@ impl App {
             use std::fmt::Write;
             let _ = writeln!(
                 payload,
-                "{}\t{}\t{}\t{}\t{}",
-                slot.x, slot.y, slot.w, slot.h, slot.path
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                slot.x, slot.y, slot.w, slot.h, slot.path, slot.kind
             );
         }
         if payload == self.state.last_native_posters_payload {

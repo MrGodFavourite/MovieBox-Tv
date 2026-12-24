@@ -13,7 +13,10 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -55,6 +58,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private var tvKeyboard: TvKeyboard? = null
     private var asked = false
     private var pendingThemeMigration: String? = null
+    private var activeProvider: String = "MovieBox"
+    private lateinit var ambientBackdrop: View
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,6 +106,19 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             terminalView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
+        ambientBackdrop = View(this).apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isClickable = false
+            visibility = View.GONE
+        }
+        termStack.addView(
+            ambientBackdrop,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (dm.heightPixels * 0.36f).toInt().coerceAtLeast(palette.dp(140))
+            )
+        )
         val posterOverlay = FrameLayout(this).apply {
             isFocusable = false
             isFocusableInTouchMode = false
@@ -114,7 +132,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         rootLayout.addView(termStack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         postersFile = File(filesDir, "posters.tsv")
-        posters = PosterManager(this, posterOverlay, postersFile, handler, palette::dp)
+        posters = PosterManager(this, posterOverlay, postersFile, handler, palette::dp, ::applyAmbientBackdrop)
         backup = BackupManager(filesDir, prefs, ::hasStorage, ioExecutor)
         player = PlayerBridge(this, filesDir, prefs, palette, handler, ioExecutor, ::send)
         updater = UpdateManager(this, prefs, palette, handler, ioExecutor)
@@ -122,6 +140,12 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             activity = this,
             prefs = prefs,
             palette = palette,
+            isTvDevice = isTv,
+            getActiveProvider = { activeProvider },
+            onSwitchProvider = { prov ->
+                activeProvider = prov
+                send("/provider $prov\r")
+            },
             hasStorage = ::hasStorage,
             isKeyboardShown = { kbdShown },
             setKeyboardShown = { kbdShown = it },
@@ -186,6 +210,21 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             prefs.edit().putBoolean("hint_shown", true).apply()
             Toast.makeText(this, "Press Menu for the quick menu.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun applyAmbientBackdrop(rgbColor: Int?) {
+        if (!::ambientBackdrop.isInitialized) return
+        if (rgbColor == null) {
+            ambientBackdrop.visibility = View.GONE
+            ambientBackdrop.background = null
+            return
+        }
+        val topTint = Color.argb(66, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
+        ambientBackdrop.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(topTint, Color.TRANSPARENT)
+        )
+        ambientBackdrop.visibility = View.VISIBLE
     }
 
     private fun send(s: String) {
@@ -520,6 +559,12 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                     handler.post {
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
+                }
+            }
+            title.startsWith("mb:provider:") -> {
+                val prov = title.removePrefix("mb:provider:").trim()
+                if (prov.isNotEmpty()) {
+                    handler.post { activeProvider = prov }
                 }
             }
             title.startsWith("mb:theme:") -> {

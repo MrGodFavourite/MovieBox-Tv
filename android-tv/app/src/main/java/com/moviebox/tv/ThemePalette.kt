@@ -12,12 +12,23 @@ class ThemePalette(private val activity: Activity) {
         private set
     var colMantle: Int = 0xFF000000.toInt()
         private set
-    var colSurface: Int = 0xFF161616.toInt()
+    var colSurface: Int = 0xFF16161A.toInt()
         private set
     var colText: Int = 0xFFFFFFFF.toInt()
         private set
     var colAccent: Int = 0xFF38BDF8.toInt()
         private set
+
+    // Unified native TV surfaces & accents (Suggestions 2, 3, 4)
+    val colDrawerBg: Int = 0xFF141418.toInt()
+    val colDrawerBorder: Int = 0xFF26262E.toInt()
+    val colCardBg: Int = 0xFF1A1A22.toInt()
+    val colCardBorder: Int = 0xFF2A2A36.toInt()
+    val colCrimson: Int = 0xFFE50914.toInt()
+    val colTextDim: Int = 0xFFB8C0D0.toInt()
+    val colIconMuted: Int = 0xFF9CA3AF.toInt()
+    val colCyan: Int = 0xFF38BDF8.toInt()
+    val colLavender: Int = 0xFFA5B4FC.toInt()
 
     fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
 
@@ -26,7 +37,7 @@ class ThemePalette(private val activity: Activity) {
         if (isOled) {
             colBase = 0xFF000000.toInt()
             colMantle = 0xFF000000.toInt()
-            colSurface = 0xFF161616.toInt()
+            colSurface = 0xFF16161A.toInt()
             colText = 0xFFFFFFFF.toInt()
             colAccent = 0xFF38BDF8.toInt()
         } else {
@@ -46,9 +57,9 @@ class ThemePalette(private val activity: Activity) {
     fun styleDialogWindow(dlg: AlertDialog) {
         dlg.window?.setBackgroundDrawable(
             GradientDrawable().apply {
-                setColor(colBase)
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), colSurface)
+                setColor(colDrawerBg)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), colDrawerBorder)
             }
         )
     }

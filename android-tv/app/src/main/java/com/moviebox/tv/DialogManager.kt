@@ -17,6 +17,7 @@ import android.os.StatFs
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import android.text.InputType
+import android.text.TextUtils
 import android.text.format.Formatter
 import android.view.Gravity
 import android.view.KeyEvent
@@ -27,17 +28,25 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 
-/** Owns the TV search dialog, type dialog, quick menu, and StorageManager USB download folder picker. */
+/**
+ * Owns the unified native TV Quick Menu side-drawer (Suggestion 3),
+ * the native Search + Provider Pill Bar + Dark TV Keyboard dialog (Suggestion 3),
+ * and the StorageManager USB download folder picker.
+ */
 class DialogManager(
     private val activity: Activity,
     private val prefs: SharedPreferences,
     private val palette: ThemePalette,
+    private val isTvDevice: Boolean,
+    private val getActiveProvider: () -> String,
+    private val onSwitchProvider: (String) -> Unit,
     private val hasStorage: () -> Boolean,
     private val isKeyboardShown: () -> Boolean,
     private val setKeyboardShown: (Boolean) -> Unit,
@@ -53,7 +62,7 @@ class DialogManager(
     private val onExportDiagnostics: () -> Unit,
     private val onExitApp: () -> Unit
 ) {
-    private var menuDialog: AlertDialog? = null
+    private var menuDialog: Dialog? = null
     private var tvInputDialog: Dialog? = null
     private var tvInputDismissedByApp = false
 
@@ -66,153 +75,179 @@ class DialogManager(
     )
 
     fun showTypeDialog() {
-        lateinit var dlg: Dialog
-        val input = buildSearchInput("Type text or /command")
-        fun submit() {
-            if (!dlg.isShowing) return
-            val txt = input.text.toString()
-            dlg.dismiss()
-            if (txt.isNotEmpty()) send(txt + "\r")
-        }
-        dlg = buildSearchDialog("Type text", "Send", input, ::submit)
-        showWithKeyboard(dlg, input)
+        showUnifiedSearchDialog(
+            hintText = "Search movies, shows, genres...",
+            sendEscapeOnCancel = false
+        )
     }
 
     fun showTvInputDialog() {
+        showUnifiedSearchDialog(
+            hintText = "Search movies, shows, genres...",
+            sendEscapeOnCancel = true
+        )
+    }
+
+    private fun rounded(fill: Int, stroke: Int, strokeDp: Int, radiusDp: Int) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = palette.dp(radiusDp).toFloat()
+        if (strokeDp > 0) setStroke(palette.dp(strokeDp), stroke)
+    }
+
+    /**
+     * Suggestion 3: Unified Native Search Dialog with top crimson-accented Provider Pill Bar,
+     * sleek pill search input, and an inline dark rounded 10-column TV keyboard.
+     */
+    private fun showUnifiedSearchDialog(hintText: String, sendEscapeOnCancel: Boolean) {
         if (tvInputDialog?.isShowing == true) return
-        val input = buildSearchInput("Search or type /command")
+        val dp = palette::dp
         var submitted = false
-        lateinit var dlg: Dialog
+        var selectedProvider = getActiveProvider()
+
+        val dlg = Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar)
+        val input = EditText(activity).apply {
+            id = View.generateViewId()
+            hint = hintText
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            textSize = 17f
+            setTextColor(palette.colText)
+            setHintTextColor(0xFF8B92A5.toInt())
+            background = null
+            setPadding(dp(10), dp(12), dp(10), dp(12))
+            if (isTvDevice) {
+                showSoftInputOnFocus = false
+            }
+        }
+
         fun submit() {
             if (submitted) return
             submitted = true
-            val txt = input.text.toString()
+            val txt = input.text.toString().trim()
             tvInputDismissedByApp = true
             dlg.dismiss()
             tvInputDialog = null
             setKeyboardShown(false)
             hideKeyboard()
             refocusTerminal()
-            if (txt.isNotEmpty()) send(txt + "\r") else send("\u001b")
-        }
-        dlg = buildSearchDialog("Search", "Search", input, ::submit)
-        dlg.setOnDismissListener {
-            tvInputDialog = null
-            val byApp = tvInputDismissedByApp
-            tvInputDismissedByApp = false
-            if (!submitted && !byApp) {
-                setKeyboardShown(false)
-                hideKeyboard()
-                refocusTerminal()
+            if (txt.isNotEmpty()) {
+                send(txt + "\r")
+            } else if (sendEscapeOnCancel) {
                 send("\u001b")
             }
         }
-        tvInputDismissedByApp = false
-        tvInputDialog = dlg
-        showWithKeyboard(dlg, input)
-    }
 
-    private fun rounded(fill: Int, stroke: Int, strokeDp: Int, radiusDp: Int) = GradientDrawable().apply {
-        setColor(fill)
-        cornerRadius = palette.dp(radiusDp).toFloat()
-        setStroke(palette.dp(strokeDp), stroke)
-    }
-
-    private fun buildSearchInput(hintText: String) = EditText(activity).apply {
-        val dp = palette::dp
-        id = View.generateViewId()
-        hint = hintText
-        setSingleLine(true)
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
-        imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        textSize = 18f
-        setTextColor(palette.colText)
-        setHintTextColor(0xFF9399B2.toInt())
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-        background = rounded(palette.colSurface, palette.colAccent, 2, 8)
-    }
-
-    /** Button with a solid highlight when the remote's D-pad focus is on it. */
-    private fun buildDialogButton(label: String, onClick: () -> Unit) = Button(activity).apply {
-        val dp = palette::dp
-        id = View.generateViewId()
-        text = label
-        isAllCaps = false
-        textSize = 15f
-        stateListAnimator = null
-        minHeight = dp(40)
-        minimumHeight = dp(40)
-        setPadding(dp(20), 0, dp(20), 0)
-        setTextColor(
-            ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                intArrayOf(palette.colBase, palette.colText)
-            )
-        )
-        background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), rounded(palette.colAccent, palette.colAccent, 1, 8))
-            addState(intArrayOf(), rounded(palette.colSurface, palette.colSurface, 1, 8))
+        val outer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
         }
-        setOnClickListener { onClick() }
-    }
 
-    /**
-     * A single self-drawn card pinned to the top of the screen. It does not use AlertDialog,
-     * whose vendor-themed panels drew a second frame on some TVs, and it leaves the lower
-     * part of the screen free for the Android TV / Fire TV on-screen keyboard.
-     */
-    private fun buildSearchDialog(
-        title: String,
-        actionLabel: String,
-        input: EditText,
-        submit: () -> Unit
-    ): Dialog {
-        val dp = palette::dp
-        val dlg = Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar)
-        val cancel = buildDialogButton("Cancel") { dlg.dismiss() }
-        val action = buildDialogButton(actionLabel, submit)
-
-        val buttons = LinearLayout(activity).apply {
+        // 1) Provider Switcher Pill Bar
+        val providers = listOf("MovieBox", "4KHDHub", "Dramachi", "Addons")
+        val providerButtons = ArrayList<Button>(providers.size)
+        val providerBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, dp(12), 0, 0)
-            addView(cancel)
-            addView(
-                action,
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = rounded(palette.colDrawerBg, palette.colDrawerBorder, 1, 24)
+        }
+
+        fun refreshProviderPills() {
+            for (btn in providerButtons) {
+                val label = btn.text.toString()
+                val isActive = label.equals(selectedProvider, ignoreCase = true)
+                btn.setTextColor(
+                    ColorStateList(
+                        arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                        intArrayOf(Color.WHITE, if (isActive) Color.WHITE else palette.colTextDim)
+                    )
+                )
+                btn.typeface = if (isActive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                btn.background = StateListDrawable().apply {
+                    addState(
+                        intArrayOf(android.R.attr.state_focused),
+                        rounded(
+                            if (isActive) palette.colCrimson else palette.colCardBg,
+                            palette.colCrimson,
+                            2,
+                            20
+                        )
+                    )
+                    addState(
+                        intArrayOf(),
+                        if (isActive) {
+                            rounded(palette.colCrimson, palette.colCrimson, 0, 20)
+                        } else {
+                            ColorDrawable(Color.TRANSPARENT)
+                        }
+                    )
+                }
+            }
+        }
+
+        for (prov in providers) {
+            val btn = Button(activity).apply {
+                id = View.generateViewId()
+                text = prov
+                isAllCaps = false
+                textSize = 14f
+                stateListAnimator = null
+                minHeight = dp(36)
+                minimumHeight = dp(36)
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(18), dp(6), dp(18), dp(6))
+                isFocusable = true
+                setOnClickListener {
+                    selectedProvider = prov
+                    refreshProviderPills()
+                    onSwitchProvider(prov)
+                }
+            }
+            providerButtons.add(btn)
+            providerBar.addView(
+                btn,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = dp(12) }
+                ).apply { marginEnd = dp(4) }
             )
         }
-        val card = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(16))
-            background = rounded(palette.colBase, palette.colSurface, 1, 12)
-            addView(
-                TextView(activity).apply {
-                    text = title
-                    textSize = 20f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(palette.colText)
-                    setPadding(0, 0, 0, dp(10))
-                }
-            )
-            addView(
-                input,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-            addView(buttons)
-        }
+        refreshProviderPills()
+        outer.addView(
+            providerBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        )
 
-        input.nextFocusDownId = action.id
-        cancel.nextFocusUpId = input.id
-        action.nextFocusUpId = input.id
-        // Remote OK on the field re-opens the keyboard after it has been closed with Back.
-        input.setOnClickListener { showSoftKeyboard(input) }
+        // 2) Pill Search Input Box
+        val searchBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(2), dp(14), dp(2))
+            background = rounded(palette.colCardBg, 0xFF3A3A48.toInt(), 1, 26)
+        }
+        val searchIcon = ImageView(activity).apply {
+            setImageDrawable(MenuIcons.create(MenuIcons.Kind.SEARCH, dp(20), palette.colIconMuted))
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) }
+        }
+        searchBox.addView(searchIcon)
+        searchBox.addView(
+            input,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        input.setOnFocusChangeListener { _, hasFocus ->
+            searchBox.background = rounded(
+                palette.colCardBg,
+                if (hasFocus) palette.colCrimson else 0xFF3A3A48.toInt(),
+                if (hasFocus) 2 else 1,
+                26
+            )
+        }
         input.setOnEditorActionListener { _, actionId, event ->
             val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
             if (actionId == EditorInfo.IME_ACTION_SEARCH ||
@@ -226,40 +261,227 @@ class DialogManager(
                 false
             }
         }
+        outer.addView(
+            searchBox,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        )
 
-        dlg.setContentView(card)
-        return dlg
-    }
+        // 3) Inline Dark Rounded 10-Column TV Keyboard (Suggestion 3)
+        var initialFocusView: View = input
+        if (isTvDevice) {
+            val kbdCard = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                background = rounded(palette.colDrawerBg, palette.colDrawerBorder, 1, 14)
+            }
 
-    private fun showSoftKeyboard(input: EditText) {
-        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        // Flag 0 (explicit request): TVs have no touchscreen and may ignore SHOW_IMPLICIT.
-        imm?.showSoftInput(input, 0)
-    }
+            val rows = listOf(
+                listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J"),
+                listOf("K", "L", "M", "N", "O", "P", "Q", "R", "S", "T"),
+                listOf("U", "V", "W", "X", "Y", "Z", "1", "2", "3", "4"),
+                listOf("5", "6", "7", "8", "9", "0", "Space", "⌫", "Clear", "Go")
+            )
 
-    private fun showWithKeyboard(dlg: Dialog, input: EditText) {
+            fun makeKeyBg(isGo: Boolean) = StateListDrawable().apply {
+                addState(
+                    intArrayOf(android.R.attr.state_focused),
+                    rounded(palette.colCrimson, palette.colCrimson, 0, 8)
+                )
+                addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    rounded(palette.colCrimson, palette.colCrimson, 0, 8)
+                )
+                addState(
+                    intArrayOf(),
+                    rounded(
+                        if (isGo) 0xFF231619.toInt() else palette.colCardBg,
+                        if (isGo) palette.colCrimson else palette.colCardBorder,
+                        1,
+                        8
+                    )
+                )
+            }
+
+            for ((rowIdx, keys) in rows.withIndex()) {
+                val rowLayout = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                }
+                for ((colIdx, label) in keys.withIndex()) {
+                    val isSpecial = label.length > 1 || label == "⌫"
+                    val isGo = label == "Go"
+                    val keyBtn = Button(activity).apply {
+                        id = View.generateViewId()
+                        text = if (isGo) "🔍" else label
+                        isAllCaps = false
+                        textSize = when {
+                            label == "Space" || label == "Clear" -> 12f
+                            else -> 15f
+                        }
+                        typeface = Typeface.DEFAULT_BOLD
+                        stateListAnimator = null
+                        minWidth = 0
+                        minimumWidth = 0
+                        minHeight = dp(42)
+                        minimumHeight = dp(42)
+                        setPadding(dp(4), 0, dp(4), 0)
+                        setTextColor(
+                            ColorStateList(
+                                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                                intArrayOf(
+                                    Color.WHITE,
+                                    if (isSpecial && !isGo) palette.colTextDim else Color.WHITE
+                                )
+                            )
+                        )
+                        background = makeKeyBg(isGo)
+                        isFocusable = true
+                        setOnClickListener {
+                            when (label) {
+                                "Space" -> input.append(" ")
+                                "⌫" -> {
+                                    val cur = input.text
+                                    if (cur.isNotEmpty()) cur.delete(cur.length - 1, cur.length)
+                                }
+                                "Clear" -> input.setText("")
+                                "Go" -> submit()
+                                else -> input.append(label.lowercase())
+                            }
+                        }
+                    }
+                    if (rowIdx == 0 && colIdx == 0) {
+                        initialFocusView = keyBtn
+                    }
+                    rowLayout.addView(
+                        keyBtn,
+                        LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                            setMargins(dp(3), dp(3), dp(3), dp(3))
+                        }
+                    )
+                }
+                kbdCard.addView(
+                    rowLayout,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
+
+            outer.addView(
+                kbdCard,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            )
+
+            outer.addView(
+                TextView(activity).apply {
+                    text = "Trending: Sci-Fi, Action, Thriller, New Releases"
+                    textSize = 12f
+                    setTextColor(0xFF7A8294.toInt())
+                    gravity = Gravity.CENTER
+                }
+            )
+        } else {
+            val cancel = buildDialogButton("Cancel") { dlg.dismiss() }
+            val action = buildDialogButton("Search", ::submit)
+            val buttons = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                addView(cancel)
+                addView(
+                    action,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(12) }
+                )
+            }
+            outer.addView(
+                buttons,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        dlg.setContentView(outer)
+        dlg.setOnDismissListener {
+            tvInputDialog = null
+            val byApp = tvInputDismissedByApp
+            tvInputDismissedByApp = false
+            if (!submitted && !byApp) {
+                setKeyboardShown(false)
+                hideKeyboard()
+                refocusTerminal()
+                if (sendEscapeOnCancel) send("\u001b")
+            }
+        }
+        tvInputDismissedByApp = false
+        tvInputDialog = dlg
+
         dlg.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-            attributes = attributes.apply { y = palette.dp(27) }
-            setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-            )
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.76f)
+            setGravity(Gravity.CENTER)
+            if (!isTvDevice) {
+                setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                )
+            }
         }
         dlg.show()
         val screenWidth = activity.resources.displayMetrics.widthPixels
         dlg.window?.setLayout(
-            minOf(screenWidth - palette.dp(32), palette.dp(560)),
+            minOf(screenWidth - dp(40), dp(620)),
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        input.requestFocus()
-        input.postDelayed({
-            if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
-                input.requestFocus()
-                showSoftKeyboard(input)
-            }
-        }, 200)
+        initialFocusView.requestFocus()
+        if (!isTvDevice) {
+            input.postDelayed({
+                if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
+                    input.requestFocus()
+                    showSoftKeyboard(input)
+                }
+            }, 180)
+        }
+    }
+
+    /** Button with a crimson highlight when the remote's D-pad focus is on it. */
+    private fun buildDialogButton(label: String, onClick: () -> Unit) = Button(activity).apply {
+        val dp = palette::dp
+        id = View.generateViewId()
+        text = label
+        isAllCaps = false
+        textSize = 15f
+        stateListAnimator = null
+        minHeight = dp(40)
+        minimumHeight = dp(40)
+        setPadding(dp(20), 0, dp(20), 0)
+        setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(Color.WHITE, palette.colText)
+            )
+        )
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), rounded(palette.colCrimson, palette.colCrimson, 0, 10))
+            addState(intArrayOf(), rounded(palette.colCardBg, palette.colCardBorder, 1, 10))
+        }
+        setOnClickListener { onClick() }
+    }
+
+    private fun showSoftKeyboard(input: EditText) {
+        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(input, 0)
     }
 
     fun dismissTvInputDialog() {
@@ -463,90 +685,143 @@ class DialogManager(
         )
     }
 
+    /**
+     * Suggestion 3: Floating Left Side-Drawer Quick Menu with vertical crimson accent bar,
+     * crisp vector icons, and rounded crimson-red focus pills.
+     */
     fun showMenu() {
         if (menuDialog?.isShowing == true) return
         val dp = palette::dp
-        val root = LinearLayout(activity).apply {
+        val dlg = Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar)
+
+        val drawer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = GradientDrawable().apply {
-                setColor(palette.colBase)
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), palette.colSurface)
-            }
+            setPadding(dp(18), dp(20), dp(18), dp(18))
+            background = rounded(palette.colDrawerBg, palette.colDrawerBorder, 1, 14)
         }
+
+        // Brand Header: vertical crimson accent bar + bold white MOVIEBOX
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), dp(14))
+        }
+        val accentBar = View(activity).apply {
+            background = rounded(palette.colCrimson, palette.colCrimson, 0, 2)
+            layoutParams = LinearLayout.LayoutParams(dp(4), dp(24)).apply { marginEnd = dp(12) }
+        }
+        val brandTv = TextView(activity).apply {
+            text = "MOVIEBOX"
+            textSize = 20f
+            letterSpacing = 0.06f
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(Color.WHITE)
+        }
+        header.addView(accentBar)
+        header.addView(brandTv)
+        drawer.addView(header)
+
+        // Hairline divider
+        drawer.addView(
+            View(activity).apply {
+                setBackgroundColor(palette.colDrawerBorder)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(1).coerceAtLeast(1)
+                ).apply { bottomMargin = dp(12) }
+            }
+        )
+
         val scroll = ScrollView(activity).apply { isVerticalScrollBarEnabled = false }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(list)
-        root.addView(scroll)
+        drawer.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
 
-        val dlg = AlertDialog.Builder(activity)
-            .setView(root)
-            .setCancelable(true)
-            .create()
-        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dlg.setOnDismissListener { menuDialog = null }
-        menuDialog = dlg
+        var firstRow: View? = null
 
-        var firstBtn: Button? = null
-
-        fun addSection(title: String) {
-            val tv = TextView(activity).apply {
-                text = title
-                setTextColor(palette.colAccent)
-                textSize = 12f
-                setTypeface(typeface, Typeface.BOLD)
-                setPadding(dp(10), dp(10), dp(10), dp(4))
-            }
-            list.addView(tv)
+        fun addDivider(sectionLabel: String) {
+            list.addView(
+                View(activity).apply {
+                    setBackgroundColor(palette.colDrawerBorder)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(1).coerceAtLeast(1)
+                    ).apply {
+                        topMargin = dp(8)
+                        bottomMargin = dp(8)
+                    }
+                }
+            )
+            list.addView(
+                TextView(activity).apply {
+                    text = sectionLabel
+                    textSize = 11f
+                    letterSpacing = 0.08f
+                    setTypeface(Typeface.DEFAULT_BOLD)
+                    setTextColor(0xFF7A8294.toInt())
+                    setPadding(dp(12), dp(2), dp(12), dp(6))
+                }
+            )
         }
 
-        fun addAction(label: String, action: () -> Unit) {
-            val bg = StateListDrawable().apply {
-                addState(
-                    intArrayOf(android.R.attr.state_focused),
-                    GradientDrawable().apply {
-                        setColor(palette.colSurface)
-                        cornerRadius = dp(8).toFloat()
-                        setStroke(dp(2), palette.colAccent)
-                    }
-                )
-                addState(
-                    intArrayOf(android.R.attr.state_pressed),
-                    GradientDrawable().apply {
-                        setColor(palette.colSurface)
-                        cornerRadius = dp(8).toFloat()
-                    }
-                )
-                addState(
-                    intArrayOf(),
-                    GradientDrawable().apply {
-                        setColor(palette.colMantle)
-                        cornerRadius = dp(8).toFloat()
-                    }
-                )
+        fun addAction(icon: MenuIcons.Kind, label: String, action: () -> Unit) {
+            val iconSize = dp(19)
+            val iconNormal = MenuIcons.create(icon, iconSize, palette.colIconMuted)
+            val iconFocused = MenuIcons.create(icon, iconSize, Color.WHITE)
+
+            val iconView = ImageView(activity).apply {
+                setImageDrawable(iconNormal)
+                layoutParams = LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                    marginEnd = dp(14)
+                }
             }
-            val btn = Button(activity).apply {
+            val labelView = TextView(activity).apply {
                 text = label
-                isAllCaps = false
-                setTextColor(palette.colText)
                 textSize = 15f
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = bg
+                setTextColor(palette.colTextDim)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(11), dp(14), dp(11))
                 isFocusable = true
                 isFocusableInTouchMode = false
+                isClickable = true
+                background = StateListDrawable().apply {
+                    addState(
+                        intArrayOf(android.R.attr.state_focused),
+                        rounded(palette.colCrimson, palette.colCrimson, 0, 10)
+                    )
+                    addState(
+                        intArrayOf(android.R.attr.state_pressed),
+                        rounded(palette.colCrimson, palette.colCrimson, 0, 10)
+                    )
+                    addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
+                }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(4) }
+
+                setOnFocusChangeListener { _, hasFocus ->
+                    iconView.setImageDrawable(if (hasFocus) iconFocused else iconNormal)
+                    labelView.setTextColor(if (hasFocus) Color.WHITE else palette.colTextDim)
+                    labelView.typeface = if (hasFocus) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                }
                 setOnClickListener {
                     dlg.dismiss()
                     action()
                 }
             }
-            if (firstBtn == null) firstBtn = btn
-            list.addView(btn)
+            row.addView(iconView)
+            row.addView(labelView)
+            if (firstRow == null) firstRow = row
+            list.addView(row)
         }
 
         fun sendShortcut(key: String) {
@@ -557,38 +832,59 @@ class DialogManager(
             send(key)
         }
 
-        addSection("THIS TITLE")
-        addAction("Cycle stream badge filter") { sendShortcut("b") }
-        addAction("Favorite / Unfavorite") { sendShortcut("f") }
-        addAction("Download") { sendShortcut("d") }
+        // Primary items matching Suggestion 3 order
+        addAction(MenuIcons.Kind.SEARCH, "Search") { showTypeDialog() }
+        addAction(MenuIcons.Kind.BROWSE, "Browse") { send("/browse\r") }
+        addAction(MenuIcons.Kind.FAVORITE, "Favorite / Unfavorite") { sendShortcut("f") }
+        addAction(MenuIcons.Kind.DOWNLOAD, "Download") { sendShortcut("d") }
+        addAction(MenuIcons.Kind.HISTORY, "Watch History") { send("/history\r") }
+        addAction(MenuIcons.Kind.LIVE_TV, "Live TV") { onOpenLiveTv() }
+        addAction(MenuIcons.Kind.ADDONS, "Addons & Sources") { send("/config\r") }
+        addAction(MenuIcons.Kind.SETTINGS, "Settings") { send("/settings\r") }
 
-        addSection("GO TO")
-        addAction("Search") { send("/") }
-        addAction("Browse") { send("/browse\r") }
-        addAction("Watch history") { send("/history\r") }
-        addAction("Favorites") { send("/favorites\r") }
-        addAction("Addons") { send("/config\r") }
-        addAction("Addons from phone (Web)") { showPhoneAddonWebDialog() }
-        addAction("Live TV (AnyFilm)") { onOpenLiveTv() }
-        addAction("Live TV (IPTV / M3U)") { send("/list\r") }
-        addAction("IPTV sources") { send("/list sources\r") }
-        addAction("Refresh IPTV channels") { send("/list refresh\r") }
+        addDivider("TOOLS & IPTV")
+        addAction(MenuIcons.Kind.FAVORITE, "Favorites") { send("/favorites\r") }
+        addAction(MenuIcons.Kind.FILTER, "Cycle stream badge filter") { sendShortcut("b") }
+        addAction(MenuIcons.Kind.PHONE, "Addons from phone (Web)") { showPhoneAddonWebDialog() }
+        addAction(MenuIcons.Kind.LIVE_TV, "Live TV (IPTV / M3U)") { send("/list\r") }
+        addAction(MenuIcons.Kind.ADDONS, "IPTV sources") { send("/list sources\r") }
+        addAction(MenuIcons.Kind.REFRESH, "Refresh IPTV channels") { send("/list refresh\r") }
 
-        addSection("APP")
-        addAction("Settings") { send("/settings\r") }
-        addAction("Help") { send("/help\r") }
-        addAction("Type text") { showTypeDialog() }
-        addAction("Default video player") { onPickPlayer() }
-        addAction("Download folder") { pickDownloadFolder() }
-        addAction("Text bigger") { onAdjustTextSize(2) }
-        addAction("Text smaller") { onAdjustTextSize(-2) }
-        addAction("MovieBox self-test") { onRunSelfTest() }
-        addAction("Export diagnostics") { onExportDiagnostics() }
-        addAction("Check for updates") { onCheckUpdates() }
-        addAction("Exit app") { onExitApp() }
+        addDivider("APP")
+        addAction(MenuIcons.Kind.PLAYER, "Default video player") { onPickPlayer() }
+        addAction(MenuIcons.Kind.FOLDER, "Download folder") { pickDownloadFolder() }
+        addAction(MenuIcons.Kind.TEXT_SIZE, "Text bigger") { onAdjustTextSize(2) }
+        addAction(MenuIcons.Kind.TEXT_SIZE, "Text smaller") { onAdjustTextSize(-2) }
+        addAction(MenuIcons.Kind.DIAGNOSTICS, "MovieBox self-test") { onRunSelfTest() }
+        addAction(MenuIcons.Kind.DIAGNOSTICS, "Export diagnostics") { onExportDiagnostics() }
+        addAction(MenuIcons.Kind.UPDATE, "Check for updates") { onCheckUpdates() }
+        addAction(MenuIcons.Kind.HELP, "Help") { send("/help\r") }
+        addAction(MenuIcons.Kind.EXIT, "Exit app") { onExitApp() }
 
+        dlg.setContentView(drawer)
+        dlg.setCancelable(true)
+        dlg.setOnDismissListener {
+            menuDialog = null
+            refocusTerminal()
+        }
+        menuDialog = dlg
+
+        val dm = activity.resources.displayMetrics
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.68f)
+            setGravity(Gravity.START or Gravity.CENTER_VERTICAL)
+            attributes = attributes.apply {
+                x = dp(24)
+            }
+            setLayout(
+                minOf(dp(300), (dm.widthPixels * 0.42f).toInt().coerceAtLeast(dp(240))),
+                minOf((dm.heightPixels * 0.86f).toInt(), dp(540))
+            )
+        }
         dlg.show()
-        firstBtn?.requestFocus()
+        firstRow?.requestFocus()
     }
 
     private fun showPhoneAddonWebDialog() {
@@ -614,44 +910,30 @@ class DialogManager(
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(20), dp(22), dp(18))
-            background = GradientDrawable().apply {
-                setColor(palette.colBase)
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), palette.colSurface)
-            }
+            background = rounded(palette.colDrawerBg, palette.colDrawerBorder, 1, 14)
         }
         val titleTv = TextView(activity).apply {
             text = "Add Addons from Phone"
-            setTextColor(palette.colAccent)
+            setTextColor(Color.WHITE)
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
         }
         val hintTv = TextView(activity).apply {
             text = "Open this link on your phone (same Wi-Fi) and paste any Stremio / AIOStreams / Nuvio URL:"
-            setTextColor(palette.colText)
+            setTextColor(palette.colTextDim)
             textSize = 14f
             setPadding(0, dp(10), 0, dp(10))
         }
         val urlTv = TextView(activity).apply {
             text = url
-            setTextColor(palette.colAccent)
+            setTextColor(palette.colCyan)
             textSize = 20f
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                setColor(palette.colMantle)
-                cornerRadius = dp(8).toFloat()
-            }
+            background = rounded(palette.colCardBg, palette.colCardBorder, 1, 8)
         }
         lateinit var dlg: AlertDialog
-        val closeBtn = Button(activity).apply {
-            text = "Close"
-            isAllCaps = false
-            setTextColor(palette.colText)
-            setBackgroundColor(palette.colSurface)
-            isFocusable = true
-            setOnClickListener { dlg.dismiss() }
-        }
+        val closeBtn = buildDialogButton("Close") { dlg.dismiss() }
         root.addView(titleTv)
         root.addView(hintTv)
         root.addView(urlTv)

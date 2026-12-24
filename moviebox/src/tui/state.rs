@@ -237,6 +237,7 @@ pub struct NativePosterSlot {
     pub y: u16,
     pub w: u16,
     pub h: u16,
+    pub kind: u8,
 }
 
 pub struct AppState {

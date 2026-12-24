@@ -167,6 +167,26 @@ impl App {
             return Some(true);
         }
 
+        if let Some(rest) = trimmed
+            .strip_prefix("/provider ")
+            .or_else(|| trimmed.strip_prefix("/PROVIDER "))
+        {
+            self.state.search_query.clear();
+            self.state.input_mode = InputMode::Normal;
+            let target = match rest.trim().to_ascii_lowercase().as_str() {
+                "moviebox" => Some(crate::providers::models::ProviderKind::MovieBox),
+                "4khdhub" | "4khd" => Some(crate::providers::models::ProviderKind::FourKHdHub),
+                "dramachi" => Some(crate::providers::models::ProviderKind::Dramachi),
+                "addons" | "addon" => Some(crate::providers::models::ProviderKind::Addons),
+                _ => None,
+            };
+            if let Some(provider) = target {
+                self.action_sender
+                    .send(Action::SwitchProvider(provider))
+                    .ok();
+            }
+            return Some(true);
+        }
         let parsed = match crate::tui::commands::SlashCommand::parse(trimmed) {
             Some(p) => p,
             None => {

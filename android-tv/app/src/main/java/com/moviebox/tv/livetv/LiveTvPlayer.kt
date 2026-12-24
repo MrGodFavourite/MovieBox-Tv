@@ -33,7 +33,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import com.moviebox.tv.AppIcons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -244,7 +249,8 @@ fun UnifiedLiveTvPlayerDialog(
                 2500,
                 4000
             )
-            // Low-RAM boxes keep the byte cap, so high-bitrate streams stay bounded.
+            // Low-RAM boxes keep a strict 10 MB byte cap so high-bitrate streams stay bounded.
+            .apply { if (lowRam) setTargetBufferBytes(10 * 1024 * 1024) }
             .setPrioritizeTimeOverSizeThresholds(!lowRam)
             .build()
         ExoPlayer.Builder(context)
@@ -1056,7 +1062,7 @@ fun UnifiedLiveTvPlayerDialog(
                                         .tvFocusRing(CircleShape)
                                 ) {
                                     Icon(
-                                        Icons.Filled.Audiotrack,
+                                        AppIcons.Audiotrack,
                                         contentDescription = "Audio Tracks",
                                         tint = Color.White,
                                         modifier = Modifier.size(18.dp)
@@ -1126,7 +1132,7 @@ fun UnifiedLiveTvPlayerDialog(
                                             .tvFocusRing(CircleShape)
                                     ) {
                                         Icon(
-                                            Icons.Filled.PictureInPictureAlt,
+                                            AppIcons.PictureInPictureAlt,
                                             contentDescription = "PiP",
                                             tint = Color.White,
                                             modifier = Modifier.size(18.dp)
@@ -1147,7 +1153,7 @@ fun UnifiedLiveTvPlayerDialog(
                                         .tvFocusRing(CircleShape)
                                 ) {
                                     Icon(
-                                        Icons.Filled.LockOpen,
+                                        AppIcons.LockOpen,
                                         contentDescription = "Lock Controls",
                                         tint = Color.White,
                                         modifier = Modifier.size(18.dp)
@@ -1163,7 +1169,7 @@ fun UnifiedLiveTvPlayerDialog(
                                         .tvFocusRing(CircleShape)
                                 ) {
                                     Icon(
-                                        imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                        imageVector = if (isFullscreen) AppIcons.FullscreenExit else AppIcons.Fullscreen,
                                         contentDescription = "Fullscreen",
                                         tint = Color.White,
                                         modifier = Modifier.size(20.dp)
@@ -1189,7 +1195,7 @@ fun UnifiedLiveTvPlayerDialog(
                                 .tvFocusRing(CircleShape)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.SkipPrevious,
+                                imageVector = AppIcons.SkipPrevious,
                                 contentDescription = "Previous Channel",
                                 tint = if (prevChannel != null) Color.White else Color.Gray,
                                 modifier = Modifier.size(28.dp)
@@ -1215,7 +1221,7 @@ fun UnifiedLiveTvPlayerDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (isPlayingStream) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                imageVector = if (isPlayingStream) AppIcons.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = if (isPlayingStream) "Pause" else "Play",
                                 tint = CinematicRed,
                                 modifier = Modifier.size(38.dp)
@@ -1232,7 +1238,7 @@ fun UnifiedLiveTvPlayerDialog(
                                 .tvFocusRing(CircleShape)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.SkipNext,
+                                imageVector = AppIcons.SkipNext,
                                 contentDescription = "Next Channel",
                                 tint = if (nextChannel != null) Color.White else Color.Gray,
                                 modifier = Modifier.size(28.dp)
@@ -1395,7 +1401,7 @@ fun UnifiedLiveTvPlayerDialog(
                                         .tvFocusRing(CircleShape)
                                 ) {
                                     Icon(
-                                        imageVector = if (isMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                                        imageVector = if (isMuted) AppIcons.VolumeOff else AppIcons.VolumeUp,
                                         contentDescription = if (isMuted) "Unmute" else "Mute",
                                         tint = Color.White,
                                         modifier = Modifier.size(18.dp)
@@ -1509,7 +1515,7 @@ fun UnifiedLiveTvPlayerDialog(
                         modifier = Modifier.padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = CinematicRed, modifier = Modifier.size(40.dp))
+                        Icon(AppIcons.ErrorOutline, contentDescription = null, tint = CinematicRed, modifier = Modifier.size(40.dp))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text("Stream Unavailable", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         Spacer(modifier = Modifier.height(4.dp))

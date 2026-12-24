@@ -137,7 +137,7 @@ class PosterManager(
             }
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = Bitmap.Config.RGB_565
                 inScaled = false
             }
             val raw = BitmapFactory.decodeFile(path, opts) ?: return null

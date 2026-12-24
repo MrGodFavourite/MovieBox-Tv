@@ -158,8 +158,11 @@ class PlayerBridge(
     }
 
     fun onActivityResult(requestCode: Int, data: Intent?) {
-        if (requestCode == REQ_PLAY) stopKeepAlive()
-        if (requestCode != REQ_PLAY || data == null) return
+        if (requestCode != REQ_PLAY) return
+        stopKeepAlive()
+        val statePath = activePlaybackStatePath
+        activePlaybackStatePath = null
+        if (data == null || statePath.isNullOrEmpty()) return
         fun num(vararg keys: String): Long {
             for (k in keys) {
                 val v = data.extras?.get(k)
@@ -172,19 +175,14 @@ class PlayerBridge(
         if (pos < 0) return
         val done = data.getStringExtra("end_by") == "playback_completion" ||
             (dur > 0 && pos >= dur * 0.9)
-        syncProgress(pos, dur, done)
+        syncProgress(statePath, pos, dur, done)
     }
 
-    private fun syncProgress(posMs: Long, durMs: Long, completed: Boolean) {
-        val explicitPath = activePlaybackStatePath
+    private fun syncProgress(explicitPath: String, posMs: Long, durMs: Long, completed: Boolean) {
         if (ioExecutor.isShutdown) return
         ioExecutor.execute {
             try {
-                val target = explicitPath?.let { File(it) }?.takeIf { it.isFile }
-                    ?: File(File(filesDir, "data"), "playback")
-                        .listFiles { x -> x.name.endsWith(".json") }
-                        ?.maxByOrNull { it.lastModified() }
-                    ?: return@execute
+                val target = File(explicitPath).takeIf { it.isFile } ?: return@execute
                 val obj = JSONObject(target.readText())
                 obj.put("progress_seconds", posMs / 1000L)
                 if (durMs > 0) obj.put("duration_seconds", durMs / 1000L)

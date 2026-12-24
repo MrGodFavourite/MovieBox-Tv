@@ -27,6 +27,8 @@ data class Stream(
     val source: String?,
     val hdr: String?,
     val language: String?,
+    val parsedLanguages: List<String> = emptyList(),
+    val normalizedLanguages: Set<String> = emptySet(),
     val size: Long,
     val server: String,
     val addon: String,
@@ -161,13 +163,25 @@ fun parseUiState(json: String): UiState {
                 val s = a!!.getJSONObject(i)
                 val server = s.optString("server")
                 val addon = s.text("addon") ?: server.substringBefore(" · ").trim().ifEmpty { server }
+                val rawLang = s.text("language")
+                val parsedLangs = rawLang
+                    ?.split(',', '/', '|', '+')
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.distinctBy { it.lowercase(java.util.Locale.US) }
+                    .orEmpty()
+                val normalizedLangs = parsedLangs.mapTo(HashSet(parsedLangs.size)) {
+                    it.lowercase(java.util.Locale.US)
+                }
                 Stream(
                     index = s.optInt("index", i),
                     resolution = s.optInt("resolution"),
                     codec = s.text("codec"),
                     source = s.text("source"),
                     hdr = s.text("hdr"),
-                    language = s.text("language"),
+                    language = rawLang,
+                    parsedLanguages = parsedLangs,
+                    normalizedLanguages = normalizedLangs,
                     size = s.optLong("size"),
                     server = server,
                     addon = addon,

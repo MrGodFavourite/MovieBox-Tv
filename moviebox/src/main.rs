@@ -52,8 +52,16 @@ impl Drop for TerminalGuard {
     }
 }
 
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
+fn main() -> std::io::Result<()> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.enable_all();
+    #[cfg(target_os = "android")]
+    builder.worker_threads(2);
+    let rt = builder.build()?;
+    rt.block_on(async_main())
+}
+
+async fn async_main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--proxy-for-vlc") {
         let target_url = args.get(pos + 1).cloned().unwrap_or_default();
@@ -125,7 +133,7 @@ async fn main() -> std::io::Result<()> {
 
     let stdout = std::io::stdout();
     let backend = ratatui_crossterm::CrosstermBackend::new(std::io::BufWriter::with_capacity(
-        262_144, stdout,
+        32_768, stdout,
     ));
     let mut terminal = ratatui::Terminal::new(backend)?;
     crossterm::terminal::enable_raw_mode()?;

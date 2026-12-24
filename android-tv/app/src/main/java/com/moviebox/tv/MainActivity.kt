@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.ComposeView
 import coil.Coil
 import coil.ImageLoader
 import coil.memory.MemoryCache
+import com.moviebox.tv.livetv.AppDohDns
+import com.moviebox.tv.livetv.clearMemoryCaches
 import com.moviebox.tv.nativeui.NativeUi
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
@@ -48,7 +50,11 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
     private lateinit var rootLayout: LinearLayout
     private lateinit var prefs: SharedPreferences
     private lateinit var palette: ThemePalette
-    private lateinit var posters: PosterManager
+    private lateinit var posterOverlay: FrameLayout
+    private val postersLazy = lazy {
+        PosterManager(this, posterOverlay, postersFile, handler, palette::dp, ::applyAmbientBackdrop)
+    }
+    private val posters: PosterManager by postersLazy
     private lateinit var backup: BackupManager
     private lateinit var player: PlayerBridge
     private lateinit var input: InputController
@@ -136,7 +142,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
                 (dm.heightPixels * 0.36f).toInt().coerceAtLeast(palette.dp(140))
             )
         )
-        val posterOverlay = FrameLayout(this).apply {
+        posterOverlay = FrameLayout(this).apply {
             isFocusable = false
             isFocusableInTouchMode = false
             isClickable = false
@@ -152,7 +158,6 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         rootLayout.addView(termStack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         postersFile = File(filesDir, "posters.tsv")
-        posters = PosterManager(this, posterOverlay, postersFile, handler, palette::dp, ::applyAmbientBackdrop)
         backup = BackupManager(filesDir, prefs, ::hasStorage, ioExecutor)
         player = PlayerBridge(this, filesDir, prefs, palette, handler, ioExecutor, ::send)
         updater = UpdateManager(this, prefs, palette, handler, netExecutor)
@@ -236,7 +241,11 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
 
         terminalView.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
             if (r - l != or - ol || b - t != ob - ot) {
-                handler.post { posters.update(terminalView.width, terminalView.height) }
+                handler.post {
+                    if (nativeUi?.visible != true && postersLazy.isInitialized()) {
+                        posters.update(terminalView.width, terminalView.height)
+                    }
+                }
             }
         }
 
@@ -244,6 +253,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         ioExecutor.execute {
             File(filesDir, "ui.json").delete()
             File(filesDir, "ui-cmd.txt").delete()
+            File(filesDir, "ui-cmds").deleteRecursively()
             player.writeOpenScript()
             backup.restoreSync()
             handler.post {
@@ -272,6 +282,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         val app = applicationContext
         Coil.setImageLoader(
             ImageLoader.Builder(app)
+                .okHttpClient { AppDohDns.sharedHttpClient }
                 .memoryCache { MemoryCache.Builder(app).maxSizePercent(0.15).build() }
                 .allowRgb565(true)
                 .respectCacheHeaders(false)
@@ -310,7 +321,11 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
     /** The terminal keeps focus underneath; alpha 0 means it is not painted. */
     private fun onNativeVisibility(visible: Boolean) {
         rootLayout.alpha = if (visible) 0f else 1f
-        if (visible) posters.clearAll() else posters.update(terminalView.width, terminalView.height)
+        if (visible) {
+            if (postersLazy.isInitialized()) posters.clearAll()
+        } else {
+            posters.update(terminalView.width, terminalView.height)
+        }
         terminalView.requestFocus()
     }
 
@@ -402,18 +417,22 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (::posters.isInitialized) posters.onTrimMemory(level)
-        // Frees poster memory for the video player; the disk cache reloads them.
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) Coil.imageLoader(this).memoryCache?.clear()
+        if (postersLazy.isInitialized()) posters.onTrimMemory(level)
+        // Frees poster and Live TV caches for the video player; disk caches reload them.
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            Coil.imageLoader(this).memoryCache?.clear()
+            clearMemoryCaches()
+        }
     }
 
     private fun restartSession(restore: Boolean = false) {
-        posters.clearAll()
+        if (postersLazy.isInitialized()) posters.clearAll()
         postersFile.delete()
         nativeUi?.hide()
         showSplash()
         File(filesDir, "ui.json").delete()
         File(filesDir, "ui-cmd.txt").delete()
+        File(filesDir, "ui-cmds").deleteRecursively()
         // Clear first, so the old session's exit is not treated as a crash.
         val old = session
         session = null
@@ -618,16 +637,28 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         uiExecutor.shutdownNow()
         netExecutor.shutdownNow()
         if (isFinishing) {
-            if (::posters.isInitialized) posters.shutdown()
+            if (postersLazy.isInitialized()) posters.shutdown()
             if (::backup.isInitialized) backup.backupAsync()
             ioExecutor.shutdown()
             try {
                 ioExecutor.awaitTermination(3000, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
             }
-            session?.finishIfRunning()
+            val runningSession = session
+            runningSession?.write("q")
             super.onDestroy()
-            android.os.Process.killProcess(android.os.Process.myPid())
+            kotlin.concurrent.thread(name = "moviebox-shutdown") {
+                val deadline = System.currentTimeMillis() + 350L
+                while (runningSession != null && runningSession.isRunning && System.currentTimeMillis() < deadline) {
+                    try {
+                        Thread.sleep(25L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+                runningSession?.finishIfRunning()
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
             return
         }
         super.onDestroy()
@@ -698,8 +729,9 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
                 hideKeyboard()
                 terminalView.requestFocus()
             }
-            title.startsWith("mb:ui:") -> handler.post {
-                nativeUi?.refresh()
+            title.startsWith("mb:ui:") -> {
+                val seq = title.removePrefix("mb:ui:").toLongOrNull() ?: 0L
+                handler.post { nativeUi?.refresh(seq) }
             }
             title.startsWith("mb:posters:") -> handler.post {
                 if (nativeUi?.visible != true) posters.update(terminalView.width, terminalView.height)
@@ -734,7 +766,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
         if (finishedSession !== session) return
         nativeUi?.hide()
         hideSplash()
-        posters.clearAll()
+        if (postersLazy.isInitialized()) posters.clearAll()
         sessionDone = true
         if (finishedSession.exitStatus == 0) {
             finish()

@@ -24,11 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.TvOff
+import com.moviebox.tv.AppIcons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -422,7 +419,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Filled.Public,
+                            imageVector = AppIcons.Public,
                             contentDescription = "Country",
                             tint = TextSecondary,
                             modifier = Modifier.size(15.dp)
@@ -571,7 +568,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
             } else if (errorMessage != null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                        Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = CinematicRed, modifier = Modifier.size(46.dp))
+                        Icon(AppIcons.ErrorOutline, contentDescription = null, tint = CinematicRed, modifier = Modifier.size(46.dp))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text("Could Not Load Channels", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         Text(errorMessage ?: "", color = TextSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
@@ -597,7 +594,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
             } else if (filteredChannels.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.TvOff, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(46.dp))
+                        Icon(AppIcons.TvOff, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(46.dp))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text("No channels found", color = TextSecondary, fontSize = 15.sp)
                     }
@@ -784,7 +781,7 @@ fun ChannelItemCard(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Filled.Tv,
+                        imageVector = AppIcons.Tv,
                         contentDescription = null,
                         tint = TextSecondary,
                         modifier = Modifier.size(28.dp)

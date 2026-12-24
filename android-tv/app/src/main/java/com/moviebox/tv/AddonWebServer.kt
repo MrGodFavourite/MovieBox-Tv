@@ -2,8 +2,8 @@ package com.moviebox.tv
 
 import android.os.Handler
 import android.os.Looper
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -62,13 +62,26 @@ class AddonWebServer(
         } catch (_: Exception) {
         }
         serverSocket = null
+        executor.shutdownNow()
+    }
+
+    private fun readHeaderLine(input: BufferedInputStream): String? {
+        val out = ByteArrayOutputStream(64)
+        var b = input.read()
+        if (b == -1) return null
+        while (b != -1) {
+            if (b == '\n'.code) break
+            if (b != '\r'.code && out.size() < 4096) out.write(b)
+            b = input.read()
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { client ->
             client.soTimeout = 5000
-            val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
-            val requestLine = reader.readLine() ?: return
+            val input = BufferedInputStream(client.getInputStream())
+            val requestLine = readHeaderLine(input) ?: return
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
             val method = parts[0]
@@ -76,7 +89,7 @@ class AddonWebServer(
 
             var contentLength = 0
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = readHeaderLine(input) ?: break
                 if (line.isEmpty()) break
                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
                     contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
@@ -85,18 +98,21 @@ class AddonWebServer(
 
             if (method.equals("POST", ignoreCase = true) && path.startsWith("/add")) {
                 val cappedLen = contentLength.coerceIn(0, 8192)
-                val buf = CharArray(cappedLen)
+                val buf = ByteArray(cappedLen)
                 var read = 0
                 while (read < cappedLen) {
-                    val n = reader.read(buf, read, cappedLen - read)
+                    val n = input.read(buf, read, cappedLen - read)
                     if (n <= 0) break
                     read += n
                 }
-                val body = String(buf, 0, read)
+                val body = String(buf, 0, read, StandardCharsets.UTF_8)
                 val rawUrl = extractFormParam(body, "url")?.trim().orEmpty()
-                val valid = rawUrl.startsWith("http://", ignoreCase = true) ||
-                    rawUrl.startsWith("https://", ignoreCase = true) ||
-                    rawUrl.startsWith("stremio://", ignoreCase = true)
+                val hasControlChars = rawUrl.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }
+                val valid = !hasControlChars && (
+                    rawUrl.startsWith("http://", ignoreCase = true) ||
+                        rawUrl.startsWith("https://", ignoreCase = true) ||
+                        rawUrl.startsWith("stremio://", ignoreCase = true)
+                    )
                 if (valid) {
                     mainHandler.post { onAddUrl(rawUrl) }
                     writeHtml(

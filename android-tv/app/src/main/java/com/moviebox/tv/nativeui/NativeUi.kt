@@ -10,8 +10,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 enum class RowKind(val id: String) { CONTINUE("cw"), RESULTS("results"), FAVORITES("fav") }
 
@@ -64,13 +66,7 @@ private fun qualityRank(label: String): Int = when (label) {
     else -> label.removeSuffix("p").toIntOrNull() ?: 1
 }
 
-fun streamLanguages(s: Stream): List<String> =
-    s.language
-        ?.split(',', '/', '|', '+')
-        ?.map { it.trim() }
-        ?.filter { it.isNotEmpty() }
-        ?.distinctBy { it.lowercase(java.util.Locale.US) }
-        .orEmpty()
+fun streamLanguages(s: Stream): List<String> = s.parsedLanguages
 
 fun streamMatchesFilter(
     s: Stream,
@@ -88,7 +84,7 @@ fun streamMatchesFilter(
         return false
     }
     if (ignore != FilterKind.LANGUAGE && filter.language != null &&
-        streamLanguages(s).none { it.equals(filter.language, ignoreCase = true) }
+        filter.language.lowercase(Locale.US) !in s.normalizedLanguages
     ) {
         return false
     }
@@ -224,19 +220,29 @@ class NativeUi(
     }
 
     private val refreshQueued = AtomicBoolean(false)
+    private val refreshCounter = AtomicLong(0L)
+    private val latestRequestedSeq = AtomicLong(0L)
+    private var lastAppliedSeq = 0L
+    private val cmdSeq = AtomicLong(0L)
+    private val cmdsDir = File(files, "ui-cmds")
 
     /** Reads and parses off the main thread so scrolling never stalls. */
-    fun refresh() {
+    fun refresh(titleSeq: Long = 0L) {
+        val seq = if (titleSeq > 0L) titleSeq else refreshCounter.incrementAndGet()
+        latestRequestedSeq.accumulateAndGet(seq) { cur, next -> maxOf(cur, next) }
         // One pending read is enough: it always picks up the newest file.
         if (io.isShutdown || !refreshQueued.compareAndSet(false, true)) return
         io.execute {
             refreshQueued.set(false)
+            val snapshotSeq = latestRequestedSeq.get()
             val next = try {
                 parseUiState(File(files, "ui.json").readText())
             } catch (_: Exception) {
                 return@execute
             }
             handler.post {
+                if (snapshotSeq < lastAppliedSeq) return@post
+                lastAppliedSeq = snapshotSeq
                 onReady()
                 show(next)
             }
@@ -279,10 +285,21 @@ class NativeUi(
     }
 
     fun command(line: String) {
-        try {
-            File(files, "ui-cmd.txt").appendText("$line\n")
-            sendToTerminal("\u001b[24~") // F12: "read the command file"
-        } catch (_: Exception) {
+        if (io.isShutdown) return
+        val seq = cmdSeq.incrementAndGet()
+        io.execute {
+            try {
+                if (!cmdsDir.exists()) cmdsDir.mkdirs()
+                val tmp = File(files, "cmd-$seq.tmp")
+                val dst = File(cmdsDir, "cmd-${"%012d".format(Locale.US, seq)}.cmd")
+                tmp.writeText("$line\n")
+                if (!tmp.renameTo(dst)) {
+                    dst.writeText("$line\n")
+                    tmp.delete()
+                }
+                handler.post { sendToTerminal("\u001b[24~") } // F12: "read the command queue"
+            } catch (_: Exception) {
+            }
         }
     }
 

@@ -10,18 +10,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
 import java.net.UnknownHostException
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
- * DNS-over-HTTPS resolver (Cloudflare 1.1.1.1) with automatic fallback to system DNS.
- * Helps bypass ISP DNS blocks for live IPTV playlists and CDN endpoints.
+ * DNS-over-HTTPS resolver (Cloudflare 1.1.1.1) with automatic fallback to system DNS,
+ * plus a shared base OkHttpClient so Coil, Live TV, and UpdateManager share one pool.
  */
 object AppDohDns : Dns {
-    private val pools = CopyOnWriteArrayList<ConnectionPool>()
+    val sharedHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val bootstrapClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        sharedHttpClient.newBuilder()
+            .dns(Dns.SYSTEM)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build()
@@ -40,11 +46,6 @@ object AppDohDns : Dns {
         } catch (_: Exception) {
             null
         }
-    }
-
-    fun registerConnectionPool(pool: ConnectionPool): ConnectionPool {
-        pools.add(pool)
-        return pool
     }
 
     override fun lookup(hostname: String): List<InetAddress> {

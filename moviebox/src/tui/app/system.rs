@@ -14,6 +14,7 @@ impl App {
                     self.state.expire_notifications();
                     if self.state.notifications.len() != before {
                         needs_redraw = true;
+                        self.state.native_dirty = true;
                     }
                 }
                 if self.state.status_timer > 0 {
@@ -21,6 +22,7 @@ impl App {
                     if self.state.status_timer == 0 {
                         self.state.status_message.clear();
                         needs_redraw = true;
+                        self.state.native_dirty = true;
                     }
                 }
                 if let Some((time, _, _)) = self.state.last_resize_time {
@@ -126,6 +128,8 @@ impl App {
                                     "Resolved {} direct stream sources (cached).",
                                     count
                                 ));
+                                self.state.dirty = true;
+                                self.state.native_dirty = true;
                             }
                         }
 

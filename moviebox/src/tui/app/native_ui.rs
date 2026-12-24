@@ -438,17 +438,31 @@ impl App {
         let Ok(files_dir) = std::env::var("MOVIEBOX_FILES") else {
             return;
         };
-        let source = std::path::PathBuf::from(files_dir).join("ui-cmd.txt");
-        let taken = source.with_extension("run");
-        if std::fs::rename(&source, &taken).is_err() {
-            return;
+        let cmds_dir = std::path::PathBuf::from(&files_dir).join("ui-cmds");
+        let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&cmds_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("cmd"))
+            .collect();
+        entries.sort();
+
+        let mut ran_any = false;
+        for path in entries {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let _ = std::fs::remove_file(&path);
+            for line in text.lines() {
+                if !line.trim().is_empty() {
+                    self.run_native_command(line);
+                    ran_any = true;
+                }
+            }
         }
-        let text = std::fs::read_to_string(&taken).unwrap_or_default();
-        let _ = std::fs::remove_file(&taken);
-        for line in text.lines() {
-            self.run_native_command(line);
+        if ran_any {
+            self.state.dirty = true;
+            self.state.native_dirty = true;
         }
-        self.state.dirty = true;
     }
 
     fn clear_native_focus(&mut self) {

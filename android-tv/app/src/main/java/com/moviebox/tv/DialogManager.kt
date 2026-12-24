@@ -889,8 +889,13 @@ class DialogManager(
             setPadding(0, dp(10), 0, dp(12))
         }
         val server = AddonWebServer { url ->
-            send("/config add $url\r")
-            statusTv.text = "Sent to MovieBox-Tv: $url"
+            val safeUrl = url.trim()
+            if (safeUrl.isEmpty() || safeUrl.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) {
+                statusTv.text = "Rejected invalid addon URL."
+                return@AddonWebServer
+            }
+            send("/config add $safeUrl\r")
+            statusTv.text = "Sent to MovieBox-Tv: $safeUrl"
             Toast.makeText(activity, "Installing addon from phone...", Toast.LENGTH_SHORT).show()
         }
         val url = server.start()

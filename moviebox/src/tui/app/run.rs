@@ -80,6 +80,7 @@ impl App {
             self.state.available_players.insert(0, kind);
         }
         let mut last_window_title = String::new();
+        let mut prev_native_visible = false;
         #[cfg(target_os = "android")]
         let mut last_android_theme = String::new();
         #[cfg(target_os = "android")]
@@ -145,22 +146,29 @@ impl App {
                     let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
                 }
             }
+            let native_visible = self.state.native_ui && self.native_ui_visible();
+            if prev_native_visible && !native_visible {
+                self.state.dirty = true;
+            }
             if self.state.dirty {
-                if let Err(err) = terminal.draw(|frame| self.draw(frame)) {
-                    log::warn!("transient draw warning: {err}");
-                }
-                #[cfg(target_os = "android")]
-                // Overlay posters are not shown under the native screens.
-                if self.state.native_posters
-                    && !(self.state.native_ui && self.native_ui_visible())
-                {
-                    self.sync_native_posters();
-                }
-                if self.state.native_ui {
-                    self.sync_native_ui();
+                if !native_visible {
+                    if let Err(err) = terminal.draw(|frame| self.draw(frame)) {
+                        log::warn!("transient draw warning: {err}");
+                    }
+                    #[cfg(target_os = "android")]
+                    if self.state.native_posters {
+                        self.sync_native_posters();
+                    }
                 }
                 self.state.dirty = false;
             }
+            if self.state.native_ui
+                && (self.state.native_dirty || native_visible != prev_native_visible)
+            {
+                self.sync_native_ui();
+                self.state.native_dirty = false;
+            }
+            prev_native_visible = native_visible;
 
             events.set_tick_active(self.needs_tick());
 
@@ -433,6 +441,12 @@ impl App {
             || !matches!(action, Action::Tick | Action::UpdateDownload(..))
         {
             self.state.dirty = true;
+            if !matches!(
+                action,
+                Action::Tick | Action::UpdateDownload(..) | Action::Resize(..)
+            ) {
+                self.state.native_dirty = true;
+            }
         }
         match action {
             Action::Quit => {

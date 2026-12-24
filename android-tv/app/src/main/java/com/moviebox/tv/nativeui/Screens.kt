@@ -30,15 +30,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.Backspace
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Tv
+import com.moviebox.tv.AppIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +66,8 @@ import java.util.Locale
 
 // All sizes below are pixels of the 2576x1449 design pictures.
 private const val DESIGN_WIDTH = 2576f
+private val HOURS_REGEX = Regex("(\\d+)\\s*h")
+private val MINUTES_REGEX = Regex("(\\d+)\\s*m")
 
 private val Cyan = Color(0xFF22D3EE)
 private val Red = Color(0xFFCC001F)
@@ -149,7 +146,7 @@ private fun PopupList(popup: Popup) {
         if (popup.rows.isNotEmpty()) list.scrollToItem((selected - 3).coerceAtLeast(0))
     }
     LazyColumn(state = list, modifier = Modifier.heightIn(max = 800.dp)) {
-        itemsIndexed(popup.rows) { i, item ->
+        itemsIndexed(popup.rows, key = { i, item -> "$i:${item.label}" }) { i, item ->
             val on = i == selected
             Row(
                 Modifier.fillMaxWidth()
@@ -319,7 +316,7 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
         contentPadding = PaddingValues(horizontal = 130.dp, vertical = 26.dp),
         horizontalArrangement = Arrangement.spacedBy(50.dp)
     ) {
-        itemsIndexed(data.cards) { i, card ->
+        itemsIndexed(data.cards, key = { i, card -> "${data.kind.id}:$i:${card.title}:${card.year}" }) { i, card ->
             val on = focused && i == index
             val shape = RoundedCornerShape(22.dp)
             Box(
@@ -386,7 +383,7 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
         val buttons = listOf<Pair<String, ImageVector?>>(
             "Play" to Icons.Filled.PlayArrow,
             (if (d.favorite) "Favorited" else "Favorite") to Icons.Filled.Star,
-            "Download" to Icons.Outlined.FileDownload,
+            "Download" to AppIcons.FileDownload,
             "Sources" to null
         )
         buttons.forEachIndexed { i, (label, icon) ->
@@ -434,7 +431,7 @@ private fun Picker(labels: List<String>, current: Int, cursor: DetailsCursor, zo
         modifier = Modifier.at(752, y).size(1716.dp, 60.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        itemsIndexed(labels) { i, label ->
+        itemsIndexed(labels, key = { i, label -> "${zone.name}:$i:$label" }) { i, label ->
             Text(label, color = if (i == current) Color.Black else Color.White, fontSize = 28.sp,
                 modifier = Modifier
                     .panel(30, if (i == current) Color.White else Color(0xFF1C1C21),
@@ -478,7 +475,7 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
             )
         } else {
             LazyColumn(state = list) {
-                itemsIndexed(visibleStreams) { i, s ->
+                itemsIndexed(visibleStreams, key = { _, s -> s.index }) { i, s ->
                     val on = i == selected
                     val focused = on && cursor.zone == Zone.STREAMS
                     Row(
@@ -548,7 +545,7 @@ private fun StreamFilterBar(d: Details, cursor: DetailsCursor) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(options) { i, opt ->
+                itemsIndexed(options, key = { _, opt -> opt.value ?: "__all__" }) { i, opt ->
                     val focused = i == idx
                     val active = (opt.value == null && currentVal == null) ||
                         (opt.value != null && currentVal != null && opt.value.equals(currentVal, ignoreCase = true))
@@ -639,8 +636,8 @@ private fun sizeLabel(bytes: Long) = when {
 /** Average bitrate from file size and runtime; null when either is unknown. */
 private fun bitrate(bytes: Long, duration: String?): String? {
     if (bytes <= 0 || duration == null) return null
-    val hours = Regex("(\\d+)\\s*h").find(duration)?.groupValues?.get(1)?.toInt() ?: 0
-    val minutes = Regex("(\\d+)\\s*m").find(duration)?.groupValues?.get(1)?.toInt() ?: 0
+    val hours = HOURS_REGEX.find(duration)?.groupValues?.get(1)?.toInt() ?: 0
+    val minutes = MINUTES_REGEX.find(duration)?.groupValues?.get(1)?.toInt() ?: 0
     val seconds = hours * 3600 + minutes * 60
     if (seconds <= 0) return null
     return "%.1f Mbps".format(Locale.US, bytes * 8.0 / seconds / 1_000_000.0)
@@ -650,25 +647,25 @@ private fun bitrate(bytes: Long, duration: String?): String? {
 
 private fun icon(item: MenuItem): ImageVector = when (item) {
     MenuItem.SEARCH -> Icons.Outlined.Search
-    MenuItem.BROWSE -> Icons.Outlined.Explore
+    MenuItem.BROWSE -> AppIcons.Explore
     MenuItem.FAVORITE -> Icons.Outlined.FavoriteBorder
-    MenuItem.DOWNLOAD -> Icons.Outlined.FileDownload
-    MenuItem.HISTORY -> Icons.Outlined.Schedule
-    MenuItem.LIVE_TV -> Icons.Outlined.Tv
-    MenuItem.ADDONS -> Icons.Outlined.Extension
+    MenuItem.DOWNLOAD -> AppIcons.FileDownload
+    MenuItem.HISTORY -> AppIcons.Schedule
+    MenuItem.LIVE_TV -> AppIcons.Tv
+    MenuItem.ADDONS -> AppIcons.Extension
     MenuItem.SETTINGS -> Icons.Outlined.Settings
 }
 
-/** Dimmed posters behind the menu: one scrim is far cheaper than 24 translucent layers. */
+/** Dimmed poster strip behind the menu, capped to 8 items to avoid decode/GC spikes on 1 GB TVs. */
 @Composable
 private fun MenuBackdrop(home: Home?) {
     val images = remember(home) {
-        home?.let { h -> (h.results + h.continueWatching + h.favorites).mapNotNull { it.image }.take(24) }.orEmpty()
+        home?.let { h -> (h.results + h.continueWatching + h.favorites).mapNotNull { it.image }.take(8) }.orEmpty()
     }
     images.forEachIndexed { i, image ->
-        Poster(image, 257, 390, Modifier.at(109 + (i % 8) * 300, 350 + (i / 8) * 432))
+        Poster(image, 257, 390, Modifier.at(109 + (i % 8) * 300, 350))
     }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)))
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.85f)))
 }
 
 @Composable
@@ -706,7 +703,7 @@ private fun MenuScreen(state: UiState, m: MenuCursor) {
 
     Box(Modifier.at(1033, 258).size(1207.dp, 98.dp), contentAlignment = Alignment.TopCenter) {
         LazyRow(Modifier.panel(49, Color(0xFF17171B)).padding(10.dp)) {
-            itemsIndexed(state.providers) { i, provider ->
+            itemsIndexed(state.providers, key = { _, provider -> provider }) { i, provider ->
                 val focused = m.area == MenuArea.TABS && m.tab == i
                 val active = provider == state.provider
                 Text(provider, color = if (active || focused) Color.White else Grey, fontSize = 35.sp,
@@ -740,7 +737,7 @@ private fun MenuScreen(state: UiState, m: MenuCursor) {
                 contentAlignment = Alignment.Center
             ) {
                 when (key) {
-                    "DEL" -> Icon(Icons.Outlined.Backspace, null, tint = Color.White, modifier = Modifier.size(46.dp))
+                    "DEL" -> Icon(AppIcons.Backspace, null, tint = Color.White, modifier = Modifier.size(46.dp))
                     "GO" -> Icon(Icons.Outlined.Search, null, tint = Color.White, modifier = Modifier.size(46.dp))
                     "Space", "Clear" -> Text(key, color = Grey, fontSize = 25.sp)
                     else -> Text(key, color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Medium)

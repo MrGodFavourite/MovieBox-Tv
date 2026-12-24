@@ -864,9 +864,14 @@ impl App {
 
             Action::UpdateDownload(prog, stat) => {
                 if self.state.download_progress != prog || self.state.download_status != stat {
+                    let pct_changed = self.state.download_progress.map(f64::floor)
+                        != prog.map(f64::floor);
                     self.state.download_progress = prog;
                     self.state.download_status = stat;
                     self.state.dirty = true;
+                    if pct_changed {
+                        self.state.native_dirty = true;
+                    }
                 }
             }
             Action::DownloadCompleted(path) => {

@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -21,20 +20,21 @@ import java.util.concurrent.TimeUnit
 internal const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 
-internal val liveHttpClient: OkHttpClient = OkHttpClient.Builder()
-    .dns(AppDohDns)
-    .connectionPool(AppDohDns.registerConnectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES)))
-    .connectTimeout(12, TimeUnit.SECONDS)
-    .readTimeout(18, TimeUnit.SECONDS)
-    .addInterceptor { chain ->
-        val original = chain.request()
-        val builder = original.newBuilder()
-        if (original.header("User-Agent").isNullOrBlank()) {
-            builder.header("User-Agent", DEFAULT_USER_AGENT)
+internal val liveHttpClient: OkHttpClient by lazy {
+    AppDohDns.sharedHttpClient.newBuilder()
+        .dns(AppDohDns)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val original = chain.request()
+            val builder = original.newBuilder()
+            if (original.header("User-Agent").isNullOrBlank()) {
+                builder.header("User-Agent", DEFAULT_USER_AGENT)
+            }
+            chain.proceed(builder.build())
         }
-        chain.proceed(builder.build())
-    }
-    .build()
+        .build()
+}
 
 /** Reads the body into memory and closes the connection, on success and failure. */
 internal fun okhttp3.Call.executeClosed(): Response {
@@ -68,6 +68,16 @@ internal const val CHANNELS_CACHE_EXPIRY_MS = 6 * 60 * 60 * 1000L
 // In-memory cache for instant tab/country switching
 internal val cachedChannelsByCountry = ConcurrentHashMap<String, List<UnifiedChannel>>()
 internal val channelsMemoryFetchTime = ConcurrentHashMap<String, Long>()
+
+internal fun clearMemoryCaches() {
+    cachedChannelsByCountry.clear()
+    channelsMemoryFetchTime.clear()
+    cachedZioChannels = null
+    cachedZioChannelsByName = null
+    cachedManishChannels = null
+    cachedManishById = null
+    cachedManishByName = null
+}
 
 internal data class CachedChannelsResult(
     val channels: List<UnifiedChannel>,

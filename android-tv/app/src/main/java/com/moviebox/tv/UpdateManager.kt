@@ -16,6 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import okhttp3.Call
+import com.moviebox.tv.livetv.AppDohDns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -58,7 +59,7 @@ class UpdateManager(
     )
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        AppDohDns.sharedHttpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)

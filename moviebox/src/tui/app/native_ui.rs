@@ -383,6 +383,8 @@ impl App {
                     "codec": badges.codec,
                     "source": badges.source,
                     "hdr": badges.hdr,
+                    "imax": crate::providers::moviebox::title::has_imax_tag(&r.filename)
+                        || crate::providers::moviebox::title::has_imax_tag(server),
                     "language": badges.language,
                     "size": r.size_bytes,
                     "server": server,

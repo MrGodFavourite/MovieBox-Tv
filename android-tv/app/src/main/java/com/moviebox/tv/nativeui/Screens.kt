@@ -494,6 +494,7 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
                             s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
                             s.source?.let { Chip(it, Color(0xFF17406F)) }
                             s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
+                            if (s.imax) Chip("IMAX", Color(0xFF0B5FA5))
                             s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
                             if (s.https) Chip("HTTPS", Color(0xFF14653A))
                         }

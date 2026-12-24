@@ -14,7 +14,7 @@ const MAX_MANIFEST_BYTES: usize = 10 * 1024 * 1024;
 const CHUNK_IDLE_TIMEOUT_SECS: u64 = 60;
 const WATCHDOG_IDLE_SECS: u64 = 21_600;
 // Bigger ranges mean far fewer round trips per segment (was 95 KiB).
-const DASH_RANGE_CHUNK_BYTES: usize = 256 * 1024;
+const DASH_RANGE_CHUNK_BYTES: usize = 512 * 1024;
 #[cfg(not(target_os = "android"))]
 const MAX_CACHED_SEGMENTS: usize = 24;
 #[cfg(not(target_os = "android"))]

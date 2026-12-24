@@ -1028,6 +1028,15 @@ pub fn moviebox_play_info_json_to_releases(
         };
 
         let codec_disp = codec.as_deref().unwrap_or(format_type);
+        // Title cleaning drops "[IMAX]", so read the tag from the raw text first.
+        let imax = crate::providers::moviebox::title::has_imax_tag(raw_title_prefix)
+            || ["title", "fileName"].iter().any(|key| {
+                stream
+                    .get(*key)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(crate::providers::moviebox::title::has_imax_tag)
+            });
+        let imax_tag = if imax { " IMAX" } else { "" };
 
         let highest_res = parsed_resolutions.first().copied().unwrap_or(0) as f64;
 
@@ -1055,9 +1064,9 @@ pub fn moviebox_play_info_json_to_releases(
                 format!("{res_label} {codec_disp}")
             };
             let filename = if season > 0 && episode > 0 {
-                format!("{title_prefix} S{season:02}E{episode:02} {label_parts}")
+                format!("{title_prefix}{imax_tag} S{season:02}E{episode:02} {label_parts}")
             } else {
-                format!("{title_prefix} {label_parts}")
+                format!("{title_prefix}{imax_tag} {label_parts}")
             };
 
             let mirror = SourceMirror {

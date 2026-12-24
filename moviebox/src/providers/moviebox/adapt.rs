@@ -720,6 +720,7 @@ pub fn is_deprecation_notice_url(url: &str) -> bool {
         || lower.contains("/notice.mp4")
         || lower.contains("please_update")
         || lower.contains("update_app")
+        || (lower.contains("aoneroom.com/other/") && lower.contains("upgrade"))
         || (lower.contains("macdn.aoneroom.com") && lower.contains("/other/"))
 }
 

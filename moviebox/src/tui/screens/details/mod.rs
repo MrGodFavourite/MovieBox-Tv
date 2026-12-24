@@ -1492,7 +1492,13 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             .header(header)
             .column_spacing(col_gap)
             .row_highlight_style(streams_highlight_style)
-            .highlight_symbol(streams_highlight_symbol);
+            .highlight_symbol(
+                if modal_active && state.details_pane == crate::tui::state::DetailsPane::Streams {
+                    "  "
+                } else {
+                    streams_highlight_symbol
+                },
+            );
         frame.render_stateful_widget(
             streams_table,
             inner_chunks[chunk_idx],

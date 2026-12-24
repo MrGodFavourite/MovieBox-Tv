@@ -783,7 +783,7 @@ mod tests {
     #[test]
     fn test_extract_media_tags_imax_and_web_types() {
         let imax = extract_media_tags("Movie.2024.IMAX.1080p.WEB-DL.DDP5.1.x265", "");
-        assert_eq!(imax.source, Some("IMAX WEB-DL"));
+        assert_eq!(imax.source, Some("WEB-DL IMAX"));
         let webrip = extract_media_tags("Movie.2024.1080p.WEBRip.x264", "");
         assert_eq!(webrip.source, Some("WEBRip"));
         let plain = extract_media_tags("Movie 2024 1080p", "");

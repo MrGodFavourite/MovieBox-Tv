@@ -488,7 +488,7 @@
             ..Default::default()
         };
         let content_rich = search_content(&state_rich, SearchViewState::Editing, 80);
-        assert!(content_rich.contains("❯ Search movies, series & anime…"));
+        assert!(content_rich.contains("❯ Search movies, genres, directors…"));
         assert!(!content_rich.contains("▎"));
 
         let state_basic = AppState {
@@ -497,7 +497,7 @@
             ..Default::default()
         };
         let content_basic = search_content(&state_basic, SearchViewState::Editing, 80);
-        assert!(content_basic.contains("> Search movies, series & anime…"));
+        assert!(content_basic.contains("> Search movies, genres, directors…"));
         assert!(!content_basic.contains("█"));
     }
 
@@ -506,12 +506,12 @@
         let mut state = AppState::default();
         assert_eq!(
             dynamic_search_placeholder(&state),
-            "Search movies, series & anime…"
+            "Search movies, genres, directors…"
         );
         state.tick_count = 100;
         assert_eq!(
             dynamic_search_placeholder(&state),
-            "Search movies, series & anime…"
+            "Search movies, genres, directors…"
         );
 
         let tv_state = AppState {
@@ -770,7 +770,7 @@
             rendered.push('\n');
         }
         assert!(rendered.contains('❯'));
-        assert!(rendered.contains("Search movies, series & anime…"));
+        assert!(rendered.contains("Search movies, genres, directors…"));
         assert!(rendered.contains("[MovieBox"));
         assert!(rendered.contains(crate::tui::text::CTRL_P_STR));
 

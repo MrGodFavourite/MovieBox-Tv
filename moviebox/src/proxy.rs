@@ -1065,6 +1065,11 @@ fn parse_byte_range_request(header_val: &str, total: usize) -> Option<(usize, us
     }
     let spec = header_val.trim().strip_prefix("bytes=")?;
     let (start_str, end_str) = spec.split_once('-')?;
+    // "bytes=-N" asks for the last N bytes.
+    if start_str.trim().is_empty() {
+        let suffix = end_str.trim().parse::<usize>().ok()?;
+        return (suffix > 0).then(|| (total.saturating_sub(suffix), total - 1));
+    }
     let start = start_str.trim().parse::<usize>().ok()?;
     if start >= total {
         return None;

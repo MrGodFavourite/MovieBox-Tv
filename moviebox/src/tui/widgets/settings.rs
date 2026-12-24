@@ -989,7 +989,7 @@ mod tests {
         assert_eq!(cat_modes, Some(SettingsCategory::ContentModes));
 
         let row_rects = settings_row_rects(popup, SettingsCategory::General);
-        assert_eq!(row_rects.len(), 3);
+        assert_eq!(row_rects.len(), 4);
 
         let clicked_row = settings_row_at(popup, SettingsCategory::General, 40, row_rects[0].y);
         assert_eq!(clicked_row, Some(0));

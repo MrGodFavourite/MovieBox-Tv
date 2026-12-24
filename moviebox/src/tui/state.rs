@@ -439,6 +439,11 @@ pub struct AppState {
     pub native_posters_grid: (u16, u16),
     pub last_native_posters_payload: String,
     pub native_posters_seq: u64,
+    /// Native Android screens mirror this state (see `app/native_ui.rs`).
+    pub native_ui: bool,
+    pub native_ui_last: String,
+    pub native_ui_seq: u64,
+    pub native_home_requested: bool,
     /// D-pad / keyboard focus on the "Discover Categories" rows of the empty home screen.
     pub discover_focus: Option<usize>,
     /// D-pad focus on the top search bar or provider pill on the home screen.
@@ -639,6 +644,10 @@ impl Default for AppState {
             native_posters_grid: (0, 0),
             last_native_posters_payload: String::new(),
             native_posters_seq: 0,
+            native_ui: std::env::var("MOVIEBOX_NATIVE_UI").is_ok_and(|v| v == "1"),
+            native_ui_last: String::new(),
+            native_ui_seq: 0,
+            native_home_requested: false,
             discover_focus: None,
             home_top_focus: HomeTopFocus::None,
             home_deck_tab: HomeDeckTab::default(),

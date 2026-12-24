@@ -1,7 +1,6 @@
 package com.moviebox.tv
 
 import android.Manifest
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -23,6 +22,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.ComposeView
+import com.moviebox.tv.nativeui.NativeUi
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -34,7 +36,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
+class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionClient {
 
     private lateinit var terminalView: TerminalView
     private lateinit var rootLayout: LinearLayout
@@ -60,6 +62,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private var pendingThemeMigration: String? = null
     private var activeProvider: String = "MovieBox"
     private lateinit var ambientBackdrop: View
+    /** Native screens; TV only, and off when the classic layout is chosen. */
+    private var nativeUi: NativeUi? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -162,7 +166,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             onCheckUpdates = { updater.checkForUpdates(manual = true) },
             onRunSelfTest = ::runMovieBoxSelfTest,
             onExportDiagnostics = ::exportDiagnostics,
-            onExitApp = { finish() }
+            onExitApp = { finish() },
+            onToggleLayout = {
+                prefs.edit().putBoolean("classic_ui", !prefs.getBoolean("classic_ui", false)).apply()
+                recreateApp()
+            }
         )
         input = InputController(
             context = this,
@@ -182,7 +190,24 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             )
         }
-        setContentView(rootLayout)
+        val frame = FrameLayout(this)
+        frame.addView(rootLayout, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (isTv && !prefs.getBoolean("classic_ui", false)) {
+            val compose = ComposeView(this)
+            frame.addView(compose, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            nativeUi = NativeUi(
+                activity = this,
+                view = compose,
+                handler = handler,
+                io = ioExecutor,
+                sendToTerminal = ::send,
+                onVisibility = ::onNativeVisibility,
+                onLiveTv = ::openLiveTv,
+                onSettings = { dialogs.showMenu() },
+                onExit = ::confirmExit
+            )
+        }
+        setContentView(frame)
 
         terminalView.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
             if (r - l != or - ol || b - t != ob - ot) {
@@ -192,6 +217,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
 
         player.startObserver()
         ioExecutor.execute {
+            File(filesDir, "ui.json").delete()
+            File(filesDir, "ui-cmd.txt").delete()
             player.writeOpenScript()
             backup.restoreSync()
             handler.post {
@@ -228,6 +255,28 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             intArrayOf(topTint, Color.TRANSPARENT)
         )
         ambientBackdrop.visibility = View.VISIBLE
+    }
+
+    /** The terminal keeps focus underneath; alpha 0 means it is not painted. */
+    private fun onNativeVisibility(visible: Boolean) {
+        rootLayout.alpha = if (visible) 0f else 1f
+        if (visible) posters.clearAll() else posters.update(terminalView.width, terminalView.height)
+        terminalView.requestFocus()
+    }
+
+    private fun confirmExit() {
+        palette.showStyledDialog(
+            AlertDialog.Builder(this)
+                .setTitle("Exit MovieBox?")
+                .setPositiveButton("Exit") { _, _ -> finish() }
+                .setNegativeButton("Cancel", null)
+        )
+    }
+
+    /** The core reads the layout choice at start, so relaunch cleanly. */
+    private fun recreateApp() {
+        Toast.makeText(this, "Layout changed. Open MovieBox again.", Toast.LENGTH_LONG).show()
+        finish()
     }
 
     private fun send(s: String) {
@@ -269,7 +318,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         }
     }
 
-    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+    override fun onRequestPermissionsResult(code: Int, perms: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
         if (code == 77 && hasStorage() &&
             (!prefs.getBoolean("restore_checked", false) || !prefs.contains("download_dir"))
@@ -294,6 +343,9 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private fun restartSession(restore: Boolean = false) {
         posters.clearAll()
         postersFile.delete()
+        nativeUi?.hide()
+        File(filesDir, "ui.json").delete()
+        File(filesDir, "ui-cmd.txt").delete()
         // Clear first, so the old session's exit is not treated as a crash.
         val old = session
         session = null
@@ -333,6 +385,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         if (chosen != null) env["MOVIEBOX_DOWNLOAD_DIR_FORCE"] = chosen
         env["MOVIEBOX_IMAGE_PROTOCOL"] = "halfblocks"
         env["MOVIEBOX_NATIVE_POSTERS"] = "1"
+        if (nativeUi != null) env["MOVIEBOX_NATIVE_UI"] = "1"
         if (isTvDevice) env["MOVIEBOX_DEFAULT_THEME"] = "OLED"
         pendingThemeMigration?.let {
             env["MOVIEBOX_MIGRATE_THEME"] = it
@@ -461,7 +514,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean =
-        if (::input.isInitialized && input.dispatchKeyEvent(e)) true else super.dispatchKeyEvent(e)
+        if (nativeUi?.onKey(e) == true) true
+        else if (::input.isInitialized && input.dispatchKeyEvent(e)) true else super.dispatchKeyEvent(e)
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
@@ -556,8 +610,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
                 hideKeyboard()
                 terminalView.requestFocus()
             }
+            title.startsWith("mb:ui:") -> handler.post {
+                nativeUi?.refresh()
+            }
             title.startsWith("mb:posters:") -> handler.post {
-                posters.update(terminalView.width, terminalView.height)
+                if (nativeUi?.visible != true) posters.update(terminalView.width, terminalView.height)
             }
             title.startsWith("mb:toast:") -> {
                 val msg = title.removePrefix("mb:toast:").trim()
@@ -587,6 +644,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
 
     override fun onSessionFinished(finishedSession: TerminalSession) {
         if (finishedSession !== session) return
+        nativeUi?.hide()
         posters.clearAll()
         sessionDone = true
         if (finishedSession.exitStatus == 0) {

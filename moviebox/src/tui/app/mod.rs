@@ -10,6 +10,7 @@ mod download;
 mod favorites;
 mod keyboard;
 mod mouse;
+mod native_ui;
 mod navigation;
 mod playback;
 mod requests;

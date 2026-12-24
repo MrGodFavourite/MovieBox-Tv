@@ -163,6 +163,9 @@ impl App {
                 if self.state.native_posters {
                     self.sync_native_posters();
                 }
+                if self.state.native_ui {
+                    self.sync_native_ui();
+                }
                 self.state.dirty = false;
             }
 

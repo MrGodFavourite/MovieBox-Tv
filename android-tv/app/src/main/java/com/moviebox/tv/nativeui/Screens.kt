@@ -1,0 +1,542 @@
+package com.moviebox.tv.nativeui
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Backspace
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+// All sizes below are pixels of the 2576x1449 design pictures.
+private const val DESIGN_WIDTH = 2576f
+
+private val Cyan = Color(0xFF22D3EE)
+private val Red = Color(0xFFCC001F)
+private val Panel = Color(0xFF141418)
+private val Line = Color(0xFF2A2A31)
+private val Grey = Color(0xFF9A9AA3)
+private val Dim = Color(0xFF6E6E78)
+
+@Composable
+fun NativeRoot(ui: NativeUi) {
+    val state = ui.state
+    if (!state.visible) return
+    val widthPx = LocalContext.current.resources.displayMetrics.widthPixels
+    CompositionLocalProvider(LocalDensity provides Density(widthPx / DESIGN_WIDTH, 1f)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            val menu = ui.menu
+            when {
+                menu != null -> MenuScreen(state, menu)
+                state.onDetails -> state.details?.let { DetailsScreen(ui, state, it) }
+                else -> HomeScreen(ui, state)
+            }
+            Banner(state)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.Banner(state: UiState) {
+    val text = when {
+        state.resolving -> "Preparing playback…"
+        state.download != null -> state.download
+        else -> state.message
+    } ?: return
+    Text(
+        text,
+        color = Color.White,
+        fontSize = 28.sp,
+        maxLines = 2,
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 24.dp)
+            .clip(RoundedCornerShape(40.dp))
+            .background(Color(0xF01C1C21))
+            .padding(horizontal = 36.dp, vertical = 16.dp)
+    )
+}
+
+private fun Modifier.at(x: Int, y: Int) = offset(x = x.dp, y = y.dp)
+
+private fun Modifier.panel(radius: Int, fill: Color = Panel, stroke: Color = Line, width: Int = 2) =
+    clip(RoundedCornerShape(radius.dp))
+        .background(fill)
+        .border(width.dp, stroke, RoundedCornerShape(radius.dp))
+
+/** Posters are decoded at card size in 16-bit colour to keep memory low on TV boxes. */
+@Composable
+private fun Poster(source: String?, width: Int, height: Int, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
+    Box(modifier.size(width.dp, height.dp).background(Color(0xFF121216))) {
+        if (source != null) {
+            val request = remember(source, width, height, density) {
+                ImageRequest.Builder(context)
+                    .data(if (source.startsWith("/")) File(source) else source)
+                    .size((width * density).toInt(), (height * density).toInt())
+                    .bitmapConfig(Bitmap.Config.RGB_565)
+                    .build()
+            }
+            AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+// ---------- Home (design 1) ----------
+
+@Composable
+private fun HomeScreen(ui: NativeUi, state: UiState) {
+    val home = state.home ?: return
+    val rows = homeRows(home)
+    val cursor = ui.home
+    val row = cursor.row.coerceAtMost(rows.size - 1)
+
+    Text("MOVIEBOX", color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.at(130, 140))
+    Box(Modifier.at(390, 146).size(14.dp).clip(RoundedCornerShape(7.dp)).background(Cyan))
+
+    val searchFocused = row == -1 && cursor.top == 0
+    Row(
+        Modifier.at(791, 134).size(625.dp, 73.dp)
+            .panel(37, Color(0xFF17171B), if (searchFocused) Cyan else Line, if (searchFocused) 5 else 2)
+            .padding(start = 28.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Outlined.Search, null, tint = Grey, modifier = Modifier.size(34.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(home.query.ifEmpty { "Search movies, series & anime..." }, color = Grey, fontSize = 29.sp, maxLines = 1)
+    }
+
+    Row(
+        Modifier.at(1735, 134).size(711.dp, 73.dp).panel(37, Color(0xFF17171B)).padding(6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        listOf(state.provider, "Live TV", "Favorites", "Settings").forEachIndexed { i, label ->
+            val focused = row == -1 && cursor.top == i + 1
+            Box(
+                Modifier.fillMaxHeight().width(if (i == 0) 184.dp else 166.dp)
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(if (i == 0 || focused) Color(0xFF2C2C33) else Color.Transparent)
+                    .border(4.dp, if (focused) Cyan else Color.Transparent, RoundedCornerShape(32.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(label, color = if (i == 0 || focused) Color.White else Grey, fontSize = 29.sp, maxLines = 1)
+            }
+        }
+    }
+
+    if (rows.isEmpty()) {
+        Text(
+            home.error ?: if (state.loading) "Loading…" else "Search for a movie or series to start.",
+            color = Grey, fontSize = 34.sp, modifier = Modifier.at(130, 300)
+        )
+    }
+    val first = (row - 1).coerceAtLeast(0)
+    rows.getOrNull(first)?.let { CardRow(it, 279, cursor.cols[it.kind] ?: 0, row == first) }
+    rows.getOrNull(first + 1)?.let { CardRow(it, 925, cursor.cols[it.kind] ?: 0, row == first + 1) }
+
+    val active = rows.getOrNull(row)
+    val card = active?.cards?.getOrNull((cursor.cols[active.kind] ?: 0).coerceAtMost(active.cards.size - 1))
+    Row(
+        Modifier.at(0, 1328).size(2576.dp, 121.dp).background(Color(0xFF121216)).padding(start = 68.dp, end = 68.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (card != null) {
+            Text(card.title.uppercase(), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            val meta = listOfNotNull(
+                card.year.ifEmpty { null },
+                card.duration,
+                card.genres?.ifEmpty { null },
+                if (card.series && card.season > 0) "S${card.season} E${card.episode}" else if (card.series) "Series" else "Movie"
+            )
+            meta.forEach { Text("   •   $it", color = Grey, fontSize = 29.sp, maxLines = 1) }
+        }
+        Spacer(Modifier.weight(1f))
+        Hint("OK", "Play")
+        Spacer(Modifier.width(30.dp))
+        Hint("MENU", "Quick Menu")
+    }
+}
+
+@Composable
+private fun Hint(key: String, label: String) {
+    Row(
+        Modifier.height(66.dp).panel(33, Color(0xFF1A1A1F)).padding(horizontal = 30.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(key, color = Grey, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.border(2.dp, Dim, RoundedCornerShape(6.dp)).padding(horizontal = 9.dp, vertical = 2.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(label, color = Color.White, fontSize = 29.sp)
+    }
+}
+
+@Composable
+private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
+    val list = rememberLazyListState()
+    val index = selected.coerceIn(0, data.cards.size - 1)
+    LaunchedEffect(data.kind, index) { list.animateScrollToItem((index - 1).coerceAtLeast(0)) }
+    Text(data.title, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.SemiBold,
+        maxLines = 1, modifier = Modifier.at(130, y))
+    LazyRow(
+        state = list,
+        modifier = Modifier.at(0, y + 58).size(2576.dp, 548.dp),
+        contentPadding = PaddingValues(horizontal = 130.dp, vertical = 26.dp),
+        horizontalArrangement = Arrangement.spacedBy(50.dp)
+    ) {
+        itemsIndexed(data.cards) { i, card ->
+            val on = focused && i == index
+            val shape = RoundedCornerShape(22.dp)
+            Box(
+                Modifier.size(344.dp, 492.dp)
+                    .graphicsLayer { scaleX = if (on) 1.08f else 1f; scaleY = if (on) 1.08f else 1f }
+                    .clip(shape)
+                    .border(if (on) 6.dp else 2.dp, if (on) Cyan else Line, shape)
+                    .padding(if (on) 6.dp else 2.dp)
+            ) {
+                Poster(card.image, 344, 492, Modifier.clip(RoundedCornerShape(18.dp)))
+                if (card.image == null) {
+                    Text(card.title, color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.Center).padding(20.dp))
+                }
+                if (on) card.rating?.let {
+                    Badge("★ $it", Modifier.align(Alignment.TopEnd).padding(16.dp))
+                }
+                card.progress?.let { p ->
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).padding(start = 22.dp, end = 22.dp, bottom = 22.dp)
+                            .fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x66FFFFFF))
+                    ) {
+                        Box(Modifier.fillMaxHeight().fillMaxWidth((p / 100f).coerceIn(0f, 1f)).background(Color(0xFFE5E5E5)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Badge(text: String, modifier: Modifier) {
+    Text(text, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold,
+        modifier = modifier.panel(10, Color(0xCC17171B)).padding(horizontal = 14.dp, vertical = 5.dp))
+}
+
+// ---------- Details (design 2) ----------
+
+@Composable
+private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
+    val cursor = ui.details
+    Box(Modifier.fillMaxWidth().height(420.dp).background(Brush.verticalGradient(listOf(Color(0xFF0D0D22), Color.Black))))
+    Text("MOVIEBOX", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold, modifier = Modifier.at(1986, 113))
+    Text(remember(state) { SimpleDateFormat("h:mm a", Locale.US).format(Date()) },
+        color = Grey, fontSize = 31.sp, modifier = Modifier.at(2270, 120))
+
+    Poster(d.image, 533, 802, Modifier.at(109, 277).panel(28))
+
+    Text(d.title.uppercase(), color = Color.White, fontSize = 88.sp, fontWeight = FontWeight.Bold,
+        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 278).width(1716.dp))
+
+    Row(Modifier.at(752, 417), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+        listOfNotNull(d.year, d.duration, d.rating?.let { "★ $it" }, d.genres.take(2).joinToString(", ").ifEmpty { null })
+            .forEach {
+                Text(it, color = Color(0xFFD4D4DA), fontSize = 29.sp, maxLines = 1,
+                    modifier = Modifier.panel(10, Color(0xFF17171B)).padding(horizontal = 20.dp, vertical = 8.dp))
+            }
+    }
+
+    Text(d.description.orEmpty(), color = Color(0xFFB4B4BC), fontSize = 31.sp, lineHeight = 49.sp,
+        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 502).width(1320.dp))
+
+    Row(Modifier.at(752, 664), horizontalArrangement = Arrangement.spacedBy(33.dp)) {
+        val buttons = listOf<Pair<String, ImageVector?>>(
+            "Play" to Icons.Filled.PlayArrow,
+            (if (d.favorite) "Favorited" else "Favorite") to Icons.Filled.Star,
+            "Download" to Icons.Outlined.FileDownload,
+            "Sources" to null
+        )
+        buttons.forEachIndexed { i, (label, icon) ->
+            val on = cursor.zone == Zone.BUTTONS && cursor.index == i
+            Row(
+                Modifier.height(94.dp).panel(47, if (on) Color.White else Color(0xFF1C1C21), Color.Transparent)
+                    .padding(horizontal = 46.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val tint = if (on) Color.Black else Color.White
+                icon?.let {
+                    Icon(it, null, tint = tint, modifier = Modifier.size(40.dp))
+                    Spacer(Modifier.width(14.dp))
+                }
+                Text(label, color = tint, fontSize = 33.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+
+    // Series and dub pickers sit between the buttons and the stream list.
+    var y = 780
+    if (d.series && d.seasons.isNotEmpty()) {
+        Picker(d.seasons.map { "Season $it" }, d.seasonIndex, cursor, Zone.SEASONS, y)
+        y += 72
+    }
+    if (d.series && d.episodes.isNotEmpty()) {
+        Picker(d.episodes.map { "E$it" }, d.episodeIndex, cursor, Zone.EPISODES, y)
+        y += 72
+    }
+    if (d.languages.size > 1) {
+        Picker(d.languages, d.languageIndex, cursor, Zone.LANGUAGES, y)
+        y += 72
+    }
+    StreamList(d, cursor, maxOf(845, y + 6))
+}
+
+@Composable
+private fun Picker(labels: List<String>, current: Int, cursor: DetailsCursor, zone: Zone, y: Int) {
+    val list = rememberLazyListState()
+    val on = cursor.zone == zone
+    val target = if (on) cursor.index else current
+    LaunchedEffect(target, labels.size) { list.animateScrollToItem((target - 2).coerceIn(0, labels.size - 1)) }
+    LazyRow(
+        state = list,
+        modifier = Modifier.at(752, y).size(1716.dp, 60.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        itemsIndexed(labels) { i, label ->
+            Text(label, color = if (i == current) Color.Black else Color.White, fontSize = 28.sp,
+                modifier = Modifier
+                    .panel(30, if (i == current) Color.White else Color(0xFF1C1C21),
+                        if (on && i == cursor.index) Cyan else Color.Transparent, 5)
+                    .padding(horizontal = 28.dp, vertical = 10.dp))
+        }
+    }
+}
+
+@Composable
+private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
+    val list = rememberLazyListState()
+    val selected = cursor.stream.coerceIn(0, (d.streams.size - 1).coerceAtLeast(0))
+    LaunchedEffect(selected) { list.animateScrollToItem((selected - 1).coerceAtLeast(0)) }
+    Column(Modifier.at(752, y).size(1716.dp, (1340 - y).dp).panel(30, Color(0xFF101014), Color(0xFF222228))
+        .padding(horizontal = 34.dp, vertical = 30.dp)) {
+        val header = when {
+            d.streams.isNotEmpty() -> "STREAM SELECTOR — ${d.streams.size} SOURCES AVAILABLE"
+            d.fetching -> "STREAM SELECTOR — LOADING SOURCES…"
+            else -> d.error ?: "STREAM SELECTOR — NO SOURCES YET"
+        }
+        Text(header, color = Grey, fontSize = 29.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Spacer(Modifier.height(16.dp))
+        LazyColumn(state = list) {
+            itemsIndexed(d.streams) { i, s ->
+                val on = i == selected
+                val focused = on && cursor.zone == Zone.STREAMS
+                Row(
+                    Modifier.fillMaxWidth().height(93.dp)
+                        .panel(18, if (on) Color(0xFF0C1A20) else Color.Transparent,
+                            if (on) Cyan else Color.Transparent, if (focused) 6 else 3)
+                        .padding(horizontal = 26.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val res = resolutionLabel(s.resolution)
+                    Text("Stream #%02d • %s".format(i + 1, res), color = Color.White, fontSize = 31.sp,
+                        maxLines = 1, modifier = Modifier.width(386.dp))
+                    Text(sizeLabel(s.size), color = Grey, fontSize = 31.sp, maxLines = 1, modifier = Modifier.width(176.dp))
+                    Row(Modifier.width(720.dp), horizontalArrangement = Arrangement.spacedBy(17.dp)) {
+                        if (s.resolution > 0) Chip(if (s.resolution >= 2160) "4K" else res, Color(0xFF0E5A6B))
+                        s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
+                        s.source?.let { Chip(it, Color(0xFF17406F)) }
+                        s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
+                        s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
+                        if (s.https) Chip("HTTPS", Color(0xFF14653A))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val rate = bitrate(s.size, d.duration)
+                    Text(listOfNotNull(s.server.take(22), rate).joinToString(" • "), color = Grey,
+                        fontSize = 27.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Chip(text: String, color: Color) {
+    Text(text.uppercase(), color = Color.White, fontSize = 24.sp, maxLines = 1,
+        modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(color).padding(horizontal = 16.dp, vertical = 6.dp))
+}
+
+private fun resolutionLabel(r: Int) = when {
+    r >= 2160 -> "4K UHD"
+    r > 0 -> "${r}p"
+    else -> "Auto"
+}
+
+private fun sizeLabel(bytes: Long) = when {
+    bytes <= 0 -> ""
+    bytes >= 1L shl 30 -> "%.1f GB".format(Locale.US, bytes / (1L shl 30).toDouble())
+    else -> "%d MB".format(bytes / (1L shl 20))
+}
+
+/** Average bitrate from file size and runtime; null when either is unknown. */
+private fun bitrate(bytes: Long, duration: String?): String? {
+    if (bytes <= 0 || duration == null) return null
+    val hours = Regex("(\\d+)\\s*h").find(duration)?.groupValues?.get(1)?.toInt() ?: 0
+    val minutes = Regex("(\\d+)\\s*m").find(duration)?.groupValues?.get(1)?.toInt() ?: 0
+    val seconds = hours * 3600 + minutes * 60
+    if (seconds <= 0) return null
+    return "%.1f Mbps".format(Locale.US, bytes * 8.0 / seconds / 1_000_000.0)
+}
+
+// ---------- Menu and search (design 3) ----------
+
+private fun icon(item: MenuItem): ImageVector = when (item) {
+    MenuItem.SEARCH -> Icons.Outlined.Search
+    MenuItem.BROWSE -> Icons.Outlined.Explore
+    MenuItem.FAVORITE -> Icons.Outlined.FavoriteBorder
+    MenuItem.DOWNLOAD -> Icons.Outlined.FileDownload
+    MenuItem.HISTORY -> Icons.Outlined.Schedule
+    MenuItem.LIVE_TV -> Icons.Outlined.Tv
+    MenuItem.ADDONS -> Icons.Outlined.Extension
+    MenuItem.SETTINGS -> Icons.Outlined.Settings
+}
+
+@Composable
+private fun MenuScreen(state: UiState, m: MenuCursor) {
+    // Dimmed posters behind the menu.
+    val images = state.home?.let { h -> (h.results + h.continueWatching + h.favorites).mapNotNull { it.image } }.orEmpty()
+    images.take(24).forEachIndexed { i, image ->
+        Poster(image, 257, 390, Modifier.at(109 + (i % 8) * 300, 350 + (i / 8) * 432).alpha(0.18f))
+    }
+
+    Column(Modifier.at(109, 210).size(596.dp, 1042.dp).panel(30).padding(horizontal = 46.dp)) {
+        Row(Modifier.height(176.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(11.dp, 68.dp).background(Red))
+            Spacer(Modifier.width(30.dp))
+            Text("MOVIEBOX", color = Color.White, fontSize = 50.sp, fontWeight = FontWeight.Bold)
+        }
+        Box(Modifier.fillMaxWidth().height(2.dp).background(Line))
+        Spacer(Modifier.height(32.dp))
+        MenuItem.entries.forEachIndexed { i, item ->
+            val on = m.side == i
+            val fill = when {
+                on && m.area == MenuArea.SIDE -> Red
+                on -> Color(0xFF26262D)
+                else -> Color.Transparent
+            }
+            val tint = if (on) Color.White else Grey
+            Row(
+                Modifier.padding(bottom = 9.dp).fillMaxWidth().height(90.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(fill).padding(start = 29.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(icon(item), null, tint = tint, modifier = Modifier.size(46.dp))
+                Spacer(Modifier.width(22.dp))
+                Text(item.label, color = tint, fontSize = 37.sp, maxLines = 1,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
+    }
+
+    Box(Modifier.at(1033, 258).size(1207.dp, 98.dp), contentAlignment = Alignment.TopCenter) {
+        LazyRow(Modifier.panel(49, Color(0xFF17171B)).padding(10.dp)) {
+            itemsIndexed(state.providers) { i, provider ->
+                val focused = m.area == MenuArea.TABS && m.tab == i
+                val active = provider == state.provider
+                Text(provider, color = if (active || focused) Color.White else Grey, fontSize = 35.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .panel(39, if (active) Red else Color.Transparent,
+                            if (focused) Color.White else Color.Transparent, 4)
+                        .padding(horizontal = 36.dp, vertical = 15.dp))
+            }
+        }
+    }
+
+    Row(
+        Modifier.at(1033, 425).size(1207.dp, 126.dp).panel(63, Color(0xFF1A1A20), Color(0xFF34343E), 6)
+            .padding(start = 44.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Outlined.Search, null, tint = Grey, modifier = Modifier.size(52.dp))
+        Spacer(Modifier.width(26.dp))
+        Text(m.text.ifEmpty { "Search movies, shows, genres..." }, color = if (m.text.isEmpty()) Dim else Color.White,
+            fontSize = 43.sp, maxLines = 1)
+    }
+
+    Box(Modifier.at(1033, 593).size(1207.dp, 538.dp).panel(30))
+    KEY_ROWS.forEachIndexed { r, row ->
+        row.forEachIndexed { c, key ->
+            val on = m.area == MenuArea.KEYS && m.row == r && m.col == c
+            Box(
+                Modifier.at(1079 + (c * 113.5f).toInt(), 641 + r * 116).size(93.dp, 96.dp)
+                    .panel(16, if (on) Red else Color(0xFF1C1C22), if (on) Color.White else Color(0xFF32323A)),
+                contentAlignment = Alignment.Center
+            ) {
+                when (key) {
+                    "DEL" -> Icon(Icons.Outlined.Backspace, null, tint = Color.White, modifier = Modifier.size(46.dp))
+                    "GO" -> Icon(Icons.Outlined.Search, null, tint = Color.White, modifier = Modifier.size(46.dp))
+                    "Space", "Clear" -> Text(key, color = Grey, fontSize = 25.sp)
+                    else -> Text(key, color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+    Text("Trending: Sci-Fi, Action, Thriller, New Releases", color = Dim, fontSize = 30.sp,
+        textAlign = TextAlign.Center, modifier = Modifier.at(1033, 1162).width(1207.dp))
+}

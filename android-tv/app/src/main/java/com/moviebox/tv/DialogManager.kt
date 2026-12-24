@@ -60,7 +60,8 @@ class DialogManager(
     private val onCheckUpdates: () -> Unit,
     private val onRunSelfTest: () -> Unit,
     private val onExportDiagnostics: () -> Unit,
-    private val onExitApp: () -> Unit
+    private val onExitApp: () -> Unit,
+    private val onToggleLayout: () -> Unit
 ) {
     private var menuDialog: Dialog? = null
     private var tvInputDialog: Dialog? = null
@@ -859,6 +860,10 @@ class DialogManager(
         addAction(MenuIcons.Kind.DIAGNOSTICS, "Export diagnostics") { onExportDiagnostics() }
         addAction(MenuIcons.Kind.UPDATE, "Check for updates") { onCheckUpdates() }
         addAction(MenuIcons.Kind.HELP, "Help") { send("/help\r") }
+        if (isTvDevice) {
+            val classic = prefs.getBoolean("classic_ui", false)
+            addAction(MenuIcons.Kind.TEXT_SIZE, if (classic) "New layout" else "Classic layout") { onToggleLayout() }
+        }
         addAction(MenuIcons.Kind.EXIT, "Exit app") { onExitApp() }
 
         dlg.setContentView(drawer)

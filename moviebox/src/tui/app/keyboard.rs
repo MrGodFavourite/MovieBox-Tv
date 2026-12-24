@@ -12,6 +12,10 @@ impl App {
         if self.state.is_updating {
             return None;
         }
+        if key.code == KeyCode::F(12) && self.state.native_ui {
+            self.run_native_commands();
+            return None;
+        }
         if self.state.show_help {
             match key.code {
                 KeyCode::Up => {

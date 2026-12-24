@@ -534,7 +534,7 @@ class MainActivity : ComponentActivity(), TerminalViewClient, TerminalSessionCli
             if (::backup.isInitialized) backup.backupAsync()
             ioExecutor.shutdown()
             try {
-                ioExecutor.awaitTermination(1500, TimeUnit.MILLISECONDS)
+                ioExecutor.awaitTermination(3000, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
             }
             session?.finishIfRunning()

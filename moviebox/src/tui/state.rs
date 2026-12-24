@@ -359,15 +359,8 @@ pub struct AppState {
     pub status_message: String,
     pub status_timer: usize,
     pub notifications: std::collections::VecDeque<crate::tui::overlay::Notification>,
-    pub update_available: Option<(String, String)>,
     pub auto_update: bool,
     pub last_update_check: u64,
-    pub manual_update_check: bool,
-    pub is_checking_updates: bool,
-    pub is_updating: bool,
-    pub update_release: Option<crate::updater::Release>,
-    pub update_progress_msg: Option<String>,
-    pub update_target_exe: Option<std::path::PathBuf>,
     pub download_progress: Option<f64>,
     pub download_status: Option<String>,
     pub download_title: Option<String>,
@@ -569,15 +562,8 @@ impl Default for AppState {
             status_message: String::new(),
             status_timer: 0,
             notifications: std::collections::VecDeque::new(),
-            update_available: None,
             auto_update: true,
             last_update_check: 0,
-            manual_update_check: false,
-            is_checking_updates: false,
-            is_updating: false,
-            update_release: None,
-            update_progress_msg: None,
-            update_target_exe: None,
             download_progress: None,
             download_status: None,
             download_title: None,
@@ -1035,8 +1021,6 @@ impl AppState {
             || self.subtitle_popup
             || self.is_download_subtitle_popup
             || self.show_overview_modal
-            || (self.update_available.is_some() && self.input_mode != InputMode::Editing)
-            || self.is_updating
             || (self.input_mode == InputMode::Editing && !self.search_suggestions.is_empty())
     }
 
@@ -1319,14 +1303,6 @@ impl AppState {
         }
     }
 
-    pub fn loading_dots(&self) -> &'static str {
-        match (self.tick_count / 4) % 4 {
-            0 => "",
-            1 => ".",
-            2 => "..",
-            _ => "...",
-        }
-    }
     pub fn settings_next_category(&mut self) {
         self.settings_category = self.settings_category.next();
         self.settings_selected_row = 0;
@@ -1834,13 +1810,6 @@ mod tests {
         state.is_download_subtitle_popup = true;
         assert!(state.has_active_modal());
         state.is_download_subtitle_popup = false;
-
-        state.update_available = Some(("v2.0.0".to_string(), "Notes".to_string()));
-        assert!(state.has_active_modal());
-        state.input_mode = InputMode::Editing;
-        assert!(!state.has_active_modal());
-        state.input_mode = InputMode::Normal;
-        state.update_available = None;
 
         state.input_mode = InputMode::Editing;
         state.search_suggestions = vec!["suggestion".to_string()];

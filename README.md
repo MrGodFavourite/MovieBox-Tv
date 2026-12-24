@@ -54,7 +54,7 @@
 - **TUI Live TV mode:** Load your own M3U URLs/files and `iptv-org` presets under **Menu → Live TV (TUI / M3U)**.
 
 ### Movies, Series & Multi-Provider Streaming
-- **Multiple providers:** MovieBox (concurrent CloudFront host racing, `LinkProfile` rotation, regional/UGC fallback, H.264/HEVC selection, subtitles), 4KHDHub, Dramachi, BDIX (CircleFTP / DhakaFlix), and Stremio-compatible addons (Torrentio, Nuvio, etc.).
+- **Multiple providers:** MovieBox (concurrent CloudFront host racing, `LinkProfile` rotation, regional/UGC fallback, H.264/HEVC selection, subtitles), 4KHDHub, Dramachi, BDIX (CircleFTP / DhakaFlix), and Stremio-compatible addons (Torrentio, AIOStreams, etc.).
 - **External player bridge:** Stream in **mpv**, **Nova**, **VLC**, or **MX Player** with per-stream HTTP header forwarding (`User-Agent`, `Referer`, custom headers) and automatic **resume sync** back to watch history.
 - **Downloads & USB storage:** Save to internal storage or removable USB / SD drives via the Quick Menu folder picker, with free-space readout and write verification.
 

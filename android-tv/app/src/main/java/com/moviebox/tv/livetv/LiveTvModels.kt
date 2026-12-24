@@ -51,9 +51,3 @@ data class ManishWorkerChannelItem(
     val key: String? = null,
     val cookie: String? = null
 )
-
-@Immutable
-data class LiveChannelItem(
-    val name: String,
-    val logo: String? = null
-)

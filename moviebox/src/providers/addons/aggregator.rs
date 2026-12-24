@@ -168,39 +168,23 @@ pub async fn aggregate_streams_progressive(
         let client_clone = client.clone();
         let id_clone = stream_id.clone();
         let m_type = media_type.to_string();
-        // Nuvio scrapers are looked up by the bare IMDb id, not "tt…:season:episode".
-        let nuvio_addon = super::nuvio::is_nuvio_addon(addon).then(|| addon.clone());
-        let imdb_id = clean_id
-            .split(':')
-            .next()
-            .filter(|id| id.starts_with("tt"))
-            .unwrap_or("")
-            .to_string();
 
         tasks.push(async move {
-            let streams_res = if let Some(nuvio_addon) = nuvio_addon {
-                tokio::time::timeout(
-                    super::nuvio::SCRAPER_DEADLINE,
-                    super::nuvio::fetch_streams(&nuvio_addon, &imdb_id, &m_type, season, episode),
-                )
-                .await
-            } else {
-                // One quick retry covers a dropped connection or a rate-limit
-                // blip; the whole attempt still has to fit in the deadline.
-                tokio::time::timeout(ADDON_STREAM_DEADLINE, async {
-                    let first = client_clone
-                        .fetch_streams(&base_url, &m_type, &id_clone)
-                        .await;
-                    if first.is_ok() {
-                        return first;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-                    client_clone
-                        .fetch_streams(&base_url, &m_type, &id_clone)
-                        .await
-                })
-                .await
-            };
+            // One quick retry covers a dropped connection or a rate-limit
+            // blip; the whole attempt still has to fit in the deadline.
+            let streams_res = tokio::time::timeout(ADDON_STREAM_DEADLINE, async {
+                let first = client_clone
+                    .fetch_streams(&base_url, &m_type, &id_clone)
+                    .await;
+                if first.is_ok() {
+                    return first;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                client_clone
+                    .fetch_streams(&base_url, &m_type, &id_clone)
+                    .await
+            })
+            .await;
             match streams_res {
                 Ok(Ok(items)) => {
                     let mut releases: Vec<Release> = Vec::new();

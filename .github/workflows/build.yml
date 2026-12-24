@@ -98,11 +98,15 @@ jobs:
       - name: Restore signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > android-tv/app/moviebox.keystore
+          elif [ "$RELEASE_TYPE" != "artifact-only" ]; then
+            echo "::error::Missing KEYSTORE_BASE64 or KEYSTORE_PASSWORD secret. Refusing to publish a release signed with the debug key."
+            exit 1
           else
-            echo "::warning::No KEYSTORE_BASE64 secret. This APK will not install over an app signed with another key."
+            echo "::warning::No KEYSTORE_BASE64/KEYSTORE_PASSWORD secret. Artifact-only APK will use the debug key."
           fi
 
       - name: Verify signing key
@@ -111,6 +115,9 @@ jobs:
         run: |
           if [ -f android-tv/app/moviebox.keystore ]; then
             keytool -list -keystore android-tv/app/moviebox.keystore -storepass "$KEYSTORE_PASSWORD" -alias moviebox
+          elif [ "$RELEASE_TYPE" != "artifact-only" ]; then
+            echo "::error::Signing keystore missing for $RELEASE_TYPE build."
+            exit 1
           fi
 
       - name: Build release APKs (per-ABI + universal)

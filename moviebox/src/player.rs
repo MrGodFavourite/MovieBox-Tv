@@ -103,22 +103,6 @@ pub fn supports_headers(kind: PlayerKind, headers: &[(String, String)]) -> bool 
     }
 }
 
-pub fn header_capable_players() -> &'static [PlayerKind] {
-    #[cfg(target_os = "macos")]
-    {
-        &[
-            PlayerKind::Mpv,
-            PlayerKind::Iina,
-            PlayerKind::Vlc,
-            PlayerKind::AndroidIntent,
-        ]
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        &[PlayerKind::Mpv, PlayerKind::Vlc, PlayerKind::AndroidIntent]
-    }
-}
-
 pub fn is_dash_url(url: &str) -> bool {
     let clean = url
         .split('#')

@@ -57,8 +57,16 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            val requireReleaseSigning = System.getenv("CI") == "true" &&
+                System.getenv("RELEASE_TYPE") != "artifact-only"
             signingConfig = signingConfigs.findByName("fixed")
-                ?: signingConfigs.getByName("debug")
+                ?: if (requireReleaseSigning) {
+                    throw org.gradle.api.GradleException(
+                        "Release signing config missing: provide moviebox.keystore and KEYSTORE_PASSWORD."
+                    )
+                } else {
+                    signingConfigs.getByName("debug")
+                }
         }
     }
 

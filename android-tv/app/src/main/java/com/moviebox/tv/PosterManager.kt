@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
-import android.util.Log
 import android.util.LruCache
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -152,10 +151,6 @@ class PosterManager(
             } else {
                 raw
             }
-            Log.d(
-                "MovieBoxPosters",
-                "file=${File(path).name} src=${srcW}x${srcH} sample=$sample dec=${finalBmp.width}x${finalBmp.height} view=${reqW}x${reqH}"
-            )
             finalBmp
         } catch (_: Exception) {
             null

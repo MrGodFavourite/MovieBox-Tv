@@ -326,36 +326,15 @@ pub fn is_http_url(source: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
-pub fn encode_path_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for c in segment.chars() {
-        if matches!(c, '/' | '?' | '#' | '\\' | '%' | ' ') || c.is_control() {
-            for byte in c.encode_utf8(&mut [0u8; 4]).bytes() {
-                out.push_str(&format!("%{byte:02X}"));
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 pub fn open_external_url(url: &str) -> std::io::Result<()> {
     if crate::config::is_test_environment() {
         return Ok(());
     }
-    #[cfg(not(target_os = "android"))]
-    {
-        open::that(url)
-    }
-    #[cfg(target_os = "android")]
-    {
-        let _ = url;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "external browser launch is not used on Android TV",
-        ))
-    }
+    let _ = url;
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "external browser launch is not used on Android TV",
+    ))
 }
 #[cfg(test)]
 mod tests {

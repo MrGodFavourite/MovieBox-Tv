@@ -464,11 +464,6 @@ pub fn parse_season_episode(text: &str) -> Option<(usize, usize)> {
 
 const MAX_MAGNET_TRACKERS: usize = 30;
 
-pub fn is_valid_info_hash(hash: &str) -> bool {
-    let hash = hash.trim();
-    hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit())
-}
-
 pub fn build_magnet_uri(info_hash: &str, display_name: Option<&str>, sources: &[String]) -> String {
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 

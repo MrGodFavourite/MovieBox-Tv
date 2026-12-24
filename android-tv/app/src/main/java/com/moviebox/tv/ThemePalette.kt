@@ -28,7 +28,6 @@ class ThemePalette(private val activity: Activity) {
     val colTextDim: Int = 0xFFB8C0D0.toInt()
     val colIconMuted: Int = 0xFF9CA3AF.toInt()
     val colCyan: Int = 0xFF38BDF8.toInt()
-    val colLavender: Int = 0xFFA5B4FC.toInt()
 
     fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
 

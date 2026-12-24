@@ -406,11 +406,8 @@ pub(crate) fn parse_manifest_lenient(raw: &serde_json::Value) -> Result<AddonMan
     let obj = raw
         .as_object()
         .ok_or_else(|| "Manifest is not a JSON object".to_string())?;
-    // A Nuvio plugin repository lists JavaScript scrapers, not Stremio
-    // resources. The installer recognises this error and installs the
-    // scrapers instead (see `nuvio`).
     if obj.get("scrapers").is_some_and(|v| v.is_array()) && !obj.contains_key("resources") {
-        return Err(super::nuvio::REPO_MANIFEST_ERROR.to_string());
+        return Err("JavaScript scraper repositories are not supported; use a Stremio addon manifest URL.".to_string());
     }
     let text = |key: &str| -> Option<String> {
         match obj.get(key)? {
@@ -548,13 +545,13 @@ mod tests {
         assert_eq!(manifest.catalogs[1].extra.len(), 1);
         assert!(parse_manifest_lenient(&serde_json::json!({"resources": []})).is_err());
         assert!(parse_manifest_lenient(&serde_json::json!([1])).is_err());
-        let nuvio = serde_json::json!({
-            "name": "All-in-One-Nuvio",
+        let scraper_repo = serde_json::json!({
+            "name": "ScraperRepo",
             "version": "1.0.0",
             "scrapers": [{"id": "torrentio", "filename": "providers/torrentio.js"}]
         });
-        let err = parse_manifest_lenient(&nuvio).unwrap_err();
-        assert!(err.contains("Nuvio"));
+        let err = parse_manifest_lenient(&scraper_repo).unwrap_err();
+        assert!(err.contains("not supported"));
     }
 
     #[test]

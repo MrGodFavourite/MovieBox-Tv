@@ -21,7 +21,6 @@
 -keep class com.moviebox.tv.livetv.FallbackChannelKey { *; }
 -keep class com.moviebox.tv.livetv.CountryItem { *; }
 -keep class com.moviebox.tv.livetv.ManishWorkerChannelItem { *; }
--keep class com.moviebox.tv.livetv.LiveChannelItem { *; }
 -keep class com.squareup.moshi.** { *; }
 -dontwarn com.squareup.moshi.**
 

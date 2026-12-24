@@ -601,10 +601,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             height: 1,
         };
 
-        let update_active = (state.update_available.is_some()
-            && state.input_mode != InputMode::Editing)
-            || state.is_updating;
-        let modal_active = state.has_active_modal() || state.show_settings_popup || update_active;
+        let modal_active = state.has_active_modal() || state.show_settings_popup;
 
         let brand_label = if state.is_tv_mode {
             "MOVIEBOX TV"

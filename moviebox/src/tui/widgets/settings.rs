@@ -635,36 +635,23 @@ fn render_storage_settings(frame: &mut Frame, area: Rect, state: &AppState, them
     if let Some(&row_area) = row_rects.first() {
         let is_selected = state.settings_selected_row == 0;
         let is_active_selected = is_selected && !has_active_popup;
-        let value_spans = if state.is_checking_updates {
-            vec![Span::styled(
-                "Checking...",
-                if has_active_popup {
-                    theme.muted
-                } else if state.basic_terminal {
+        let glyph = if state.basic_terminal { ">" } else { "▸" };
+        let value_spans = vec![Span::styled(
+            format!("Check {glyph}"),
+            if has_active_popup {
+                theme.muted
+            } else if state.basic_terminal {
+                if is_active_selected {
+                    theme.text.add_modifier(Modifier::BOLD)
+                } else {
                     theme.text_dim
-                } else {
-                    theme.sapphire
-                },
-            )]
-        } else {
-            let glyph = if state.basic_terminal { ">" } else { "▸" };
-            vec![Span::styled(
-                format!("Check {glyph}"),
-                if has_active_popup {
-                    theme.muted
-                } else if state.basic_terminal {
-                    if is_active_selected {
-                        theme.text.add_modifier(Modifier::BOLD)
-                    } else {
-                        theme.text_dim
-                    }
-                } else if is_active_selected {
-                    theme.sapphire.add_modifier(Modifier::BOLD)
-                } else {
-                    theme.sapphire
-                },
-            )]
-        };
+                }
+            } else if is_active_selected {
+                theme.sapphire.add_modifier(Modifier::BOLD)
+            } else {
+                theme.sapphire
+            },
+        )];
         render_row(
             frame,
             row_area,

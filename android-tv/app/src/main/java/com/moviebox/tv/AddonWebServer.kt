@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
 
 /**
  * Lightweight on-demand local HTTP server so Android TV users can paste long
- * Stremio/AIOStreams manifest URLs or Nuvio scraper URLs from their phone browser.
+ * Stremio/AIOStreams manifest URLs from their phone browser.
  */
 class AddonWebServer(
     private val onAddUrl: (String) -> Unit
@@ -153,7 +153,7 @@ class AddonWebServer(
 <title>MovieBox-Tv Addon Setup</title></head>
 <body style="background:#0d0f14;color:#e6edf3;font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:28px auto;padding:0 18px;">
 <h2 style="margin:0 0 6px;font-size:20px;">MovieBox-Tv Addon Setup</h2>
-<p style="color:#9aa4b2;font-size:14px;margin:0 0 18px;">Paste any Stremio / AIOStreams manifest URL or Nuvio scraper URL to install directly on your TV.</p>
+<p style="color:#9aa4b2;font-size:14px;margin:0 0 18px;">Paste any Stremio / AIOStreams manifest URL to install directly on your TV.</p>
 $banner
 <form method="POST" action="/add">
 <input name="url" type="url" required placeholder="https://.../manifest.json" style="width:100%;box-sizing:border-box;padding:13px 14px;border-radius:10px;border:1px solid #2b3240;background:#161b22;color:#fff;font-size:15px;margin-bottom:12px;">

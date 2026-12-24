@@ -94,14 +94,6 @@ impl RequestTaskHandles {
         self.search = Some(tokio::spawn(future));
     }
 
-    pub fn spawn_details<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_details();
-        self.details = Some(tokio::spawn(future));
-    }
-
     pub fn spawn_streams<F>(&mut self, future: F)
     where
         F: Future<Output = ()> + Send + 'static,
@@ -116,38 +108,6 @@ impl RequestTaskHandles {
     {
         self.cancel_suggest();
         self.suggest = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_homepage<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_homepage();
-        self.homepage = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_download<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_download();
-        self.download = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_stream_pool_init<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_stream_pool_init();
-        self.stream_pool_init = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_episode_prefetch<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_episode_prefetch();
-        self.episode_prefetch = Some(tokio::spawn(future));
     }
 
     pub fn spawn_playback_resolve<F>(&mut self, future: F)
@@ -317,10 +277,6 @@ impl App {
 
     pub fn state(&self) -> &AppState {
         &self.state
-    }
-
-    pub fn state_mut(&mut self) -> &mut AppState {
-        &mut self.state
     }
 
     fn request_context(&self) -> RequestContext {

@@ -1,9 +1,5 @@
 use moviebox_tui::tui::app::App;
 
-#[cfg(not(target_os = "android"))]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 struct TerminalGuard;
 
 fn restore_terminal() {
@@ -46,15 +42,6 @@ fn purge_stale_subtitles() {
                     }
                 }
             }
-        }
-    });
-}
-
-#[cfg(not(target_os = "android"))]
-fn purge_stale_update_artifacts() {
-    tokio::task::spawn_blocking(|| {
-        if let Ok(current_exe) = std::env::current_exe() {
-            moviebox_tui::updater::apply::cleanup_stale_update_artifacts(&current_exe);
         }
     });
 }
@@ -161,8 +148,7 @@ async fn main() -> std::io::Result<()> {
 
     moviebox_tui::cache::clean_old_cache_background();
     purge_stale_subtitles();
-    #[cfg(not(target_os = "android"))]
-    purge_stale_update_artifacts();
+    tokio::task::spawn_blocking(moviebox_tui::download::sweep_stale_partials);
 
     let mut app = App::new();
     if let Err(err) = app.run(&mut terminal).await {

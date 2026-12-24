@@ -76,17 +76,7 @@ class DialogManager(
     )
 
     fun showTypeDialog() {
-        showUnifiedSearchDialog(
-            hintText = "Search movies, shows, genres...",
-            sendEscapeOnCancel = false
-        )
-    }
-
-    fun showTvInputDialog() {
-        showUnifiedSearchDialog(
-            hintText = "Search movies, shows, genres...",
-            sendEscapeOnCancel = true
-        )
+        showUnifiedSearchDialog(hintText = "Search movies, shows, genres...")
     }
 
     private fun rounded(fill: Int, stroke: Int, strokeDp: Int, radiusDp: Int) = GradientDrawable().apply {
@@ -99,7 +89,7 @@ class DialogManager(
      * Suggestion 3: Unified Native Search Dialog with top crimson-accented Provider Pill Bar,
      * sleek pill search input, and an inline dark rounded 10-column TV keyboard.
      */
-    private fun showUnifiedSearchDialog(hintText: String, sendEscapeOnCancel: Boolean) {
+    private fun showUnifiedSearchDialog(hintText: String) {
         if (tvInputDialog?.isShowing == true) return
         val dp = palette::dp
         var submitted = false
@@ -134,8 +124,6 @@ class DialogManager(
             refocusTerminal()
             if (txt.isNotEmpty()) {
                 send(txt + "\r")
-            } else if (sendEscapeOnCancel) {
-                send("\u001b")
             }
         }
 
@@ -421,7 +409,6 @@ class DialogManager(
                 setKeyboardShown(false)
                 hideKeyboard()
                 refocusTerminal()
-                if (sendEscapeOnCancel) send("\u001b")
             }
         }
         tvInputDismissedByApp = false
@@ -924,7 +911,7 @@ class DialogManager(
             setTypeface(typeface, Typeface.BOLD)
         }
         val hintTv = TextView(activity).apply {
-            text = "Open this link on your phone (same Wi-Fi) and paste any Stremio / AIOStreams / Nuvio URL:"
+            text = "Open this link on your phone (same Wi-Fi) and paste any Stremio / AIOStreams manifest URL:"
             setTextColor(palette.colTextDim)
             textSize = 14f
             setPadding(0, dp(10), 0, dp(10))

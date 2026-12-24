@@ -128,7 +128,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
             posterOverlay,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
-        if (isTv) tvKeyboard = TvKeyboard(this, termStack, ::send)
+        if (isTv) tvKeyboard = TvKeyboard(this, termStack, ::send) {
+            kbdShown = false
+            terminalView.requestFocus()
+        }
         rootLayout.addView(termStack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         postersFile = File(filesDir, "posters.tsv")
@@ -291,7 +294,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     private fun restartSession(restore: Boolean = false) {
         posters.clearAll()
         postersFile.delete()
-        session?.finishIfRunning()
+        // Clear first, so the old session's exit is not treated as a crash.
+        val old = session
+        session = null
+        old?.finishIfRunning()
         sessionDone = false
         if (restore) {
             ioExecutor.execute {
@@ -580,6 +586,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     }
 
     override fun onSessionFinished(finishedSession: TerminalSession) {
+        if (finishedSession !== session) return
         posters.clearAll()
         sessionDone = true
         if (finishedSession.exitStatus == 0) {

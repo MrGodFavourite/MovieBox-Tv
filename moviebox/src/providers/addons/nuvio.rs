@@ -665,7 +665,7 @@ pub async fn fetch_streams(
     #[cfg(target_os = "android")]
     {
         let _ = (addon, imdb_id, media_type, season, episode);
-        return Ok(Vec::new());
+        return Err("Nuvio scrapers need Node.js and do not work on Android".to_string());
     }
     if imdb_id.is_empty() {
         return Ok(Vec::new());

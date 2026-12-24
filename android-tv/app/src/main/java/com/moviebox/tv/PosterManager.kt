@@ -199,6 +199,8 @@ class PosterManager(
     private fun acquireView(kind: Int): ImageView {
         val recycled = viewPool.pollFirst()
         if (recycled != null) {
+            recycled.animate().cancel()
+            recycled.alpha = 1f
             recycled.setImageDrawable(null)
             stylePosterFrame(recycled, kind)
             return recycled
@@ -333,6 +335,8 @@ class PosterManager(
                 val cached = bitmapCache.get(key)?.takeIf { !it.isRecycled }
                 if (cached != null) {
                     item.cacheKey = key
+                    item.view.animate().cancel()
+                    item.view.alpha = 1f
                     item.view.setImageBitmap(cached)
                     if (slot.kind == KIND_HERO && ambientCache.get(slot.path) == null) {
                         val tint = extractAmbientTint(cached)
@@ -358,6 +362,8 @@ class PosterManager(
                                 item.cacheKey = key
                                 item.job = null
                                 item.view.setImageBitmap(bmp)
+                                item.view.alpha = 0f
+                                item.view.animate().alpha(1f).setDuration(150).start()
                                 if (heroTint != null) {
                                     onAmbientColor(heroTint)
                                 }

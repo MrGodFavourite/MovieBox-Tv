@@ -76,7 +76,6 @@ jobs:
 
       - name: Run Rust tests and clippy
         if: inputs.run_tests
-        continue-on-error: true
         working-directory: moviebox
         run: |
           cargo test
@@ -103,7 +102,7 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > android-tv/app/moviebox.keystore
           else
-            echo "No KEYSTORE_BASE64 secret set; using default debug key"
+            echo "::warning::No KEYSTORE_BASE64 secret. This APK will not install over an app signed with another key."
           fi
 
       - name: Verify signing key

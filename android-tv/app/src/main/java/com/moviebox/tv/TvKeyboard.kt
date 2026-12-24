@@ -5,6 +5,7 @@ import android.content.Context
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -17,7 +18,8 @@ import android.widget.FrameLayout
 class TvKeyboard(
     private val activity: Activity,
     parent: FrameLayout,
-    private val send: (String) -> Unit
+    private val send: (String) -> Unit,
+    private val onClosedByBack: () -> Unit
 ) {
     // Filler text, so that Backspace still produces an edit when nothing new has been typed
     // and can delete text that was already in the app's search bar.
@@ -26,7 +28,17 @@ class TvKeyboard(
     private var resetting = false
     private var active = false
 
-    private val field = EditText(activity).apply {
+    private val field: EditText = object : EditText(activity) {
+        override fun onKeyPreIme(keyCode: Int, event: KeyEvent?): Boolean {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event?.action == KeyEvent.ACTION_UP && active) {
+                post {
+                    this@TvKeyboard.hide()
+                    onClosedByBack()
+                }
+            }
+            return super.onKeyPreIme(keyCode, event)
+        }
+    }.apply {
         alpha = 0f
         background = null
         isCursorVisible = false

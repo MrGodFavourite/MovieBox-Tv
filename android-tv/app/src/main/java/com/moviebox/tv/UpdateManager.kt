@@ -280,7 +280,8 @@ class UpdateManager(
         progressDialog = dlg
         dlg.show()
 
-        ioExecutor.execute {
+        // Own thread, so playback and backup tasks are not blocked by the download.
+        kotlin.concurrent.thread {
             val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
             val tmpFile = File(updatesDir, "moviebox-update.apk.tmp")
             val outFile = File(updatesDir, "moviebox-update.apk")

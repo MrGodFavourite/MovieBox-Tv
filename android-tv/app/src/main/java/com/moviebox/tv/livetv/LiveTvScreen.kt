@@ -76,6 +76,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.util.concurrent.TimeUnit
 
 private val liveHttpClient = OkHttpClient.Builder()
@@ -92,6 +105,33 @@ private val liveHttpClient = OkHttpClient.Builder()
         chain.proceed(builder.build())
     }
     .build()
+
+/** Reads the body into memory and closes the connection, on success and failure. */
+private fun okhttp3.Call.executeClosed(): okhttp3.Response {
+    return execute().use { r ->
+        val body = r.body
+        if (body == null) r
+        else r.newBuilder().body(body.bytes().toResponseBody(body.contentType())).build()
+    }
+}
+
+/** Switches the TV to a refresh rate that is a multiple of the video frame rate. */
+private fun matchRefreshRate(activity: android.app.Activity, fps: Float) {
+    if (android.os.Build.VERSION.SDK_INT < 23 || fps <= 0f) return
+    val window = activity.window
+    @Suppress("DEPRECATION")
+    val display = window.windowManager.defaultDisplay
+    val current = display.mode
+    fun fits(rate: Float) = (1..3).any { kotlin.math.abs(rate - fps * it) < 0.06f }
+    if (fits(current.refreshRate)) return
+    val best = display.supportedModes
+        .filter {
+            it.physicalWidth == current.physicalWidth &&
+                it.physicalHeight == current.physicalHeight && fits(it.refreshRate)
+        }
+        .maxByOrNull { it.refreshRate } ?: return
+    window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+}
 
 private val moshi = Moshi.Builder()
     .add(KotlinJsonAdapterFactory())
@@ -112,7 +152,7 @@ private fun getActiveDynamicJioCookie(): String? {
             .url("https://allinonereborn2.online/jstrweb2/cookies.json?t=$now")
             .header("User-Agent", "Mozilla/5.0")
             .build()
-        val cResp = liveHttpClient.newCall(cReq).execute()
+        val cResp = liveHttpClient.newCall(cReq).executeClosed()
         val cBody = cResp.body?.string() ?: ""
         val listType = Types.newParameterizedType(List::class.java, Map::class.java)
         val mapAdapter = moshi.adapter<List<Map<String, Any>>>(listType)
@@ -147,13 +187,6 @@ private fun loadChannelsFromDisk(context: Context, countryCode: String): List<Un
     return try {
         val file = getChannelsCacheFile(context, countryCode)
         if (!file.exists() || file.length() == 0L) return null
-        
-        // Auto-remove and expire cache if older than 6 hours
-        val age = System.currentTimeMillis() - file.lastModified()
-        if (age > CHANNELS_CACHE_EXPIRY_MS) {
-            file.delete()
-            return null
-        }
         
         val json = file.readText()
         val listType = Types.newParameterizedType(List::class.java, UnifiedChannel::class.java)
@@ -246,7 +279,7 @@ private fun fetchZioChannels(): Pair<Map<String, ZioChannelInfo>, Map<String, Zi
             .url("https://raw.githubusercontent.com/sportlive18/sportlink-update/main/zio.m3u?t=$now")
             .header("Cache-Control", "no-cache")
             .build()
-        val resp = liveHttpClient.newCall(req).execute()
+        val resp = liveHttpClient.newCall(req).executeClosed()
         if (resp.isSuccessful) {
             val content = resp.body?.string() ?: ""
             var currentId = ""
@@ -335,7 +368,7 @@ private fun fetchManishWorkerChannels(): Triple<List<ManishWorkerChannelItem>, M
             .url("https://jiotv-api.manishjaiswal.workers.dev/?t=$now")
             .header("Cache-Control", "no-cache")
             .build()
-        val resp = liveHttpClient.newCall(req).execute()
+        val resp = liveHttpClient.newCall(req).executeClosed()
         if (resp.isSuccessful) {
             val body = resp.body?.string() ?: ""
             val listType = Types.newParameterizedType(List::class.java, ManishWorkerChannelItem::class.java)
@@ -383,6 +416,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
         }
     }
     var reloadTrigger by remember { mutableStateOf(0) }
+    val focusManager = LocalFocusManager.current
 
     // Persistent country selection (Default on fresh install is India Geo-Locked)
     var selectedCountryCode by remember {
@@ -427,7 +461,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
             if (fallbackKeysCache == null) {
                 try {
                     val fReq = Request.Builder().url("https://jjtvxweb.pages.dev/jstr4web.json").build()
-                    val fResp = liveHttpClient.newCall(fReq).execute()
+                    val fResp = liveHttpClient.newCall(fReq).executeClosed()
                     val fBody = fResp.body?.string() ?: ""
                     val listType = Types.newParameterizedType(List::class.java, FallbackChannelKey::class.java)
                     val fAdapter = moshi.adapter<List<FallbackChannelKey>>(listType)
@@ -456,6 +490,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                 isLoading = true
             }
         }
+        val showPartial = channels.isEmpty()
         try {
             val fetchedChannels = withContext(Dispatchers.IO) {
                 if (selectedCountryCode == "IN_GEO") {
@@ -477,7 +512,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                                         .header("Cache-Control", "no-cache, no-store, must-revalidate")
                                         .header("Pragma", "no-cache")
                                         .build()
-                                    val resp = liveHttpClient.newCall(req).execute()
+                                    val resp = liveHttpClient.newCall(req).executeClosed()
                                     if (resp.isSuccessful) {
                                         val body = resp.body?.string() ?: ""
                                         val res = parseJioM3uChannels(body)
@@ -541,7 +576,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                                         .header("Cache-Control", "no-cache, no-store, must-revalidate")
                                         .header("Pragma", "no-cache")
                                         .build()
-                                    val fcResp = liveHttpClient.newCall(fcReq).execute()
+                                    val fcResp = liveHttpClient.newCall(fcReq).executeClosed()
                                     if (fcResp.isSuccessful) {
                                         val fcBody = fcResp.body?.string() ?: ""
                                         val parsed = parseM3uChannels(fcBody).filter { ch ->
@@ -580,7 +615,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                                 .header("Cache-Control", "no-cache, no-store, must-revalidate")
                                 .header("Pragma", "no-cache")
                                 .build()
-                            val sonyResp = liveHttpClient.newCall(sonyReq).execute()
+                            val sonyResp = liveHttpClient.newCall(sonyReq).executeClosed()
                             if (sonyResp.isSuccessful) {
                                 val sonyBody = sonyResp.body?.string() ?: ""
                                 parseM3uChannels(sonyBody).map { ch ->
@@ -609,7 +644,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                                 .header("Cache-Control", "no-cache, no-store, must-revalidate")
                                 .header("Pragma", "no-cache")
                                 .build()
-                            val sunResp = liveHttpClient.newCall(sunReq).execute()
+                            val sunResp = liveHttpClient.newCall(sunReq).executeClosed()
                             if (sunResp.isSuccessful) {
                                 val sunBody = sunResp.body?.string() ?: ""
                                 parseJioM3uChannels(sunBody).map {
@@ -623,11 +658,6 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                         }
                     }
 
-                    val jioChannels = jioDeferred.await()
-                    val fancodeChannels = fancodeDeferred.await()
-                    val sonyChannels = sonyDeferred.await()
-                    val sunxtChannels = sunxtDeferred.await()
-
                     // 5. Additional verified India categories (Cricket Live, DishTV, Waves, LG TV)
                     suspend fun fetchIndiaPlaylist(urls: List<String>, catName: String): List<UnifiedChannel> {
                         for (u in urls) {
@@ -637,7 +667,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                                     .header("Cache-Control", "no-cache, no-store, must-revalidate")
                                     .header("Pragma", "no-cache")
                                     .build()
-                                val resp = liveHttpClient.newCall(req).execute()
+                                val resp = liveHttpClient.newCall(req).executeClosed()
                                 if (resp.isSuccessful) {
                                     val body = resp.body?.string().orEmpty()
                                     val parsed = parseJioM3uChannels(body).map {
@@ -686,24 +716,25 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                         fetchIndiaPlaylist(listOf("https://raw.githubusercontent.com/himanshu-temp/m3u/main/lgtv.m3u"), "LG TV")
                     }
 
-                    val cricketChannels = cricketDeferred.await()
-                    val dishtvChannels = dishtvDeferred.await()
-                    val wavesChannels = wavesDeferred.await()
-                    val lgtvChannels = lgtvDeferred.await()
+                    val ordered = listOf(
+                        sonyDeferred, fancodeDeferred, cricketDeferred, sunxtDeferred,
+                        dishtvDeferred, wavesDeferred, lgtvDeferred, jioDeferred
+                    )
+                    if (showPartial) {
+                        val parts = arrayOfNulls<List<UnifiedChannel>>(ordered.size)
+                        ordered.forEachIndexed { i, source ->
+                            launch(Dispatchers.Main) {
+                                parts[i] = source.await()
+                                val soFar = parts.filterNotNull().flatten()
+                                if (soFar.isNotEmpty()) {
+                                    channels = soFar
+                                    isLoading = false
+                                }
+                            }
+                        }
+                    }
 
-                    val mergedChannels = mutableListOf<UnifiedChannel>()
-
-                    // Separate sections: Sony LIV, FanCode, Cricket Live, SunXT, DishTV, Waves, LG TV, and Primary Jio channels
-                    mergedChannels.addAll(sonyChannels)
-                    mergedChannels.addAll(fancodeChannels)
-                    mergedChannels.addAll(cricketChannels)
-                    mergedChannels.addAll(sunxtChannels)
-                    mergedChannels.addAll(dishtvChannels)
-                    mergedChannels.addAll(wavesChannels)
-                    mergedChannels.addAll(lgtvChannels)
-                    mergedChannels.addAll(jioChannels)
-
-                    mergedChannels
+                    ordered.flatMap { it.await() }
                 } else if (selectedCountryCode == "AF") {
                     // AnyFilm TV (Global Channels + verified FAST TV categories)
                     val primaryDeferred = async {
@@ -717,7 +748,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                                     .url(u)
                                     .header("User-Agent", "Mozilla/5.0")
                                     .build()
-                                val resp = liveHttpClient.newCall(req).execute()
+                                val resp = liveHttpClient.newCall(req).executeClosed()
                                 if (resp.isSuccessful) {
                                     val body = resp.body?.string().orEmpty()
                                     val parsed = parseAnyFilmTvM3u(body)
@@ -734,7 +765,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                                 .url(url)
                                 .header("User-Agent", "Mozilla/5.0")
                                 .build()
-                            val resp = liveHttpClient.newCall(req).execute()
+                            val resp = liveHttpClient.newCall(req).executeClosed()
                             if (resp.isSuccessful) {
                                 val body = resp.body?.string().orEmpty()
                                 parseAnyFilmTvM3u(body).map { it.copy(category = catName) }
@@ -760,7 +791,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                     val countryParam = selectedCountryCode.lowercase()
                     val url = "https://iptv-org.github.io/iptv/countries/$countryParam.m3u"
                     val req = Request.Builder().url(url).build()
-                    val resp = liveHttpClient.newCall(req).execute()
+                    val resp = liveHttpClient.newCall(req).executeClosed()
                     if (!resp.isSuccessful) {
                         throw Exception("No playlist available for $selectedCountryName")
                     }
@@ -940,7 +971,18 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .onPreviewKeyEvent { event ->
+                        val direction = when (event.nativeKeyEvent.keyCode) {
+                            android.view.KeyEvent.KEYCODE_DPAD_DOWN -> FocusDirection.Down
+                            android.view.KeyEvent.KEYCODE_DPAD_UP -> FocusDirection.Up
+                            else -> null
+                        }
+                        if (direction != null && event.type == KeyEventType.KeyDown) {
+                            focusManager.moveFocus(direction)
+                        }
+                        direction != null
+                    },
                 placeholder = { Text("Search channel...", color = TextSecondary, fontSize = 13.sp) },
                 leadingIcon = {
                     Icon(Icons.Filled.Search, contentDescription = "Search", tint = TextSecondary, modifier = Modifier.size(20.dp))
@@ -1312,10 +1354,15 @@ fun ChannelItemCard(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val zoom by animateFloatAsState(if (isFocused) 1.06f else 1f, tween(120), label = "zoom")
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .height(125.dp)
+            .graphicsLayer {
+                scaleX = zoom
+                scaleY = zoom
+            }
             .onFocusChanged { isFocused = it.isFocused }
             .border(
                 width = if (isFocused) 2.5.dp else 0.dp,
@@ -1406,7 +1453,7 @@ fun SelectCountryDialog(
             try {
                 val list = withContext(Dispatchers.IO) {
                     val req = Request.Builder().url("https://iptv-org.github.io/api/countries.json").build()
-                    val resp = liveHttpClient.newCall(req).execute()
+                    val resp = liveHttpClient.newCall(req).executeClosed()
                     val body = resp.body?.string() ?: ""
                     val listType = Types.newParameterizedType(List::class.java, CountryItem::class.java)
                     val adapter = moshi.adapter<List<CountryItem>>(listType)
@@ -1605,6 +1652,7 @@ data class LiveAudioTrackItem(
  * - Zero timing & zero scrub bars
  */
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun UnifiedLiveTvPlayerDialog(
     channel: UnifiedChannel,
@@ -1621,10 +1669,17 @@ fun UnifiedLiveTvPlayerDialog(
     val dialogView = LocalView.current
     val playerCoroutineScope = rememberCoroutineScope()
 
-    var attemptCount by remember(channel.id) { mutableStateOf(1) }
+    var attemptCount by remember { mutableStateOf(1) }
+    var retryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val rootFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    var keyPresses by remember { mutableStateOf(0) }
+    var swallowKeyUp by remember { mutableStateOf(0) }
     var streamResolutionKey by remember { mutableStateOf(0L) }
 
-    LaunchedEffect(channel.id) {
+    LaunchedEffect(channel) {
+        retryJob?.cancel()
         attemptCount = 1
     }
 
@@ -1645,8 +1700,9 @@ fun UnifiedLiveTvPlayerDialog(
 
 
     // Channel surfing calculation
-    val currentIndex = remember(channel.id, channels) {
-        channels.indexOfFirst { it.id == channel.id }
+    val currentIndex = remember(channel, channels) {
+        val exact = channels.indexOfFirst { it == channel }
+        if (exact != -1) exact else channels.indexOfFirst { it.id == channel.id && it.name == channel.name }
     }
     val prevChannel = remember(currentIndex, channels) {
         if (channels.isNotEmpty() && currentIndex != -1) {
@@ -1667,10 +1723,14 @@ fun UnifiedLiveTvPlayerDialog(
     var gestureAnimTrigger by remember { mutableStateOf(0L) }
 
     val exoPlayer = remember {
+        val memory = android.app.ActivityManager.MemoryInfo()
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        activityManager.getMemoryInfo(memory)
+        val lowRam = activityManager.isLowRamDevice || memory.totalMem < 2_200_000_000L
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30000,
-                /* maxBufferMs = */ 60000,
+                /* minBufferMs = */ if (lowRam) 15000 else 30000,
+                /* maxBufferMs = */ if (lowRam) 30000 else 60000,
                 /* bufferForPlaybackMs = */ 2500,
                 /* bufferForPlaybackAfterRebufferMs = */ 4000
             )
@@ -1729,6 +1789,33 @@ fun UnifiedLiveTvPlayerDialog(
             updateSystemBars(false)
             exoPlayer.stop()
             exoPlayer.release()
+            activity?.window?.let { w ->
+                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    w.attributes = w.attributes.apply { preferredDisplayModeId = 0 }
+                }
+            }
+        }
+    }
+
+    // Stop sound when the app leaves the screen; return to the live edge afterwards.
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+            } else if (event == Lifecycle.Event.ON_START && isPlayingStream) {
+                exoPlayer.seekToDefaultPosition()
+                exoPlayer.play()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Keep the remote's focus inside the player.
+    LaunchedEffect(areControlsVisible, showChannelDrawer, isLocked) {
+        kotlinx.coroutines.delay(120)
+        runCatching {
+            if (areControlsVisible && !isLocked) playFocus.requestFocus() else rootFocus.requestFocus()
         }
     }
 
@@ -1742,7 +1829,7 @@ fun UnifiedLiveTvPlayerDialog(
     }
 
     // Auto-hide controls after 4.5s
-    LaunchedEffect(areControlsVisible, isPlayingStream, showChannelDrawer, showAudioDialog, isLocked) {
+    LaunchedEffect(areControlsVisible, isPlayingStream, showChannelDrawer, showAudioDialog, isLocked, keyPresses) {
         if (areControlsVisible && isPlayingStream && !showChannelDrawer && !showAudioDialog && !isLocked) {
             kotlinx.coroutines.delay(4500)
             areControlsVisible = false
@@ -1767,7 +1854,8 @@ fun UnifiedLiveTvPlayerDialog(
                 if (attemptCount < 3) {
                     attemptCount++
                     isResolving = true
-                    playerCoroutineScope.launch {
+                    retryJob?.cancel()
+                    retryJob = playerCoroutineScope.launch {
                         // Allow 3.5s before requesting a fresh API token & stream manifest
                         kotlinx.coroutines.delay(3500)
                         streamResolutionKey = System.currentTimeMillis()
@@ -1779,6 +1867,7 @@ fun UnifiedLiveTvPlayerDialog(
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (isTv) activity?.let { matchRefreshRate(it, exoPlayer.videoFormat?.frameRate ?: 0f) }
                 if (videoSize.height > 0) {
                     videoResolution = when {
                         videoSize.height >= 1080 -> "1080p FHD"
@@ -1839,7 +1928,7 @@ fun UnifiedLiveTvPlayerDialog(
     }
 
     // Resolve stream and initiate playback whenever channel changes or retry/reload triggered
-    LaunchedEffect(channel.id, streamResolutionKey) {
+    LaunchedEffect(channel, streamResolutionKey) {
         isResolving = true
         resolveError = null
         videoResolution = null
@@ -2013,6 +2102,8 @@ fun UnifiedLiveTvPlayerDialog(
                     Pair(channel.streamUrl, kMap)
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             lastException = e
         }
@@ -2141,7 +2232,8 @@ fun UnifiedLiveTvPlayerDialog(
 
             exoPlayer.setMediaSource(mediaSource)
             exoPlayer.prepare()
-            exoPlayer.play()
+            isPlayingStream = true
+            exoPlayer.playWhenReady = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
         } catch (e: Exception) {
             resolveError = e.localizedMessage ?: "Failed to load stream"
@@ -2158,9 +2250,25 @@ fun UnifiedLiveTvPlayerDialog(
             .fillMaxSize()
             .background(Color.Black)
             .zIndex(100f)
+            .focusRequester(rootFocus)
+            .focusProperties { exit = { FocusRequester.Cancel } }
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
+                val code = keyEvent.nativeKeyEvent.keyCode
+                // The release of an OK press that only revealed or unlocked the controls
+                // must not also click the button that has just received focus.
+                if (keyEvent.type == KeyEventType.KeyUp && code == swallowKeyUp) {
+                    swallowKeyUp = 0
+                    return@onPreviewKeyEvent true
+                }
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                keyPresses++
+                if (isLocked && (code == android.view.KeyEvent.KEYCODE_DPAD_CENTER || code == android.view.KeyEvent.KEYCODE_ENTER)) {
+                    isLocked = false
+                    areControlsVisible = true
+                    swallowKeyUp = code
+                    return@onPreviewKeyEvent true
+                }
                 when (keyEvent.nativeKeyEvent.keyCode) {
                     android.view.KeyEvent.KEYCODE_CHANNEL_UP -> {
                         if (nextChannel != null) {
@@ -2204,6 +2312,7 @@ fun UnifiedLiveTvPlayerDialog(
                     android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         if (!areControlsVisible) {
                             areControlsVisible = true
+                            swallowKeyUp = code
                             true
                         } else {
                             false
@@ -2579,6 +2688,7 @@ fun UnifiedLiveTvPlayerDialog(
                             Box(
                                 modifier = Modifier
                                     .size(64.dp)
+                                    .focusRequester(playFocus)
                                     .background(Color.Black.copy(alpha = 0.7f), CircleShape)
                                     .clickable {
                                         if (isPlayingStream) {
@@ -2660,7 +2770,7 @@ fun UnifiedLiveTvPlayerDialog(
                                         contentPadding = PaddingValues(horizontal = 2.dp)
                                     ) {
                                         itemsIndexed(channels, key = { index, ch -> "${ch.id}_${ch.name}_$index" }) { _, ch ->
-                                            val isCurrent = ch.id == channel.id
+                                            val isCurrent = ch == channel
                                             var drawerCardFocused by remember { mutableStateOf(false) }
                                             Card(
                                                 modifier = Modifier

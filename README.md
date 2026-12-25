@@ -72,13 +72,11 @@
 
 ## Screenshots
 
-| Android TV Launcher | Remote-Friendly Search |
+| Home | Search & Quick Menu |
 | :---: | :---: |
-| ![Android TV Launcher](docs/screenshots/01-home.png) | ![Remote-Friendly Search](docs/screenshots/02-search.png) |
-| **Provider Picker** | **Quick Menu** |
-| ![Provider Picker](docs/screenshots/03-providers.png) | ![Quick Menu](docs/screenshots/04-quick-menu.png) |
-| **TUI Live TV (M3U / iptv-org)** | **Native Live TV (1,500+ Channels)** |
-| ![TUI Live TV](docs/screenshots/05-tui-livetv.png) | ![Native Live TV](docs/screenshots/06-native-livetv.png) |
+| ![Home](docs/screenshots/01-home.png) | ![Search and Quick Menu](docs/screenshots/02-search.png) |
+| **Live TV** | **Live TV: Kids** |
+| ![Live TV](docs/screenshots/03-livetv.png) | ![Live TV Kids category](docs/screenshots/04-livetv-kids.png) |
 
 ---
 

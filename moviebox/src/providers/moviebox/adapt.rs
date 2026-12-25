@@ -712,6 +712,9 @@ fn resolution_from_source_link(link: &str) -> Option<u64> {
     })
 }
 
+pub const TRAP_MAX_DURATION_SECS: u64 = 30;
+pub const TRAP_MAX_SIZE_BYTES: u64 = 10_000_000;
+
 pub fn is_deprecation_notice_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.contains("1c7de0bd3393702d9191801f15f88f8d")
@@ -723,6 +726,27 @@ pub fn is_deprecation_notice_url(url: &str) -> bool {
         || lower.contains("update_app")
         || (lower.contains("aoneroom.com/other/") && lower.contains("upgrade"))
         || lower.contains("macdn.aoneroom.com")
+}
+
+/// Detects both known deprecation/upgrade notice URLs and heuristic trap clips
+/// (<= 30 seconds with missing or < 10 MB file size) even when the server rotates hashes.
+pub fn is_trap_video_entry(
+    url: &str,
+    duration_secs: Option<u64>,
+    size_bytes: Option<u64>,
+) -> bool {
+    if url.trim().is_empty() || is_deprecation_notice_url(url) {
+        return true;
+    }
+    if let Some(dur) = duration_secs {
+        if dur > 0
+            && dur <= TRAP_MAX_DURATION_SECS
+            && size_bytes.is_none_or(|s| s == 0 || s < TRAP_MAX_SIZE_BYTES)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn is_preview_stream_url(url: &str) -> bool {
@@ -760,15 +784,26 @@ pub fn play_info_max_duration_secs(payload: &serde_json::Value) -> Option<u64> {
                 .or_else(|| item.get("resourceLink"))
                 .and_then(|u| u.as_str())
                 .unwrap_or("");
-            if url.is_empty() || is_deprecation_notice_url(url) {
-                continue;
-            }
-            if let Some(dur) = item.get("duration").and_then(|d| {
+            let dur_opt = item.get("duration").and_then(|d| {
                 d.as_u64()
                     .or_else(|| d.as_i64().and_then(|n| u64::try_from(n).ok()))
                     .or_else(|| d.as_f64().filter(|f| *f > 0.0).map(|f| f as u64))
-                    .or_else(|| d.as_str().and_then(|s| s.trim().parse::<f64>().ok()).filter(|f| *f > 0.0).map(|f| f as u64))
-            }) {
+                    .or_else(|| {
+                        d.as_str()
+                            .and_then(|s| s.trim().parse::<f64>().ok())
+                            .filter(|f| *f > 0.0)
+                            .map(|f| f as u64)
+                    })
+            });
+            let size_opt = item.get("size").and_then(|s| {
+                s.as_u64()
+                    .or_else(|| s.as_i64().and_then(|n| u64::try_from(n).ok()))
+                    .or_else(|| s.as_str().and_then(|v| v.trim().parse::<u64>().ok()))
+            });
+            if is_trap_video_entry(url, dur_opt, size_opt) {
+                continue;
+            }
+            if let Some(dur) = dur_opt {
                 if dur > 0 {
                     max_dur = Some(max_dur.map_or(dur, |cur| cur.max(dur)));
                 }
@@ -1032,10 +1067,25 @@ pub fn moviebox_play_info_json_to_releases(
             .filter(|c| !c.trim().is_empty())
             .unwrap_or(top_sign_cookie);
 
-        let stream_url = stream.get("url").or_else(|| stream.get("resourceLink")).and_then(|u| u.as_str()).unwrap_or("");
+        let duration_secs = stream.get("duration").and_then(|d| {
+            d.as_u64()
+                .or_else(|| d.as_i64().and_then(|n| u64::try_from(n).ok()))
+                .or_else(|| d.as_f64().filter(|f| *f > 0.0).map(|f| f as u64))
+                .or_else(|| {
+                    d.as_str()
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .filter(|f| *f > 0.0)
+                        .map(|f| f as u64)
+                })
+        });
+        let stream_url = stream
+            .get("url")
+            .or_else(|| stream.get("resourceLink"))
+            .and_then(|u| u.as_str())
+            .unwrap_or("");
 
         let manifest_url = resolve_dash_manifest_from_policy(sign_cookie).or_else(|| {
-            if is_deprecation_notice_url(stream_url) {
+            if is_trap_video_entry(stream_url, duration_secs, size_bytes) {
                 None
             } else if stream_url.starts_with("http") && crate::proxy::is_safe_proxy_url(stream_url)
             {

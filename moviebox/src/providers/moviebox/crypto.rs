@@ -22,9 +22,11 @@ const REGION_INFO_KEY: &str = "region";
 const VERSION_CODE_INFO_KEY: &str = "version_code";
 
 pub const MOVIEBOX_APP_ID: &str = "4U01pxRu278GqCZKY9";
-pub const MOVIEBOX_VERSION_NAME: &str = "4.0.03.1020.03";
-pub const MOVIEBOX_PLAY_INFO_M_VERSION: &str = "4.0.03";
+pub const MOVIEBOX_VERSION_NAME: &str = "4.0.04.1127.03";
+pub const MOVIEBOX_VERSION_CODE: u32 = 50020139;
+pub const MOVIEBOX_PLAY_INFO_M_VERSION: &str = "4.0.04";
 pub const MOVIEBOX_SIGN_VERSION: &str = "2.0";
+pub const PLAYBACK_USER_AGENT: &str = "okhttp/4.12.0";
 pub const DEFAULT_REGION: &str = "US";
 pub const DEFAULT_LANG: &str = "en";
 
@@ -55,7 +57,21 @@ fn build_tag_for_cert(ts_ms: u64, rand_part: u32, cert_sha256_hex: &str) -> Stri
     let hash = crate::cache::md5_hex_bytes(
         format!("{}{}{}", cert_sha256_hex, BUILD_TAG_SALT, stamp).as_bytes(),
     );
-    format!("{}.{}", stamp, hash)
+    format!("{}.{}-", stamp, hash)
+}
+
+fn is_playback_endpoint_url(url: &str) -> bool {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches('/');
+    path.ends_with("/wefeed-mobile-bff/subject-api/play-info")
+        || path.ends_with("/wefeed-mobile-bff/subject-api/play-info/v2")
+        || path.ends_with("/wefeed-mobile-bff/subject-api/resource")
+        || path.ends_with("/wefeed-mobile-bff/subject-api/resource/v2")
+        || path.ends_with("/wefeed-mobile-bff/subject-api/resource-position")
+        || path.ends_with("/wefeed-mobile-bff/subject-api/resource-position/v2")
 }
 
 pub fn generate_x_client_build(ts_ms: u64) -> String {
@@ -71,6 +87,7 @@ fn client_info_with_overrides(
     carrier_override: Option<&str>,
     version_code_override: Option<u32>,
     region: &str,
+    is_playback_endpoint: bool,
 ) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(client_info) else {
         return client_info.to_string();
@@ -86,12 +103,15 @@ fn client_info_with_overrides(
                 serde_json::Value::String(region.to_string()),
             );
         }
+        if is_playback_endpoint {
+            obj.insert("brand".to_string(), serde_json::Value::String(String::new()));
+        }
         if let Some(carrier) = carrier_override {
             obj.insert(
                 CARRIER_INFO_KEY.to_string(),
                 serde_json::Value::String(carrier.to_string()),
             );
-        } else if withhold_carrier {
+        } else if withhold_carrier || is_playback_endpoint {
             obj.insert(
                 CARRIER_INFO_KEY.to_string(),
                 serde_json::Value::String(String::new()),
@@ -109,7 +129,7 @@ fn client_info_with_overrides(
 
 #[cfg(test)]
 fn client_info_with_build_tag(client_info: &str, tag: &str) -> String {
-    client_info_with_overrides(client_info, tag, false, None, None, DEFAULT_REGION)
+    client_info_with_overrides(client_info, tag, false, None, None, DEFAULT_REGION, false)
 }
 
 fn insert_header(
@@ -285,6 +305,7 @@ pub fn build_signed_headers_with_options(
     } else {
         options.lang
     };
+    let is_playback = is_playback_endpoint_url(url);
     let client_info = client_info_with_overrides(
         client_info,
         &build_tag,
@@ -292,6 +313,7 @@ pub fn build_signed_headers_with_options(
         options.carrier_override,
         options.version_code_override,
         effective_region,
+        is_playback,
     );
     let m_version = if url.contains("/play-info") {
         MOVIEBOX_PLAY_INFO_M_VERSION
@@ -302,7 +324,12 @@ pub fn build_signed_headers_with_options(
 
     let mut headers = reqwest::header::HeaderMap::new();
 
-    insert_header(&mut headers, reqwest::header::USER_AGENT, user_agent);
+    let effective_ua = if is_playback {
+        PLAYBACK_USER_AGENT
+    } else {
+        user_agent
+    };
+    insert_header(&mut headers, reqwest::header::USER_AGENT, effective_ua);
     insert_header(&mut headers, reqwest::header::ACCEPT, accept);
     insert_header(&mut headers, reqwest::header::CONTENT_TYPE, content_type);
     insert_header(&mut headers, reqwest::header::CONNECTION, "keep-alive");
@@ -355,12 +382,31 @@ pub fn build_signed_headers_with_options(
         reqwest::header::HeaderName::from_static("x-client-status"),
         "0",
     );
-    if options.extended_headers {
+    if is_playback {
         insert_header(
             &mut headers,
             reqwest::header::HeaderName::from_static("x-play-mode"),
             "2",
         );
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("x-family-mode"),
+            "0",
+        );
+        insert_header(
+            &mut headers,
+            reqwest::header::HeaderName::from_static("x-idle-data"),
+            "1",
+        );
+    }
+    if options.extended_headers {
+        if !is_playback {
+            insert_header(
+                &mut headers,
+                reqwest::header::HeaderName::from_static("x-play-mode"),
+                "2",
+            );
+        }
         insert_header(
             &mut headers,
             reqwest::header::HeaderName::from_static("x-m-version"),
@@ -429,7 +475,7 @@ pub(crate) fn generate_client_info_and_ua_for_region(region: &str) -> (String, S
         ("RMX3741", "realme"),
         ("XT2343-2", "motorola"),
     ];
-    let version_codes = [50020130, 50020131, 50020132, 50020133];
+    let version_codes = [MOVIEBOX_VERSION_CODE];
     let network_types = ["NETWORK_WIFI", "NETWORK_MOBILE"];
     let timezones = [
         "Asia/Kolkata",
@@ -623,12 +669,12 @@ mod tests {
 
         let parsed: serde_json::Value =
             serde_json::from_str(&client_info).expect("valid JSON client_info");
-        assert_eq!(parsed["version_name"], "4.0.03.1020.03");
+        assert_eq!(parsed["version_name"], MOVIEBOX_VERSION_NAME);
         assert_eq!(parsed["package_name"], "com.community.oneroom");
         let code = parsed["version_code"]
             .as_i64()
             .expect("version_code is number");
-        assert!((50020130..=50020133).contains(&code));
+        assert_eq!(code, i64::from(MOVIEBOX_VERSION_CODE));
         assert_eq!(parsed["sp_code"], "40401");
         assert_eq!(parsed["X-Play-Mode"], "2");
     }
@@ -645,21 +691,24 @@ mod tests {
     fn test_build_tag_matches_published_vectors() {
         assert_eq!(
             build_tag_for_cert(1700000000123, 45, &test_cert_hex()),
-            "170000000012300045.1a8f8b991f95799fba169a8a7f889ebc"
+            "170000000012300045.1a8f8b991f95799fba169a8a7f889ebc-"
         );
         assert_eq!(
             build_tag_for_cert(1700000000007, 7, &test_cert_hex()),
-            "17000000000070007.d1c4e3525f7a8bf894ffdb6fcda377b2"
+            "17000000000070007.d1c4e3525f7a8bf894ffdb6fcda377b2-"
         );
     }
 
     #[test]
     fn test_generate_x_client_build_format() {
         let tag = generate_x_client_build(1700000000123);
-        let (stamp, hash) = tag.split_once('.').expect("tag has stamp.hash shape");
+        let (stamp, hash_with_dash) = tag.split_once('.').expect("tag has stamp.hash- shape");
         assert!((17..=19).contains(&stamp.len()));
         assert!(stamp.chars().all(|c| c.is_ascii_digit()));
         assert!(stamp.starts_with("1700000000123"));
+        let hash = hash_with_dash
+            .strip_suffix('-')
+            .expect("X-Client-Build hash ends with trailing dash");
         assert_eq!(hash.len(), 32);
         assert!(
             hash.chars()
@@ -700,9 +749,9 @@ mod tests {
             .get("x-client-build")
             .and_then(|v| v.to_str().ok())
             .expect("x-client-build header present");
-        let (stamp, hash) = tag.split_once('.').expect("tag shape");
+        let (stamp, hash_with_dash) = tag.split_once('.').expect("tag shape");
         assert!((17..=19).contains(&stamp.len()));
-        assert_eq!(hash.len(), 32);
+        assert_eq!(hash_with_dash.strip_suffix('-').map(str::len), Some(32));
 
         let info = headers
             .get("x-client-info")
@@ -731,7 +780,6 @@ mod tests {
             "region",
             "lang",
             "os",
-            "x-play-mode",
             "x-m-version",
             "x-sign-version",
             "x-timestamp",
@@ -742,13 +790,30 @@ mod tests {
                 "classic mode must not send {extra}"
             );
         }
+        assert_eq!(
+            headers.get("user-agent").and_then(|v| v.to_str().ok()),
+            Some(PLAYBACK_USER_AGENT)
+        );
+        assert_eq!(
+            headers.get("x-play-mode").and_then(|v| v.to_str().ok()),
+            Some("2")
+        );
+        assert_eq!(
+            headers.get("x-family-mode").and_then(|v| v.to_str().ok()),
+            Some("0")
+        );
+        assert_eq!(
+            headers.get("x-idle-data").and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
         let info = headers
             .get("x-client-info")
             .and_then(|v| v.to_str().ok())
             .expect("x-client-info header present");
         let parsed: serde_json::Value = serde_json::from_str(info).expect("valid JSON");
         assert_eq!(parsed["region"], "US");
-        assert_eq!(parsed["sp_code"], "40401");
+        assert_eq!(parsed["brand"], "");
+        assert_eq!(parsed["sp_code"], "");
     }
 
     #[test]

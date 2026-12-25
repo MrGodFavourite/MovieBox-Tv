@@ -7,6 +7,10 @@ use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const WEB_API: &str = "https://h5-api.aoneroom.com";
+pub const H5_WEB_BASE: &str = "https://h5.aoneroom.com";
+pub const H5_WEB_REFERER_ROOT: &str = "https://h5.aoneroom.com/";
+pub const H5_CDN_PRIMARY_REFERER: &str = "https://123movienow.cc/";
+pub const H5_MOBILE_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 pub const WEB_ORIGIN: &str = "https://movieboxhd.net";
 pub const WEB_REFERER_ROOT: &str = "https://movieboxhd.net/";
 pub const WEB_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -16,6 +20,10 @@ const WEB_HOME_PATH: &str = "/wefeed-h5api-bff/home";
 const WEB_PLAY_PATH: &str = "/wefeed-h5api-bff/subject/play";
 const WEB_CAPTION_PATH: &str = "/wefeed-h5api-bff/subject/caption";
 const WEB_SEARCH_PATH: &str = "/wefeed-h5api-bff/subject/search";
+const H5_WEB_DETAIL_PATH: &str = "/wefeed-h5-bff/web/subject/detail";
+const H5_WEB_PLAY_PATH: &str = "/wefeed-h5-bff/web/subject/play";
+const H5_WEB_DOWNLOAD_PATH: &str = "/wefeed-h5-bff/web/subject/download";
+const H5_WEB_CAPTION_PATH: &str = "/wefeed-h5-bff/web/subject/caption";
 const WEB_CLIENT_INFO: &str = r#"{"timezone":"Asia/Kolkata"}"#;
 const WEBSITE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -300,7 +308,12 @@ pub fn parse_play(root: &Value, season: usize, episode: usize) -> WebPlay {
             continue;
         };
         let url = raw_url.trim().to_string();
-        if !is_https_url(&url) || is_placeholder_url(&url) {
+        let size_bytes = json_u64(stream, "size").filter(|&s| s > 0);
+        let duration_secs = json_u64(stream, "duration").filter(|&d| d > 0);
+        if !is_https_url(&url)
+            || is_placeholder_url(&url)
+            || adapt::is_trap_video_entry(&url, duration_secs, size_bytes)
+        {
             continue;
         }
         if !seen_urls.insert(url.clone()) {
@@ -313,8 +326,6 @@ pub fn parse_play(root: &Value, season: usize, episode: usize) -> WebPlay {
             .or_else(|| val_str(stream, "label").filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| "Source".to_string());
         let id = text_id(stream.get("id")).unwrap_or_default();
-        let size_bytes = json_u64(stream, "size").filter(|&s| s > 0);
-        let duration_secs = json_u64(stream, "duration").filter(|&d| d > 0);
         let codec = codec_raw.and_then(|s| {
             let trimmed = s.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -340,6 +351,87 @@ pub fn parse_play(root: &Value, season: usize, episode: usize) -> WebPlay {
         streams,
         restricted: false,
     }
+}
+
+/// Parses direct MP4 entries and optional captions from `/wefeed-h5-bff/web/subject/download`.
+pub fn parse_h5_download(root: &Value, season: usize, episode: usize) -> (Vec<WebStream>, Vec<SubtitleOption>) {
+    if let Some(code) = root.get("code").and_then(json_i64) {
+        if code != 0 && code != 200 {
+            return (Vec::new(), Vec::new());
+        }
+    }
+    let data = root.get("data").unwrap_or(root);
+    let captions = parse_captions(data);
+    let Some(array) = data
+        .get("downloads")
+        .or_else(|| data.get("streams"))
+        .and_then(Value::as_array)
+    else {
+        return (Vec::new(), captions);
+    };
+
+    let mut streams: Vec<WebStream> = Vec::new();
+    let mut seen_urls = HashSet::new();
+    for item in array {
+        if flag_true(item, "vipLocked") || has_drm(item.get("drm")) {
+            continue;
+        }
+        if episode_mismatch(item, season, episode) {
+            continue;
+        }
+        let Some(raw_url) = val_str(item, "url")
+            .or_else(|| val_str(item, "resourceLink"))
+            .or_else(|| val_str(item, "sourceUrl"))
+        else {
+            continue;
+        };
+        let url = raw_url.trim().to_string();
+        let size_bytes = json_u64(item, "size").filter(|&s| s > 0);
+        let duration_secs = json_u64(item, "duration").filter(|&d| d > 0);
+        if !is_https_url(&url)
+            || is_placeholder_url(&url)
+            || adapt::is_trap_video_entry(&url, duration_secs, size_bytes)
+        {
+            continue;
+        }
+        if !seen_urls.insert(url.clone()) {
+            continue;
+        }
+        let resolution = resolution_of(item);
+        let quality = resolution
+            .map(|r| format!("{r}p"))
+            .or_else(|| val_str(item, "quality").filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| "Source".to_string());
+        let id = text_id(item.get("id")).unwrap_or_default();
+        let codec = val_str(item, "codecName").and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
+        streams.push(WebStream {
+            id,
+            url,
+            quality,
+            resolution: resolution.unwrap_or(0),
+            size_bytes,
+            duration_secs,
+            codec,
+        });
+    }
+
+    streams.sort_by(|a, b| {
+        b.resolution
+            .cmp(&a.resolution)
+            .then_with(|| b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)))
+    });
+    streams.truncate(8);
+    (streams, captions)
+}
+
+pub fn build_h5_spa_referer(subject_id: &str, detail_path: &str) -> String {
+    format!(
+        "{H5_WEB_BASE}/spa/videoPlayPage/movies/{detail_path}?id={}&type=/movie/detail",
+        enc_id(subject_id)
+    )
 }
 
 pub fn parse_captions(root: &Value) -> Vec<SubtitleOption> {
@@ -403,6 +495,34 @@ pub async fn fetch_episode_releases(
         return Vec::new();
     };
 
+    // 1. Try token-free h5.aoneroom.com/wefeed-h5-bff/web endpoints (play -> download).
+    if let Some((h5_streams, h5_captions)) =
+        fetch_h5_web_streams(client, subject_id, season, episode, &detail_path).await
+    {
+        log::info!(
+            "moviebox h5 web playback resolved {} stream(s) for {subject_id} s{season}e{episode}",
+            h5_streams.len()
+        );
+        client.cache_website_streams(&cache_key, h5_streams.clone());
+        if !h5_captions.is_empty() {
+            client.cache_website_captions(&cache_key, h5_captions);
+        } else if let Some(stream_id) = h5_streams
+            .first()
+            .map(|s| s.id.as_str())
+            .filter(|id| !id.is_empty())
+        {
+            let spa_referer = build_h5_spa_referer(subject_id, &detail_path);
+            let caps =
+                fetch_h5_web_captions(client, subject_id, &detail_path, stream_id, &spa_referer)
+                    .await;
+            if !caps.is_empty() {
+                client.cache_website_captions(&cache_key, caps);
+            }
+        }
+        return h5_streams_to_releases(&h5_streams, season, episode);
+    }
+
+    // 2. Fallback to guest-Bearer h5-api.aoneroom.com/wefeed-h5api-bff/subject/play.
     let play_path = build_play_path(subject_id, season, episode, &detail_path);
     let Some(play_json) = web_request_json(client, &play_path, Some(&detail_path), None).await
     else {
@@ -478,6 +598,15 @@ pub async fn fetch_episode_captions(
         return Vec::new();
     };
 
+    if let Some(ref dp) = detail_path {
+        let spa_referer = build_h5_spa_referer(subject_id, dp);
+        let h5_caps = fetch_h5_web_captions(client, subject_id, dp, &stream_id, &spa_referer).await;
+        if !h5_caps.is_empty() {
+            client.cache_website_captions(&cache_key, h5_caps.clone());
+            return h5_caps;
+        }
+    }
+
     let caption_path = build_caption_path(subject_id, &stream_id);
     let Some(cap_json) =
         web_request_json(client, &caption_path, detail_path.as_deref(), None).await
@@ -505,6 +634,11 @@ async fn resolve_detail_path(
     }
 
     if let Some(path) = detail_path_from_detail_url(detail_url_hint) {
+        client.cache_website_detail_url(subject_id, path.clone());
+        return Some(path);
+    }
+
+    if let Some(path) = fetch_h5_web_detail_path(client, subject_id).await {
         client.cache_website_detail_url(subject_id, path.clone());
         return Some(path);
     }
@@ -673,6 +807,151 @@ async fn web_request_json(
     }
 
     None
+}
+
+async fn h5_web_get_json(client: &MovieBoxClient, url: &str, referer: &str) -> Option<Value> {
+    let resp = match client
+        .http_client()
+        .get(url)
+        .timeout(WEBSITE_LOOKUP_TIMEOUT)
+        .header(reqwest::header::USER_AGENT, H5_MOBILE_USER_AGENT)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::REFERER, referer)
+        .header("X-No-High-Risk-Restrict", "1")
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            log::debug!("moviebox h5 web GET HTTP {} for {}", r.status().as_u16(), url);
+            return None;
+        }
+        Err(error) => {
+            log::debug!("moviebox h5 web GET failed: {error}");
+            return None;
+        }
+    };
+    let body = resp.text().await.ok()?;
+    serde_json::from_str(&body).ok()
+}
+
+async fn fetch_h5_web_detail_path(client: &MovieBoxClient, subject_id: &str) -> Option<String> {
+    let url = format!(
+        "{H5_WEB_BASE}{H5_WEB_DETAIL_PATH}?subjectId={}",
+        enc_id(subject_id)
+    );
+    let json = h5_web_get_json(client, &url, H5_WEB_REFERER_ROOT).await?;
+    let data = json.get("data").unwrap_or(&json);
+    let raw = data
+        .get("subject")
+        .and_then(|s| val_str(s, "detailPath").or_else(|| val_str(s, "detailUrl")))
+        .or_else(|| val_str(data, "detailPath"))
+        .or_else(|| val_str(data, "detailUrl"));
+    detail_path_from_detail_url(raw.as_deref())
+}
+
+fn h5_se_ep_attempts(season: usize, episode: usize) -> Vec<(usize, usize)> {
+    let mut attempts = vec![(season, episode)];
+    if season == 0 && episode == 0 {
+        attempts.push((1, 1));
+    } else if season == 1 && episode == 1 {
+        attempts.push((0, 0));
+    }
+    attempts
+}
+
+async fn fetch_h5_web_streams(
+    client: &MovieBoxClient,
+    subject_id: &str,
+    season: usize,
+    episode: usize,
+    detail_path: &str,
+) -> Option<(Vec<WebStream>, Vec<SubtitleOption>)> {
+    let spa_referer = build_h5_spa_referer(subject_id, detail_path);
+    let encoded_id = enc_id(subject_id);
+    let encoded_dp = enc_id(detail_path);
+
+    for (se, ep) in h5_se_ep_attempts(season, episode) {
+        let play_url = format!(
+            "{H5_WEB_BASE}{H5_WEB_PLAY_PATH}?subjectId={encoded_id}&se={se}&ep={ep}&detail_path={encoded_dp}"
+        );
+        if let Some(play_json) = h5_web_get_json(client, &play_url, &spa_referer).await {
+            let play = parse_play(&play_json, se, ep);
+            if !play.streams.is_empty() {
+                return Some((play.streams, Vec::new()));
+            }
+        }
+    }
+
+    for (se, ep) in h5_se_ep_attempts(season, episode) {
+        let dl_url = format!(
+            "{H5_WEB_BASE}{H5_WEB_DOWNLOAD_PATH}?subjectId={encoded_id}&se={se}&ep={ep}&detail_path={encoded_dp}"
+        );
+        if let Some(dl_json) = h5_web_get_json(client, &dl_url, &spa_referer).await {
+            let (streams, captions) = parse_h5_download(&dl_json, se, ep);
+            if !streams.is_empty() {
+                return Some((streams, captions));
+            }
+        }
+    }
+
+    None
+}
+
+async fn fetch_h5_web_captions(
+    client: &MovieBoxClient,
+    subject_id: &str,
+    detail_path: &str,
+    stream_id: &str,
+    spa_referer: &str,
+) -> Vec<SubtitleOption> {
+    let url = format!(
+        "{H5_WEB_BASE}{H5_WEB_CAPTION_PATH}?format=MP4&id={}&subjectId={}&detail_path={}",
+        enc_id(stream_id),
+        enc_id(subject_id),
+        enc_id(detail_path)
+    );
+    let Some(json) = h5_web_get_json(client, &url, spa_referer).await else {
+        return Vec::new();
+    };
+    parse_captions(&json)
+}
+
+fn h5_streams_to_releases(
+    streams: &[WebStream],
+    season: usize,
+    episode: usize,
+) -> Vec<(Release, Option<u64>)> {
+    streams
+        .iter()
+        .map(|stream| {
+            let filename = match stream.codec.as_deref() {
+                Some(c) => format!("MovieBox H5 {} ({c})", stream.quality),
+                None => format!("MovieBox H5 {}", stream.quality),
+            };
+            let release = Release {
+                provider: ProviderKind::MovieBox,
+                filename,
+                quality: Some(stream.quality.clone()),
+                codec: stream.codec.clone(),
+                language: None,
+                size_bytes: stream.size_bytes,
+                season: (season > 0).then_some(season),
+                episode: (episode > 0).then_some(episode),
+                mirrors: vec![SourceMirror {
+                    label: "MovieBox H5".to_string(),
+                    resolver_url: stream.url.clone(),
+                    headers: vec![
+                        ("Referer".to_string(), H5_CDN_PRIMARY_REFERER.to_string()),
+                        ("User-Agent".to_string(), H5_MOBILE_USER_AGENT.to_string()),
+                    ],
+                    direct_file: true,
+                }],
+                resource_id: (!stream.id.is_empty()).then(|| stream.id.clone()),
+            };
+            (release, stream.duration_secs)
+        })
+        .collect()
 }
 
 fn streams_to_releases(
@@ -985,5 +1264,70 @@ mod tests {
         assert_eq!(caps.len(), 2);
         assert_eq!(caps[0].name, "English");
         assert_eq!(caps[1].name, "hi");
+    }
+
+    #[test]
+    fn rejects_short_small_trap_clip_even_on_unknown_host() {
+        let payload = json!({
+            "code": 0,
+            "data": {
+                "hasResource": true,
+                "streams": [
+                    {
+                        "id": "1",
+                        "url": "https://cdn.example.com/rotated-trap.mp4",
+                        "resolutions": "720",
+                        "size": "1500000",
+                        "duration": 15
+                    },
+                    {
+                        "id": "2",
+                        "url": "https://cdn.example.com/real-movie.mp4",
+                        "resolutions": "1080",
+                        "size": "950000000",
+                        "duration": 6400
+                    }
+                ]
+            }
+        });
+        let play = parse_play(&payload, 0, 0);
+        assert_eq!(play.streams.len(), 1);
+        assert_eq!(play.streams[0].id, "2");
+    }
+
+    #[test]
+    fn parses_h5_download_bundle_with_captions_and_filters_traps() {
+        let payload = json!({
+            "code": 0,
+            "data": {
+                "downloads": [
+                    {
+                        "id": "101",
+                        "url": "https://cdn.example.com/dl-720p.mp4",
+                        "resolution": 720,
+                        "size": "750000000",
+                        "duration": 5400
+                    },
+                    {
+                        "id": "102",
+                        "url": "https://cdn.example.com/trap.mp4",
+                        "resolution": 480,
+                        "size": "500000",
+                        "duration": 20
+                    }
+                ],
+                "captions": [
+                    {"lan": "en", "lanName": "English", "url": "https://cdn.example.com/sub.srt"}
+                ]
+            }
+        });
+        let (streams, captions) = parse_h5_download(&payload, 0, 0);
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].quality, "720p");
+        assert_eq!(captions.len(), 1);
+        assert_eq!(captions[0].name, "English");
+        assert_eq!(h5_se_ep_attempts(0, 0), vec![(0, 0), (1, 1)]);
+        assert_eq!(h5_se_ep_attempts(1, 1), vec![(1, 1), (0, 0)]);
+        assert_eq!(h5_se_ep_attempts(2, 3), vec![(2, 3)]);
     }
 }

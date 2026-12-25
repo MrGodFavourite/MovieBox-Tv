@@ -20,3 +20,7 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# Media3 / ExoPlayer / ClearKey / OkHttpDataSource
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**

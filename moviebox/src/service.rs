@@ -350,11 +350,33 @@ impl MovieBoxService {
                                 if let Some(rid) = item_rid {
                                     if let Ok(res_payload) = client.get_ext_captions(sib, &rid).await
                                     {
-                                        return crate::providers::moviebox::adapt::captions_json_to_options(
+                                        let opts = crate::providers::moviebox::adapt::captions_json_to_options(
                                             &res_payload,
                                         );
+                                        if !opts.is_empty() {
+                                            return opts;
+                                        }
                                     }
                                 }
+                            }
+                        }
+                        if let Ok(sib_play) = client.get_play_info(sib, season, episode).await {
+                            let mut sib_opts =
+                                crate::providers::moviebox::adapt::play_info_subtitles(&sib_play);
+                            for sid in crate::providers::moviebox::adapt::extract_play_info_stream_ids(&sib_play)
+                                .into_iter()
+                                .take(2)
+                            {
+                                if let Ok(cap_payload) = client.get_stream_captions(sib, &sid).await {
+                                    sib_opts.extend(
+                                        crate::providers::moviebox::adapt::captions_json_to_options(
+                                            &cap_payload,
+                                        ),
+                                    );
+                                }
+                            }
+                            if !sib_opts.is_empty() {
+                                return sib_opts;
                             }
                         }
                         Vec::new()
@@ -396,6 +418,27 @@ impl MovieBoxService {
                 &mut seen_urls,
                 crate::providers::moviebox::adapt::play_info_subtitles(&play_info),
             );
+            let stream_ids =
+                crate::providers::moviebox::adapt::extract_play_info_stream_ids(&play_info);
+            let stream_cap_futs = stream_ids.into_iter().take(3).map(|sid| {
+                let client = &self.client;
+                async move {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        client.get_stream_captions(subject_id, &sid),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|payload| {
+                        crate::providers::moviebox::adapt::captions_json_to_options(&payload)
+                    })
+                    .unwrap_or_default()
+                }
+            });
+            for cap_opts in futures::future::join_all(stream_cap_futs).await {
+                Self::append_unique_captions(&mut all_captions, &mut seen_urls, cap_opts);
+            }
         }
         for res in sibling_results {
             Self::append_unique_captions(&mut all_captions, &mut seen_urls, res);

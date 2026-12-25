@@ -205,9 +205,12 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                     selectedCountryCode = selectedCountryCode,
                     selectedCountryName = selectedCountryName,
                     onPartialAppend = if (showPartial) {
+                        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
                         { soFar ->
-                            channels = soFar
-                            isLoading = false
+                            mainHandler.post {
+                                channels = soFar
+                                isLoading = false
+                            }
                         }
                     } else {
                         null

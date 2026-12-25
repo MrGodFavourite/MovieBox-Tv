@@ -503,6 +503,11 @@ internal fun parseM3uPlaylist(lines: Sequence<String>, mode: M3uParseMode): List
     return channels.distinctBy { it.id to it.name }
 }
 
+internal fun invalidateDynamicJioCookie() {
+    cachedDynamicJioCookie = null
+    jioCookieFetchTime = 0L
+}
+
 internal fun getActiveDynamicJioCookie(): String? {
     val now = System.currentTimeMillis()
     if (!cachedDynamicJioCookie.isNullOrBlank() && (now - jioCookieFetchTime < 15 * 60 * 1000L)) {
@@ -828,6 +833,29 @@ internal suspend fun fetchChannelsForCountry(
                                     directKeyId = item.keyId?.trim(),
                                     directKey = item.key?.trim(),
                                     directCookie = item.cookie?.trim(),
+                                    isDirectWorker = true
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (parsedChannels.isEmpty()) {
+                        try {
+                            val (zioById, _) = fetchZioChannels()
+                            parsedChannels = zioById.values.mapNotNull { info ->
+                                if (info.url.isBlank()) return@mapNotNull null
+                                val joinedKeys = info.keysMap.entries.joinToString(",") { "${it.key}:${it.value}" }
+                                UnifiedChannel(
+                                    id = info.id,
+                                    name = info.name,
+                                    logo = info.logo,
+                                    category = info.category.ifBlank { "General" },
+                                    streamUrl = info.url,
+                                    isJioTv = true,
+                                    directKeyId = joinedKeys.takeIf { it.isNotBlank() },
+                                    directCookie = info.token,
                                     isDirectWorker = true
                                 )
                             }

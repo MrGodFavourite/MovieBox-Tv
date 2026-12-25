@@ -33,11 +33,11 @@ object AppDohDns : Dns {
             .build()
     }
 
-    private val dohDns: Dns? by lazy {
+    private val cloudflareDoh: Dns? by lazy {
         try {
             DnsOverHttps.Builder()
                 .client(bootstrapClient)
-                .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+                .url("https://1.1.1.1/dns-query".toHttpUrl())
                 .bootstrapDnsHosts(
                     InetAddress.getByName("1.1.1.1"),
                     InetAddress.getByName("1.0.0.1")
@@ -48,14 +48,28 @@ object AppDohDns : Dns {
         }
     }
 
+    private val googleDoh: Dns? by lazy {
+        try {
+            DnsOverHttps.Builder()
+                .client(bootstrapClient)
+                .url("https://dns.google/dns-query".toHttpUrl())
+                .bootstrapDnsHosts(
+                    InetAddress.getByName("8.8.8.8"),
+                    InetAddress.getByName("8.8.4.4")
+                )
+                .build()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override fun lookup(hostname: String): List<InetAddress> {
-        val doh = dohDns
-        if (doh != null) {
+        for (doh in listOfNotNull(cloudflareDoh, googleDoh)) {
             try {
                 val res = doh.lookup(hostname)
                 if (res.isNotEmpty()) return res
             } catch (_: Exception) {
-                // Fall back to system DNS below
+                // Try next DoH provider or fall back to system DNS below
             }
         }
         return try {

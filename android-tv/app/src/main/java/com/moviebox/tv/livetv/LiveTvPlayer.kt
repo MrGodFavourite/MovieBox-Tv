@@ -85,8 +85,8 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -94,6 +94,7 @@ import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -462,7 +463,12 @@ fun UnifiedLiveTvPlayerDialog(
                     var primaryApiSucceeded = false
                     var primaryApiError: Exception? = null
 
-                    if (channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
+                    if (attemptCount > 1) {
+                        invalidateDynamicJioCookie()
+                    }
+                    // Attempt 1 uses the primary worker stream; attempt 2 falls through to Manish Worker;
+                    // attempt 3 falls through to zio.m3u so dead/expired primary URLs actually recover.
+                    if (attemptCount == 1 && channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
                         url = channel.streamUrl
 
                         val dKeyId = channel.directKeyId
@@ -523,7 +529,7 @@ fun UnifiedLiveTvPlayerDialog(
                         primaryApiSucceeded = true
                     }
 
-                    if (!primaryApiSucceeded || url == null) {
+                    if (attemptCount <= 2 && (!primaryApiSucceeded || url == null)) {
                         try {
                             val (_, mById, mByName) = fetchManishWorkerChannels()
                             val normName = channel.name.lowercase().replace(NON_ALNUM_REGEX, "")
@@ -605,11 +611,17 @@ fun UnifiedLiveTvPlayerDialog(
                     Pair(url, keysMap)
                 } else {
                     val kMap = mutableMapOf<String, String>()
-                    if (!channel.directKeyId.isNullOrBlank()) {
-                        val parts = channel.directKeyId.split(":")
-                        if (parts.size >= 2) {
-                            kMap[parts[0].trim()] = parts[1].trim()
+                    val dKeyId = channel.directKeyId?.trim()
+                    val dKey = channel.directKey?.trim()
+                    if (!dKeyId.isNullOrBlank() && dKeyId.contains(":")) {
+                        dKeyId.split(",").forEach { pair ->
+                            val parts = pair.split(":")
+                            if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                                kMap[parts[0].trim()] = parts[1].trim()
+                            }
                         }
+                    } else if (!dKeyId.isNullOrBlank() && !dKey.isNullOrBlank()) {
+                        kMap[dKeyId] = dKey
                     }
                     Pair(channel.streamUrl, kMap)
                 }
@@ -643,11 +655,15 @@ fun UnifiedLiveTvPlayerDialog(
                 DEFAULT_USER_AGENT
             }
 
-            val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            // Route ExoPlayer through OkHttp + AppDohDns so ISP DNS blocks do not break live playback.
+            val streamHttpClient = liveHttpClient.newBuilder()
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val httpDataSourceFactory = OkHttpDataSource.Factory(streamHttpClient)
                 .setUserAgent(defaultUa)
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(25000)
-                .setReadTimeoutMs(25000)
 
             val token = if (resolvedUrl.contains("__hdnea__")) {
                 resolvedUrl.substringAfter("__hdnea__=").substringBefore("&")
@@ -655,25 +671,27 @@ fun UnifiedLiveTvPlayerDialog(
                 null
             }
 
-            if (channel.headers != null && channel.headers.isNotEmpty()) {
+            val mergedHeaders = LinkedHashMap<String, String>()
+            if (resolvedUrl.contains("slivcdn.com", ignoreCase = true) || channel.category.equals("Sony", ignoreCase = true)) {
+                mergedHeaders["Referer"] = "https://www.sonyliv.com/"
+                mergedHeaders["Origin"] = "https://www.sonyliv.com"
+                httpDataSourceFactory.setUserAgent("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                if (resolvedUrl.contains("hdnea=")) {
+                    val sToken = resolvedUrl.substringAfter("hdnea=").substringBefore("&")
+                    if (sToken.isNotBlank()) mergedHeaders["Cookie"] = "hdnea=$sToken"
+                }
+            }
+            if (!channel.headers.isNullOrEmpty()) {
                 val h = channel.headers.toMutableMap()
                 val ua = h.remove("User-Agent") ?: h.remove("user-agent")
                 if (!ua.isNullOrBlank()) httpDataSourceFactory.setUserAgent(ua)
-                if (!token.isNullOrBlank()) h["Cookie"] = "__hdnea__=$token"
-                httpDataSourceFactory.setDefaultRequestProperties(h)
-            } else if (resolvedUrl.contains("slivcdn.com") || channel.category.equals("Sony", ignoreCase = true)) {
-                val defaultHeaders = mutableMapOf(
-                    "Referer" to "https://www.sonyliv.com/",
-                    "Origin" to "https://www.sonyliv.com",
-                    "User-Agent" to "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                )
-                if (resolvedUrl.contains("hdnea=")) {
-                    val sToken = resolvedUrl.substringAfter("hdnea=").substringBefore("&")
-                    if (sToken.isNotBlank()) defaultHeaders["Cookie"] = "hdnea=$sToken"
-                }
-                httpDataSourceFactory.setDefaultRequestProperties(defaultHeaders)
-            } else if (!token.isNullOrBlank()) {
-                httpDataSourceFactory.setDefaultRequestProperties(mapOf("Cookie" to "__hdnea__=$token"))
+                mergedHeaders.putAll(h)
+            }
+            if (!token.isNullOrBlank()) {
+                mergedHeaders["Cookie"] = "__hdnea__=$token"
+            }
+            if (mergedHeaders.isNotEmpty()) {
+                httpDataSourceFactory.setDefaultRequestProperties(mergedHeaders)
             }
 
             val dataSourceFactory: DataSource.Factory = if (!token.isNullOrBlank()) {
@@ -696,36 +714,61 @@ fun UnifiedLiveTvPlayerDialog(
             }
 
             val loadErrorHandlingPolicy = DefaultLoadErrorHandlingPolicy(8)
-            val isDash = resolvedUrl.contains(".mpd")
+            val lowerUrl = resolvedUrl.lowercase()
+            val isDash = lowerUrl.contains(".mpd") || lowerUrl.contains("format=mpd") || lowerUrl.contains("/dash/")
+            val isHls = !isDash && (lowerUrl.contains(".m3u8") || lowerUrl.contains("m3u") || lowerUrl.contains("/hls/"))
             val liveConfiguration = MediaItem.LiveConfiguration.Builder()
                 .setTargetOffsetMs(5000L)
                 .setMinOffsetMs(2000L)
                 .setMaxOffsetMs(12000L)
                 .build()
 
-            val mediaItem = MediaItem.Builder()
+            val mediaItemBuilder = MediaItem.Builder()
                 .setUri(resolvedUrl)
-                .setMimeType(if (isDash) MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8)
                 .setLiveConfiguration(liveConfiguration)
-                .build()
+            if (isDash) {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+            } else if (isHls) {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            val mediaItem = mediaItemBuilder.build()
 
-            val mediaSource = if (isDash) {
-                val dashFactory = DashMediaSource.Factory(dataSourceFactory)
-                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
-                if (resolvedKeysMap.isNotEmpty()) {
-                    val clearKeyBytes = ClearKeyHelper.createClearKeyJson(resolvedKeysMap)
-                    val drmCallback = LocalMediaDrmCallback(clearKeyBytes)
-                    val drmSessionManager = DefaultDrmSessionManager.Builder()
-                        .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
-                        .setMultiSession(true)
-                        .build(drmCallback)
-                    dashFactory.setDrmSessionManagerProvider { drmSessionManager }
-                }
-                dashFactory.createMediaSource(mediaItem)
+            val clearKeyManager = if (resolvedKeysMap.isNotEmpty()) {
+                val clearKeyBytes = ClearKeyHelper.createClearKeyJson(resolvedKeysMap)
+                val drmCallback = LocalMediaDrmCallback(clearKeyBytes)
+                DefaultDrmSessionManager.Builder()
+                    .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                    .setMultiSession(true)
+                    .build(drmCallback)
             } else {
-                HlsMediaSource.Factory(dataSourceFactory)
-                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
-                    .createMediaSource(mediaItem)
+                null
+            }
+
+            val mediaSource = when {
+                isDash -> {
+                    val dashFactory = DashMediaSource.Factory(dataSourceFactory)
+                        .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                    if (clearKeyManager != null) {
+                        dashFactory.setDrmSessionManagerProvider { clearKeyManager }
+                    }
+                    dashFactory.createMediaSource(mediaItem)
+                }
+                isHls -> {
+                    val hlsFactory = HlsMediaSource.Factory(dataSourceFactory)
+                        .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                    if (clearKeyManager != null) {
+                        hlsFactory.setDrmSessionManagerProvider { clearKeyManager }
+                    }
+                    hlsFactory.createMediaSource(mediaItem)
+                }
+                else -> {
+                    val defaultFactory = DefaultMediaSourceFactory(dataSourceFactory)
+                        .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                    if (clearKeyManager != null) {
+                        defaultFactory.setDrmSessionManagerProvider { clearKeyManager }
+                    }
+                    defaultFactory.createMediaSource(mediaItem)
+                }
             }
 
             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()

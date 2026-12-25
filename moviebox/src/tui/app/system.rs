@@ -408,12 +408,12 @@ impl App {
                                 );
                             } else {
                                 self.state.streaming_enabled = enable_req;
-                                self.persist_config();
                                 if !self.state.streaming_enabled && !self.state.is_tv_mode {
                                     if self.state.tv_enabled {
                                         self.state.set_mode(crate::tui::state::AppMode::Tv);
                                     }
                                 }
+                                self.persist_config();
                             }
                         }
                         1 => {
@@ -432,12 +432,12 @@ impl App {
                                 );
                             } else {
                                 self.state.tv_enabled = enable_req;
-                                self.persist_config();
                                 if !self.state.tv_enabled && self.state.is_tv_mode {
                                     if self.state.streaming_enabled {
                                         self.state.set_mode(crate::tui::state::AppMode::Streaming);
                                     }
                                 }
+                                self.persist_config();
                             }
                         }
                         _ => {}
@@ -555,12 +555,12 @@ impl App {
                                 );
                             } else {
                                 self.state.streaming_enabled = enable_req;
-                                self.persist_config();
                                 if !self.state.streaming_enabled && !self.state.is_tv_mode {
                                     if self.state.tv_enabled {
                                         self.state.set_mode(crate::tui::state::AppMode::Tv);
                                     }
                                 }
+                                self.persist_config();
                             }
                         }
                         1 => {
@@ -579,12 +579,12 @@ impl App {
                                 );
                             } else {
                                 self.state.tv_enabled = enable_req;
-                                self.persist_config();
                                 if !self.state.tv_enabled && self.state.is_tv_mode {
                                     if self.state.streaming_enabled {
                                         self.state.set_mode(crate::tui::state::AppMode::Streaming);
                                     }
                                 }
+                                self.persist_config();
                             }
                         }
                         _ => {}

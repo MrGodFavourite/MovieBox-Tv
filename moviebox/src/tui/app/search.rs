@@ -167,6 +167,18 @@ impl App {
             return Some(true);
         }
 
+        if matches!(lower_query.trim(), "/stream" | "/streaming") {
+            self.state.search_query.clear();
+            self.state.input_mode = InputMode::Normal;
+            if self.state.streaming_enabled {
+                self.action_sender.send(Action::SwitchToStreamingMode).ok();
+            } else {
+                self.state
+                    .set_status_short("Streaming Mode is disabled. Use /settings to enable.");
+            }
+            return Some(true);
+        }
+
         if let Some(rest) = trimmed
             .strip_prefix("/provider ")
             .or_else(|| trimmed.strip_prefix("/PROVIDER "))

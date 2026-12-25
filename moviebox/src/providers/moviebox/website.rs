@@ -485,8 +485,12 @@ pub async fn fetch_episode_releases(
     }
 
     let cache_key = format!("{subject_id}:{season}:{episode}");
-    if let Some(cached) = client.cached_website_streams(&cache_key) {
-        return streams_to_releases(&cached, season, episode);
+    if let Some((is_h5, cached)) = client.cached_website_streams(&cache_key) {
+        return if is_h5 {
+            h5_streams_to_releases(&cached, season, episode)
+        } else {
+            streams_to_releases(&cached, season, episode)
+        };
     }
 
     let Some(detail_path) =
@@ -503,7 +507,7 @@ pub async fn fetch_episode_releases(
             "moviebox h5 web playback resolved {} stream(s) for {subject_id} s{season}e{episode}",
             h5_streams.len()
         );
-        client.cache_website_streams(&cache_key, h5_streams.clone());
+        client.cache_website_streams(&cache_key, true, h5_streams.clone());
         if !h5_captions.is_empty() {
             client.cache_website_captions(&cache_key, h5_captions);
         } else if let Some(stream_id) = h5_streams
@@ -542,7 +546,7 @@ pub async fn fetch_episode_releases(
         "moviebox web playback resolved {} stream(s) for {subject_id} s{season}e{episode}",
         play.streams.len()
     );
-    client.cache_website_streams(&cache_key, play.streams.clone());
+    client.cache_website_streams(&cache_key, false, play.streams.clone());
 
     if let Some(stream_id) = play
         .streams
@@ -591,7 +595,7 @@ pub async fn fetch_episode_captions(
         .or_else(|| {
             client
                 .cached_website_streams(&cache_key)
-                .and_then(|list| list.into_iter().find(|s| !s.id.is_empty()).map(|s| s.id))
+                .and_then(|(_, list)| list.into_iter().find(|s| !s.id.is_empty()).map(|s| s.id))
         });
 
     let Some(stream_id) = stream_id else {

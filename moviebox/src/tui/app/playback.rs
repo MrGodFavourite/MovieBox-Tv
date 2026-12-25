@@ -398,11 +398,9 @@ impl App {
                 !name.eq_ignore_ascii_case("referer") && !name.eq_ignore_ascii_case("user-agent")
             });
             let eager_proxy = is_dash
-                || (matches!(
-                    kind,
-                    crate::tui::state::PlayerKind::Vlc
-                        | crate::tui::state::PlayerKind::AndroidIntent
-                ) && has_extra_headers);
+                || (matches!(kind, crate::tui::state::PlayerKind::AndroidIntent)
+                    && !headers.is_empty())
+                || (matches!(kind, crate::tui::state::PlayerKind::Vlc) && has_extra_headers);
             let sidecar_sub = if is_android {
                 subtitle.as_deref()
             } else {

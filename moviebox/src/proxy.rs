@@ -801,6 +801,9 @@ async fn handle_connection(
         };
 
         let status = upstream_res.status();
+        if !status.is_success() {
+            proxy_log(&format!("resp {} {method} {target_url}", status.as_u16()));
+        }
 
         let content_length = upstream_res
             .headers()

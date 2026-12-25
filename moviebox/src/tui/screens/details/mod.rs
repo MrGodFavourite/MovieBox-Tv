@@ -1247,6 +1247,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                     }
                     crate::providers::models::ProviderKind::Addons => "Addon".to_string(),
                     crate::providers::models::ProviderKind::Dramachi => "Dramachi CDN".to_string(),
+                    crate::providers::models::ProviderKind::MxPlayer => "MX Player CDN".to_string(),
                 }
             }
         };

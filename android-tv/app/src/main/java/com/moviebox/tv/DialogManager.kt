@@ -134,7 +134,7 @@ class DialogManager(
         }
 
         // 1) Provider Switcher Pill Bar
-        val providers = listOf("MovieBox", "4KHDHub", "Dramachi", "Addons")
+        val providers = listOf("MovieBox", "4KHDHub", "Dramachi", "MX Player", "Addons")
         val providerButtons = ArrayList<Button>(providers.size)
         val providerBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL

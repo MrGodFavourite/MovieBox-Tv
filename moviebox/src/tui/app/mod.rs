@@ -168,6 +168,7 @@ impl App {
         state.moviebox_extended_compat = config.moviebox_extended_compat;
         state.fourkhdhub_enabled = config.fourkhdhub_enabled;
         state.dramachi_enabled = config.dramachi_enabled;
+        state.mxplayer_enabled = config.mxplayer_enabled;
         state.bdix_circleftp_enabled = config.bdix_circleftp_enabled;
         state.bdix_dhakaflix_enabled = config.bdix_dhakaflix_enabled;
         state.bdix_probed = config.bdix_probed;
@@ -313,6 +314,7 @@ impl App {
             moviebox_extended_compat: self.state.moviebox_extended_compat,
             fourkhdhub_enabled: self.state.fourkhdhub_enabled,
             dramachi_enabled: self.state.dramachi_enabled,
+            mxplayer_enabled: self.state.mxplayer_enabled,
             bdix_circleftp_enabled: self.state.bdix_circleftp_enabled,
             bdix_dhakaflix_enabled: self.state.bdix_dhakaflix_enabled,
             bdix_probed: self.state.bdix_probed,

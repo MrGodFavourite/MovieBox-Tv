@@ -1422,6 +1422,7 @@ impl App {
 
                 if context.provider == ProviderKind::FourKHdHub
                     || context.provider == ProviderKind::Dramachi
+                    || context.provider == ProviderKind::MxPlayer
                     || context.provider.is_bdix()
                 {
                     let sender = self.action_sender.clone();
@@ -1430,6 +1431,7 @@ impl App {
                     let circleftp_client = self.service.circleftp_client.clone();
                     let dhakaflix_client = self.service.dhakaflix_client.clone();
                     let id = subject_id.clone();
+                    let mx_client = self.service.mx_client.clone();
                     self.request_tasks.spawn_streams(async move {
                         let result = match context.provider {
                             ProviderKind::FourKHdHub => {
@@ -1443,6 +1445,12 @@ impl App {
                                         "4KHDHub provider is unavailable".to_string(),
                                     ))
                                 }
+                            }
+                            ProviderKind::MxPlayer => {
+                                crate::providers::ReleaseProvider::episode_streams(
+                                    &mx_client, &id, season, episode,
+                                )
+                                .await
                             }
                             ProviderKind::Dramachi => {
                                 crate::providers::ReleaseProvider::episode_streams(

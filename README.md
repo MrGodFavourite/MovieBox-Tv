@@ -35,7 +35,7 @@
 
 <br />
 
-<img src="docs/screenshots/overview.png" alt="MovieBox TV Overview" width="100%" />
+<img src="docs/screenshots/overview-new.png" alt="MovieBox TV Overview" width="100%" />
 
 </div>
 
@@ -74,7 +74,7 @@
 
 | Home | Search & Quick Menu |
 | :---: | :---: |
-| ![Home](docs/screenshots/01-home.png) | ![Search and Quick Menu](docs/screenshots/02-search.png) |
+| ![Home](docs/screenshots/home-new.png) | ![Search and Quick Menu](docs/screenshots/search-new.png) |
 | **Live TV** | **Live TV: Kids** |
 | ![Live TV](docs/screenshots/03-livetv.png) | ![Live TV Kids category](docs/screenshots/04-livetv-kids.png) |
 

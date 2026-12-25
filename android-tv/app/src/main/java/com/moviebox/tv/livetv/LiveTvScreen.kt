@@ -199,13 +199,13 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
         }
 
         val showPartial = channels.isEmpty()
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         try {
             val fetchedChannels = withContext(Dispatchers.IO) {
                 fetchChannelsForCountry(
                     selectedCountryCode = selectedCountryCode,
                     selectedCountryName = selectedCountryName,
                     onPartialAppend = if (showPartial) {
-                        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
                         { soFar ->
                             mainHandler.post {
                                 channels = soFar

@@ -603,6 +603,18 @@ fun UnifiedLiveTvPlayerDialog(
                             url = zioUrl
                             keysMap.clear()
                             keysMap.putAll(matchedZio.keysMap)
+                        } else if (channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
+                            val baseNoToken = channel.streamUrl
+                                .replace(Regex("([?&])__hdnea__=[^&]*"), "$1")
+                                .replace("?&", "?")
+                                .trimEnd('?', '&')
+                            val freshCookie = getActiveDynamicJioCookie()
+                            url = if (!freshCookie.isNullOrBlank()) {
+                                val sep = if (baseNoToken.contains("?")) "&" else "?"
+                                "$baseNoToken${sep}__hdnea__=$freshCookie"
+                            } else {
+                                channel.streamUrl
+                            }
                         } else {
                             throw primaryApiError ?: Exception("Failed to resolve channel from primary API, backup worker, and zio.m3u")
                         }

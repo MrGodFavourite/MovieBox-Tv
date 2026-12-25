@@ -785,9 +785,9 @@ internal suspend fun fetchChannelsForCountry(
                 try {
                     val timestamp = System.currentTimeMillis()
                     val jioUrls = listOf(
-                        "https://tghub.lindahicks827.workers.dev/",
                         "https://master.ranasufyan5205007.workers.dev/jiotvplus.m3u?token=jiotvplus",
                         "https://master.ranasufyan5205007.workers.dev/jiotv.m3u?token=jiotv",
+                        "https://tghub.lindahicks827.workers.dev/",
                         "https://still-haze-50d5.lindahicks827.workers.dev/playlist.m3u?t=$timestamp"
                     )
                     var parsedChannels = emptyList<UnifiedChannel>()

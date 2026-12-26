@@ -2297,7 +2297,7 @@ mod tests {
     async fn test_fetch_m4s_chunked_splits_ranges_and_caches() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let total_size = 600 * 1024;
+        let total_size: usize = 600 * 1024;
         let payload: Arc<Vec<u8>> = Arc::new((0..total_size).map(|i| (i % 253) as u8).collect());
         let request_count = Arc::new(AtomicUsize::new(0));
 

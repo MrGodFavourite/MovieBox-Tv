@@ -70,7 +70,7 @@ jobs:
 
       - name: Install Rust for Android
         run: |
-          rustup toolchain install stable --profile minimal --component clippy -t armv7-linux-androideabi -t aarch64-linux-android
+          rustup toolchain install stable --profile minimal --component clippy -t armv7-linux-androideabi -t aarch64-linux-android -t x86_64-linux-android
           rustup default stable
           rustc --version
 

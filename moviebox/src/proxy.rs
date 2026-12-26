@@ -2359,13 +2359,13 @@ mod tests {
         assert_eq!(status, reqwest::StatusCode::OK);
         assert_eq!(ct, "video/iso.segment");
         assert_eq!(assembled.as_ref(), payload.as_slice());
-        assert_eq!(request_count.load(Ordering::Relaxed), 3);
+        assert_eq!(request_count.load(Ordering::Relaxed), total_size.div_ceil(DASH_RANGE_CHUNK_BYTES));
 
         let (_, _, cached) = fetch_or_get_segment(&cache, &client, &url, &[], true)
             .await
             .unwrap();
         assert_eq!(cached.as_ref(), payload.as_slice());
-        assert_eq!(request_count.load(Ordering::Relaxed), 3);
+        assert_eq!(request_count.load(Ordering::Relaxed), total_size.div_ceil(DASH_RANGE_CHUNK_BYTES));
         server.abort();
     }
 

@@ -66,8 +66,8 @@ nonminimal_bool = "allow"
 
 [profile.release]
 opt-level = "s"
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 4
 panic = "abort"
 strip = true
 

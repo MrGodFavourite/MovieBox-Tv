@@ -12,6 +12,11 @@ on:
         description: "New version, e.g. 0.1.32 (empty = keep current)"
         type: string
         default: ""
+      abi:
+        description: "ABIs to build (single ABI only for artifact-only test builds)"
+        type: choice
+        options: [all, armeabi-v7a, arm64-v8a, x86_64]
+        default: all
       ref:
         description: "Build an older commit SHA, tag or branch (empty = latest)"
         type: string
@@ -37,18 +42,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      RELEASE_TYPE: ${{ inputs.release_type }}
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      matrix: ${{ steps.abi.outputs.matrix }}
+      android_abis: ${{ steps.abi.outputs.android_abis }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
-          fetch-depth: 0
 
-      - name: Set version
+      - name: Validate version
         id: ver
         env:
           NEW: ${{ inputs.version }}
@@ -62,29 +67,144 @@ jobs:
             if [ "$(printf '%s\n%s\n' "$CUR" "$NEW" | sort -V | tail -n1)" != "$NEW" ]; then
               echo "::error::$NEW is older than $CUR. TVs can't install a lower version."; exit 1
             fi
-            sed -i "0,/^version *=.*/s//version = \"$NEW\"/" moviebox/Cargo.toml
-            sed -i "/^name = \"moviebox-tui\"\$/{n;s/.*/version = \"$NEW\"/}" moviebox/Cargo.lock
             CUR="$NEW"
           fi
           echo "version=$CUR" >> "$GITHUB_OUTPUT"
 
-      - name: Install Rust for Android
+      - name: Select ABI matrix
+        id: abi
+        env:
+          ABI_CHOICE: ${{ inputs.abi }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
         run: |
-          rustup toolchain install stable --profile minimal --component clippy -t armv7-linux-androideabi -t aarch64-linux-android -t x86_64-linux-android
+          if [ "$ABI_CHOICE" != "all" ] && [ "$RELEASE_TYPE" != "artifact-only" ]; then
+            echo "::error::Single-ABI builds are only allowed with release_type=artifact-only."
+            exit 1
+          fi
+          case "$ABI_CHOICE" in
+            all)
+              echo 'matrix=[{"abi":"armeabi-v7a","target":"armv7-linux-androideabi"},{"abi":"arm64-v8a","target":"aarch64-linux-android"},{"abi":"x86_64","target":"x86_64-linux-android"}]' >> "$GITHUB_OUTPUT"
+              echo 'android_abis=armeabi-v7a,arm64-v8a,x86_64' >> "$GITHUB_OUTPUT"
+              ;;
+            armeabi-v7a)
+              echo 'matrix=[{"abi":"armeabi-v7a","target":"armv7-linux-androideabi"}]' >> "$GITHUB_OUTPUT"
+              echo 'android_abis=armeabi-v7a' >> "$GITHUB_OUTPUT"
+              ;;
+            arm64-v8a)
+              echo 'matrix=[{"abi":"arm64-v8a","target":"aarch64-linux-android"}]' >> "$GITHUB_OUTPUT"
+              echo 'android_abis=arm64-v8a' >> "$GITHUB_OUTPUT"
+              ;;
+            x86_64)
+              echo 'matrix=[{"abi":"x86_64","target":"x86_64-linux-android"}]' >> "$GITHUB_OUTPUT"
+              echo 'android_abis=x86_64' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+  rust-test:
+    needs: prepare
+    if: inputs.run_tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           rustc --version
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: moviebox
+          key: rust-test
+
       - name: Run Rust tests and clippy
-        if: inputs.run_tests
         working-directory: moviebox
         run: |
           cargo test
           cargo clippy --all-targets
 
-      - name: Build the Rust app
+  rust-build:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Apply version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          bash build-rust.sh
-          ls -lh android-tv/app/src/main/jniLibs/*/libmoviebox.so
+          sed -i "0,/^version *=.*/s//version = \"$VERSION\"/" moviebox/Cargo.toml
+          sed -i "/^name = \"moviebox-tui\"\$/{n;s/.*/version = \"$VERSION\"/}" moviebox/Cargo.lock
+
+      - name: Install Rust for ${{ matrix.abi }}
+        run: |
+          rustup toolchain install stable --profile minimal -t ${{ matrix.target }}
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: moviebox
+          key: android-${{ matrix.abi }}
+
+      - name: Build Rust (${{ matrix.abi }})
+        run: |
+          bash build-rust.sh ${{ matrix.abi }}
+          ls -lh android-tv/app/src/main/jniLibs/${{ matrix.abi }}/libmoviebox.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmoviebox-${{ matrix.abi }}
+          path: android-tv/app/src/main/jniLibs
+          retention-days: 1
+
+  build:
+    needs: [prepare, rust-build, rust-test]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.rust-build.result == 'success' &&
+      (needs.rust-test.result == 'success' || needs.rust-test.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RELEASE_TYPE: ${{ inputs.release_type }}
+      ANDROID_ABIS: ${{ needs.prepare.outputs.android_abis }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Apply version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          sed -i "0,/^version *=.*/s//version = \"$VERSION\"/" moviebox/Cargo.toml
+          sed -i "/^name = \"moviebox-tui\"\$/{n;s/.*/version = \"$VERSION\"/}" moviebox/Cargo.lock
+
+      - name: Download compiled Rust libraries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: libmoviebox-*
+          path: android-tv/app/src/main/jniLibs
+          merge-multiple: true
+
+      - name: Verify Rust libraries
+        run: ls -lh android-tv/app/src/main/jniLibs/*/libmoviebox.so
 
       - uses: actions/setup-java@v4
         with:
@@ -120,14 +240,14 @@ jobs:
             exit 1
           fi
 
-      - name: Build release APKs (per-ABI + universal)
+      - name: Build release APKs
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: bash build-apk.sh
 
       - name: Stage release APKs
         env:
-          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           mkdir -p dist
           for f in android-tv/app/build/outputs/apk/release/*.apk; do
@@ -144,7 +264,7 @@ jobs:
       - name: Save new version to the repo
         if: inputs.version != '' && inputs.ref == '' && env.RELEASE_TYPE != 'artifact-only'
         env:
-          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           if ! git diff --quiet -- moviebox/Cargo.toml moviebox/Cargo.lock; then
             git config user.name "github-actions[bot]"
@@ -181,7 +301,7 @@ jobs:
           # Keep the tag as v<run number>: the in-app updater reads it
           tag_name: v${{ github.run_number }}
           target_commitish: ${{ steps.log.outputs.sha }}
-          name: MovieBox TV ${{ steps.ver.outputs.version }} (build ${{ github.run_number }})
+          name: MovieBox TV ${{ needs.prepare.outputs.version }} (build ${{ github.run_number }})
           body_path: changelog.md
           files: dist/*.apk
           prerelease: ${{ env.RELEASE_TYPE == 'prerelease' }}

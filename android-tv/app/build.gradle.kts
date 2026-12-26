@@ -70,12 +70,19 @@ android {
         }
     }
 
+    val requestedAbis = System.getenv("ANDROID_ABIS")
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+
     splits {
         abi {
             isEnable = true
             reset()
-            include("armeabi-v7a", "arm64-v8a", "x86_64")
-            isUniversalApk = true
+            include(*requestedAbis.toTypedArray())
+            isUniversalApk = requestedAbis.size > 1
         }
     }
 

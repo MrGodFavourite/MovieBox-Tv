@@ -892,7 +892,7 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
         "provider": provider.label(),
         "subjectId": subject_id,
         "title": details.title,
-        "year": details.year.unwrap_or_default(),
+        "year": details.year.as_deref().unwrap_or(""),
         "series": details.is_series(),
         "season": season,
         "episode": episode,
@@ -1013,11 +1013,12 @@ fn execute_start_download_json(stream_index: usize, custom_dir: &str) -> String 
             custom_path.as_deref(),
             Arc::clone(&cancel),
             move |p| {
-                let pct = if p.total_bytes > 0 {
-                    ((p.downloaded_bytes as f64 / p.total_bytes as f64) * 10000.0)
-                        .clamp(0.0, 10000.0) as u64
-                } else {
-                    0
+                let pct = match p.total {
+                    Some(total) if total > 0 => {
+                        ((p.downloaded as f64 / total as f64) * 10000.0)
+                            .clamp(0.0, 10000.0) as u64
+                    }
+                    _ => 0,
                 };
                 pbps.store(pct, Ordering::Relaxed);
             },

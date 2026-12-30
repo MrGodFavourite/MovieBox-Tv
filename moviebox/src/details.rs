@@ -224,27 +224,29 @@ pub async fn resolve_release(
         source.url = prepared;
     }
 
-    let own_subtitles = if release.provider == ProviderKind::AniFam {
-        service.anifam_client.subtitles_for(&source.url)
-    } else {
-        Vec::new()
-    };
-    let effective_subtitles = if own_subtitles.is_empty() {
-        subtitles
-    } else {
-        own_subtitles.as_slice()
-    };
+    if source.subtitle.is_none() {
+        if let Some(idx) = source
+            .headers
+            .iter()
+            .position(|(k, _)| k.eq_ignore_ascii_case("X-Subtitle-Url"))
+        {
+            let (_, sub_url) = source.headers.remove(idx);
+            if !sub_url.trim().is_empty() {
+                source.subtitle = Some(sub_url);
+            }
+        }
+    }
 
-    if intent == ResolutionIntent::Playback && source.subtitle.is_none() && !effective_subtitles.is_empty() {
+    if intent == ResolutionIntent::Playback && source.subtitle.is_none() && !subtitles.is_empty() {
         let chosen = match selected_subtitle_index {
-            Some(idx) => effective_subtitles.get(idx),
-            None => effective_subtitles
+            Some(idx) => subtitles.get(idx),
+            None => subtitles
                 .iter()
                 .find(|s| {
                     let lower = s.name.to_ascii_lowercase();
                     lower.contains("english") || lower == "en" || lower.starts_with("en ")
                 })
-                .or_else(|| effective_subtitles.first()),
+                .or_else(|| subtitles.first()),
         };
 
         if let Some(sub) = chosen {

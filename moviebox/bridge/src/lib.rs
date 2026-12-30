@@ -339,7 +339,12 @@ fn execute_home_json(provider: &str, tab_id: &str, page: usize) -> String {
 
     if provider_kind == ProviderKind::Addons {
         let addons = moviebox_tui::config::load_addons();
-        let target = curated_catalog_presets(&addons).into_iter().next();
+        let catalogs = curated_catalog_presets(&addons);
+        let cat_idx = tab
+            .strip_prefix("addon:")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let target = catalogs.get(cat_idx).or_else(|| catalogs.first()).cloned();
         if let Some(cat) = target {
             match bridge.runtime.block_on(bridge.service.fetch_addon_catalog(
                 &cat.manifest_url,
@@ -392,12 +397,36 @@ fn execute_home_json(provider: &str, tab_id: &str, page: usize) -> String {
         .to_string();
     }
 
+    let browse_preset = tab
+        .strip_prefix("preset:")
+        .and_then(|s| s.parse::<usize>().ok())
+        .and_then(|idx| BrowsePreset::ALL.get(idx).copied());
+    let effective_tab = if browse_preset.is_some() || tab.starts_with("addon:") {
+        "2"
+    } else {
+        tab
+    };
+
     match bridge
         .runtime
-        .block_on(bridge.service.homepage(provider_kind, tab, page_num))
+        .block_on(bridge.service.homepage(provider_kind, effective_tab, page_num))
     {
         Ok((items, metrics)) => {
-            let deduped = moviebox_tui::search::dedup_search_items(&mut [], items, provider_kind);
+            let mut deduped = moviebox_tui::search::dedup_search_items(&mut [], items, provider_kind);
+            if let Some(preset) = browse_preset {
+                let metric = preset.metric();
+                deduped.sort_by(|a, b| {
+                    let av = metrics
+                        .get(&a.id)
+                        .and_then(|m| m.value(metric))
+                        .unwrap_or(f64::NEG_INFINITY);
+                    let bv = metrics
+                        .get(&b.id)
+                        .and_then(|m| m.value(metric))
+                        .unwrap_or(f64::NEG_INFINITY);
+                    bv.total_cmp(&av)
+                });
+            }
             let results: Vec<BridgeCard> = deduped
                 .into_iter()
                 .map(|r| {
@@ -425,13 +454,17 @@ fn execute_home_json(provider: &str, tab_id: &str, page: usize) -> String {
                     }
                 })
                 .collect();
-            let title = match provider_kind {
-                ProviderKind::MovieBox => "Trending Now".to_string(),
-                ProviderKind::FourKHdHub => "Latest on 4KHDHub".to_string(),
-                ProviderKind::Dramachi => "Browse Dramachi".to_string(),
-                ProviderKind::MxPlayer => "MX Player".to_string(),
-                ProviderKind::AniFam => "AniFam".to_string(),
-                other => other.label().to_string(),
+            let title = if let Some(preset) = browse_preset {
+                preset.label().to_string()
+            } else {
+                match provider_kind {
+                    ProviderKind::MovieBox => "Trending Now".to_string(),
+                    ProviderKind::FourKHdHub => "Latest on 4KHDHub".to_string(),
+                    ProviderKind::Dramachi => "Browse Dramachi".to_string(),
+                    ProviderKind::MxPlayer => "MX Player".to_string(),
+                    ProviderKind::AniFam => "AniFam".to_string(),
+                    other => other.label().to_string(),
+                }
             };
             json!({
                 "ok": true,
@@ -694,13 +727,24 @@ fn execute_switch_episode_json(season: usize, episode: usize) -> String {
         (sess.provider, sess.subject_id.clone(), sess.details.clone())
     };
 
+    let eff_episode = if episode > 0 {
+        episode
+    } else {
+        details
+            .seasons
+            .iter()
+            .find(|s| s.number == season)
+            .and_then(|s| s.episodes.first().map(|e| e.number))
+            .unwrap_or(1)
+    };
+
     let (streams, subtitles, stream_err) = match bridge.runtime.block_on(
         moviebox_tui::details::fetch_streams(
             &bridge.service,
             &details,
             &subject_id,
             season,
-            episode,
+            eff_episode,
         ),
     ) {
         Ok((s, subs)) => (s, subs, None),
@@ -712,7 +756,7 @@ fn execute_switch_episode_json(season: usize, episode: usize) -> String {
         subject_id,
         details,
         season,
-        episode,
+        episode: eff_episode,
         streams,
         subtitles,
     };
@@ -797,11 +841,16 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
     let needs_proxy = !source.headers.is_empty()
         || moviebox_tui::player::is_dash_url(&source.url);
 
+    let proxy_sub = source
+        .subtitle
+        .as_ref()
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .cloned();
     let (final_url, final_headers) = if needs_proxy {
         match bridge.runtime.block_on(moviebox_tui::proxy::start_in_process_proxy(
             source.url.clone(),
             source.headers.clone(),
-            source.subtitle.clone(),
+            proxy_sub,
             source.max_height,
         )) {
             Ok((proxied_url, handle)) => {
@@ -815,6 +864,11 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
             Err(_) => (source.url.clone(), source.headers.clone()),
         }
     } else {
+        if let Ok(mut guard) = bridge.active_proxy.lock() {
+            if let Some(prev) = guard.take() {
+                prev.abort();
+            }
+        }
         (source.url.clone(), source.headers.clone())
     };
 

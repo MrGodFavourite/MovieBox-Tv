@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
             palette = palette,
             isTvDevice = isTvDevice,
             getActiveProvider = { if (::nativeUi.isInitialized) nativeUi.state.provider else "MovieBox" },
+            getProviders = { if (::nativeUi.isInitialized) nativeUi.state.providers else listOf("MovieBox") },
             onSwitchProvider = { prov -> if (::nativeUi.isInitialized) nativeUi.switchProvider(prov) },
             hasStorage = ::hasStorage,
             send = { line -> if (::nativeUi.isInitialized) nativeUi.handleCommandLine(line) },
@@ -261,6 +262,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        if (::dialogs.isInitialized) dialogs.dismissAll()
         if (::nativeUi.isInitialized) nativeUi.destroy()
         if (::player.isInitialized) player.stopKeepAlive()
         ioExecutor.shutdown()

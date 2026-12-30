@@ -7,8 +7,10 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import com.moviebox.tv.nativeui.NativeBridge
 import com.moviebox.tv.nativeui.NativePlaybackResponse
+import java.io.File
 import java.util.concurrent.ExecutorService
 
 /** Launches external Android video players directly from native playback resolution and syncs resume progress. */
@@ -61,9 +63,15 @@ class PlayerBridge(
                 val colonLines = ArrayList<String>(headers.size)
                 for ((k, v) in headers) {
                     if (k.equals("X-Subtitle-Url", ignoreCase = true)) {
-                        val subs = arrayOf<android.os.Parcelable>(Uri.parse(v))
-                        putExtra("subs", subs)
-                        putExtra("subs.enable", subs)
+                        val subUri = resolveSubtitleUri(v)
+                        if (subUri != null) {
+                            val subs = arrayOf<android.os.Parcelable>(subUri)
+                            putExtra("subs", subs)
+                            putExtra("subs.enable", subs)
+                            if (subUri.scheme == "content") {
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        }
                         continue
                     }
                     flatPairs.add(k)
@@ -79,6 +87,24 @@ class PlayerBridge(
                 putExtra("http_headers", colonLines.toTypedArray())
             }
         }
+
+    private fun resolveSubtitleUri(raw: String): Uri? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true)
+        ) {
+            return Uri.parse(trimmed)
+        }
+        val file = File(trimmed)
+        if (!file.isFile) return null
+        return try {
+            FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+        } catch (_: IllegalArgumentException) {
+            Uri.fromFile(file)
+        }
+    }
 
     private fun startKeepAlive() {
         keepAliveActive = true

@@ -310,6 +310,9 @@ class NativeUi(
         if (trimmed.isEmpty()) return
         val lower = trimmed.lowercase(Locale.US)
         when {
+            lower == "f" -> toggleFavoriteCurrent()
+            lower == "d" -> downloadCurrent()
+            lower == "b" -> cycleStreamFilter()
             lower == "/browse" -> openBrowsePopup()
             lower == "/settings" -> openSettingsPopup(0)
             lower == "/config" || lower == "/addons" -> openAddonsPopup()
@@ -441,7 +444,7 @@ class NativeUi(
         val seq = reqSeq.incrementAndGet()
         state = state.copy(details = d.copy(seasonIndex = seasonIndex, episodeIndex = 0, fetching = true, error = null))
         io.execute {
-            val res = NativeBridge.switchEpisode(seasonNum, 1)
+            val res = NativeBridge.switchEpisode(seasonNum, 0)
             handler.post {
                 if (seq != reqSeq.get()) return@post
                 applyDetailsUpdate(res)
@@ -585,6 +588,47 @@ class NativeUi(
                 }
             }
         }
+    }
+
+    private fun downloadCurrent() {
+        if (state.onDetails) {
+            val d = state.details ?: return
+            val stream = filteredStreams(d, details.filter).getOrNull(details.stream)
+                ?: d.streams.firstOrNull()
+            if (stream != null) {
+                startDownload(stream.index)
+            } else {
+                state = state.copy(message = "No playable stream to download.")
+            }
+        } else {
+            focusedCard()?.let(::openCard)
+        }
+    }
+
+    private fun cycleStreamFilter() {
+        val d = state.details
+        if (!state.onDetails || d == null || d.streams.isEmpty()) {
+            state = state.copy(message = "Open a title with streams to cycle filters.")
+            return
+        }
+        val options = filterOptions(d, FilterKind.SOURCE, details.filter)
+        if (options.size <= 1) {
+            state = state.copy(message = "No extra stream sources to filter.")
+            return
+        }
+        val cur = details.filter.source
+        val curIdx = options.indexOfFirst {
+            (it.value == null && cur == null) ||
+                (it.value != null && cur != null && it.value.equals(cur, ignoreCase = true))
+        }.coerceAtLeast(0)
+        val next = options[(curIdx + 1) % options.size]
+        details = details.copy(
+            filter = details.filter.copy(source = next.value),
+            openFilter = null,
+            optionIndex = 0,
+            stream = 0
+        )
+        state = state.copy(message = "Source filter: ${next.label} (${next.count})")
     }
 
     private fun openBrowsePopup() {
@@ -855,7 +899,8 @@ class NativeUi(
         when (popupMode) {
             PopupMode.BROWSE -> {
                 closePopup()
-                loadHome(state.provider, tabId = (idx + 2).toString())
+                val isAddons = state.provider.equals("Addons", ignoreCase = true)
+                loadHome(state.provider, tabId = if (isAddons) "addon:$idx" else "preset:$idx")
             }
             PopupMode.PROVIDER -> {
                 val chosen = popup.rows.getOrNull(idx)?.label ?: return
@@ -1238,7 +1283,7 @@ class NativeUi(
                     MenuItem.HISTORY -> runSearch("/history")
                     MenuItem.LIVE_TV -> onLiveTv()
                     MenuItem.ADDONS -> openAddonsPopup()
-                    MenuItem.SETTINGS -> onOpenMenuDrawer()
+                    MenuItem.SETTINGS -> openSettingsPopup(0)
                     MenuItem.SEARCH -> Unit
                 }
             }

@@ -46,6 +46,7 @@ class DialogManager(
     private val palette: ThemePalette,
     private val isTvDevice: Boolean,
     private val getActiveProvider: () -> String,
+    private val getProviders: () -> List<String>,
     private val onSwitchProvider: (String) -> Unit,
     private val hasStorage: () -> Boolean,
     private val send: (String) -> Unit,
@@ -125,7 +126,9 @@ class DialogManager(
         }
 
         // 1) Provider Switcher Pill Bar
-        val providers = listOf("MovieBox", "4KHDHub", "Dramachi", "MX Player", "AniFam", "Addons")
+        val providers = getProviders().ifEmpty {
+            listOf("MovieBox", "4KHDHub", "Dramachi", "MX Player", "AniFam", "Addons")
+        }
         val providerButtons = ArrayList<Button>(providers.size)
         val providerBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL

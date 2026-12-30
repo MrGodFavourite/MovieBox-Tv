@@ -514,10 +514,27 @@ pub async fn start_in_process_proxy(
     let proxied_url = format!("http://127.0.0.1:{port}/{token}{proxy_path}");
 
     let handle = tokio::spawn(async move {
+        const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
         let active_connections = Arc::new(AtomicUsize::new(0));
         let last_activity = Arc::new(Mutex::new(Instant::now()));
+        let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
+        idle_tick.tick().await;
         loop {
-            let (stream, _) = match listener.accept().await {
+            let accept_res = tokio::select! {
+                res = listener.accept() => res,
+                _ = idle_tick.tick() => {
+                    let idle = active_connections.load(Ordering::Relaxed) == 0
+                        && last_activity
+                            .lock()
+                            .is_ok_and(|t| t.elapsed() >= IDLE_TIMEOUT);
+                    if idle {
+                        log::info!("in-process proxy shutting down after idle timeout");
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let (stream, _) = match accept_res {
                 Ok(conn) => {
                     let _ = conn.0.set_nodelay(true);
                     conn

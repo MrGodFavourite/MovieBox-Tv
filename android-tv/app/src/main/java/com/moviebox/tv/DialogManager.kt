@@ -48,20 +48,14 @@ class DialogManager(
     private val getActiveProvider: () -> String,
     private val onSwitchProvider: (String) -> Unit,
     private val hasStorage: () -> Boolean,
-    private val isKeyboardShown: () -> Boolean,
-    private val setKeyboardShown: (Boolean) -> Unit,
-    private val hideKeyboard: () -> Unit,
-    private val refocusTerminal: () -> Unit,
     private val send: (String) -> Unit,
     private val onPickPlayer: () -> Unit,
-    private val onAdjustTextSize: (Int) -> Unit,
-    private val onRestartSession: () -> Unit,
+    private val onDownloadDirChanged: (String?) -> Unit,
     private val onOpenLiveTv: () -> Unit,
     private val onCheckUpdates: () -> Unit,
     private val onRunSelfTest: () -> Unit,
     private val onExportDiagnostics: () -> Unit,
-    private val onExitApp: () -> Unit,
-    private val onToggleLayout: () -> Unit
+    private val onExitApp: () -> Unit
 ) {
     private var menuDialog: Dialog? = null
     private var tvInputDialog: Dialog? = null
@@ -119,9 +113,6 @@ class DialogManager(
             tvInputDismissedByApp = true
             dlg.dismiss()
             tvInputDialog = null
-            setKeyboardShown(false)
-            hideKeyboard()
-            refocusTerminal()
             if (txt.isNotEmpty()) {
                 send(txt + "\r")
             }
@@ -405,11 +396,7 @@ class DialogManager(
             tvInputDialog = null
             val byApp = tvInputDismissedByApp
             tvInputDismissedByApp = false
-            if (!submitted && !byApp) {
-                setKeyboardShown(false)
-                hideKeyboard()
-                refocusTerminal()
-            }
+
         }
         tvInputDismissedByApp = false
         tvInputDialog = dlg
@@ -544,9 +531,13 @@ class DialogManager(
         } else {
             prefs.edit().putString("download_dir", path).apply()
         }
-        onRestartSession()
+        onDownloadDirChanged(path)
         Toast.makeText(activity, "Downloads: " + (path ?: "default"), Toast.LENGTH_LONG).show()
     }
+
+    fun showDownloadFolderPicker() = pickDownloadFolder()
+
+    fun showPhoneAddonInstaller() = showPhoneAddonWebDialog()
 
     fun pickDownloadFolder() {
         val choices = ArrayList<DownloadChoice>()
@@ -813,10 +804,6 @@ class DialogManager(
         }
 
         fun sendShortcut(key: String) {
-            if (isKeyboardShown()) {
-                Toast.makeText(activity, "Close the keyboard first.", Toast.LENGTH_SHORT).show()
-                return
-            }
             send(key)
         }
 
@@ -842,23 +829,16 @@ class DialogManager(
         addDivider("APP")
         addAction(MenuIcons.Kind.PLAYER, "Default video player") { onPickPlayer() }
         addAction(MenuIcons.Kind.FOLDER, "Download folder") { pickDownloadFolder() }
-        addAction(MenuIcons.Kind.TEXT_SIZE, "Text bigger") { onAdjustTextSize(2) }
-        addAction(MenuIcons.Kind.TEXT_SIZE, "Text smaller") { onAdjustTextSize(-2) }
         addAction(MenuIcons.Kind.DIAGNOSTICS, "MovieBox self-test") { onRunSelfTest() }
         addAction(MenuIcons.Kind.DIAGNOSTICS, "Export diagnostics") { onExportDiagnostics() }
         addAction(MenuIcons.Kind.UPDATE, "Check for updates") { onCheckUpdates() }
         addAction(MenuIcons.Kind.HELP, "Help") { send("/help\r") }
-        if (isTvDevice) {
-            val classic = prefs.getBoolean("classic_ui", false)
-            addAction(MenuIcons.Kind.TEXT_SIZE, if (classic) "New layout" else "Classic layout") { onToggleLayout() }
-        }
         addAction(MenuIcons.Kind.EXIT, "Exit app") { onExitApp() }
 
         dlg.setContentView(drawer)
         dlg.setCancelable(true)
         dlg.setOnDismissListener {
             menuDialog = null
-            refocusTerminal()
         }
         menuDialog = dlg
 
@@ -945,7 +925,6 @@ class DialogManager(
         dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.setOnDismissListener {
             server.stop()
-            refocusTerminal()
         }
         dlg.show()
         closeBtn.requestFocus()

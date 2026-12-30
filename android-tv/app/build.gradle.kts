@@ -95,7 +95,7 @@ android {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
 
-    // Required: MainActivity executes libmoviebox.so directly from applicationInfo.nativeLibraryDir.
+    // Keep targetSdk 28 for direct external storage & USB download access on Android TV.
     lint { disable += "ExpiredTargetSdkVersion" }
 
     packaging {
@@ -113,12 +113,10 @@ android {
 }
 
 dependencies {
-    val termuxVer = "v0.118.0"
-    implementation("com.github.termux.termux-app:terminal-view:$termuxVer")
-    implementation("com.github.termux.termux-app:terminal-emulator:$termuxVer")
-
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.4")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
     implementation(composeBom)

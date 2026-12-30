@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use crate::models::BrowseMetrics;
 use crate::providers::Provider;
@@ -487,15 +486,15 @@ impl MovieBoxService {
         let mut deduplicated: Vec<crate::providers::models::SubtitleOption> = Vec::new();
         let mut seen_languages = std::collections::HashSet::new();
         for sub in all_captions {
-            let sanitized_lang = crate::tui::text::sanitize_language_label(&sub.name);
+            let sanitized_lang = crate::language::sanitize_language_label(&sub.name);
             if seen_languages.insert(sanitized_lang) {
                 deduplicated.push(sub);
             }
         }
 
         deduplicated.sort_by(|a, b| {
-            let clean_a = crate::tui::text::sanitize_language_label(&a.name);
-            let clean_b = crate::tui::text::sanitize_language_label(&b.name);
+            let clean_a = crate::language::sanitize_language_label(&a.name);
+            let clean_b = crate::language::sanitize_language_label(&b.name);
             if clean_a.eq_ignore_ascii_case("english") {
                 std::cmp::Ordering::Less
             } else if clean_b.eq_ignore_ascii_case("english") {
@@ -569,56 +568,6 @@ impl MovieBoxService {
             );
             Some(buf)
         }
-    }
-
-    pub async fn fetch_and_decode_cached_poster(
-        &self,
-        namespace: &str,
-        id: &str,
-        url: &str,
-    ) -> Option<Arc<image::DynamicImage>> {
-        if native_posters_enabled() {
-            let ns = namespace.to_string();
-            let id_owned = id.to_string();
-            if tokio::task::spawn_blocking(move || {
-                crate::cache::has_namespaced_image_cache(&ns, &id_owned)
-            })
-            .await
-            .unwrap_or(false)
-            {
-                return Some(native_poster_placeholder());
-            }
-            let bytes = self.fetch_poster_bytes(url).await?;
-            if !looks_like_image(&bytes) {
-                return None;
-            }
-            let ns = namespace.to_string();
-            let id_owned = id.to_string();
-            let _ = tokio::task::spawn_blocking(move || {
-                crate::cache::set_namespaced_image_cache(&ns, &id_owned, &bytes);
-            })
-            .await;
-            return Some(native_poster_placeholder());
-        }
-
-        let ns = namespace.to_string();
-        let id_owned = id.to_string();
-        if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || {
-            crate::cache::get_namespaced_image_cache(&ns, &id_owned)
-        })
-        .await
-            && let Some(img) = decode_poster(bytes).await
-        {
-            return Some(img);
-        }
-        let bytes = Arc::<[u8]>::from(self.fetch_poster_bytes(url).await?);
-        let ns = namespace.to_string();
-        let id_owned = id.to_string();
-        let bytes_for_cache = Arc::clone(&bytes);
-        tokio::task::spawn_blocking(move || {
-            crate::cache::set_namespaced_image_cache(&ns, &id_owned, &bytes_for_cache);
-        });
-        decode_poster_arc(bytes).await
     }
 
     pub async fn download_subtitle_file(
@@ -696,11 +645,6 @@ pub fn native_posters_enabled() -> bool {
     })
 }
 
-pub fn native_poster_placeholder() -> Arc<image::DynamicImage> {
-    static PLACEHOLDER: std::sync::OnceLock<Arc<image::DynamicImage>> = std::sync::OnceLock::new();
-    Arc::clone(PLACEHOLDER.get_or_init(|| Arc::new(image::DynamicImage::new_rgb8(1, 1))))
-}
-
 pub fn looks_like_image(bytes: &[u8]) -> bool {
     if bytes.len() < 12 {
         return false;
@@ -727,36 +671,6 @@ pub fn upgrade_poster_url(url: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Owned(url.replacen("/poster/small/", "/poster/medium/", 1));
     }
     std::borrow::Cow::Borrowed(url)
-}
-
-pub async fn decode_poster(bytes: Vec<u8>) -> Option<Arc<image::DynamicImage>> {
-    tokio::task::spawn_blocking(move || {
-        let img = image::load_from_memory(&bytes).ok()?;
-        const MAX_DIM: u32 = 512;
-        let downscaled = if img.width().max(img.height()) <= MAX_DIM {
-            img
-        } else {
-            img.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle)
-        };
-        Some(Arc::new(downscaled))
-    })
-    .await
-    .ok()?
-}
-
-async fn decode_poster_arc(bytes: Arc<[u8]>) -> Option<Arc<image::DynamicImage>> {
-    tokio::task::spawn_blocking(move || {
-        let img = image::load_from_memory(&bytes).ok()?;
-        const MAX_DIM: u32 = 512;
-        let downscaled = if img.width().max(img.height()) <= MAX_DIM {
-            img
-        } else {
-            img.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle)
-        };
-        Some(Arc::new(downscaled))
-    })
-    .await
-    .ok()?
 }
 
 pub fn metric_value(item: &serde_json::Value, keys: &[&str]) -> Option<f64> {
@@ -1005,20 +919,6 @@ pub fn find_matching_resource_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn test_decode_poster_caps_dimensions() {
-        let mut buffer = std::io::Cursor::new(Vec::new());
-        let img = image::DynamicImage::new_rgb8(800, 600);
-        img.write_to(&mut buffer, image::ImageFormat::Png).unwrap();
-        let bytes = buffer.into_inner();
-
-        let decoded = decode_poster(bytes).await.unwrap();
-        assert!(decoded.width() <= 512);
-        assert!(decoded.height() <= 512);
-        assert_eq!(decoded.width(), 512);
-        assert_eq!(decoded.height(), 384);
-    }
 
     #[test]
     fn test_find_matching_resource_item_integer_and_string_values() {

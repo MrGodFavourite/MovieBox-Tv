@@ -438,6 +438,116 @@ pub async fn run_sidecar(
     }
 }
 
+/// Starts an in-process localhost proxy server on the current Tokio runtime
+/// for DASH/HLS/header-bearing streams without spawning a child process.
+pub async fn start_in_process_proxy(
+    target_url: String,
+    headers: Vec<(String, String)>,
+    subtitle_url: Option<String>,
+    max_height: Option<u64>,
+) -> Result<(String, tokio::task::JoinHandle<()>), String> {
+    if !target_url.contains("://") {
+        return Err(format!("proxy requires a valid URL, got: {target_url}"));
+    }
+    let token = {
+        use rand::RngExt;
+        format!("{:032x}", rand::rng().random::<u128>())
+    };
+    let client = crate::net::build_http_client(|| {
+        crate::net::http_client_builder_base()
+            .http1_only()
+            .pool_max_idle_per_host(16)
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 {
+                    attempt.error("too many redirects")
+                } else if (attempt.url().scheme() == "http"
+                    && attempt
+                        .previous()
+                        .last()
+                        .is_some_and(|u| u.scheme() == "https"))
+                    || !is_safe_proxy_url(attempt.url().as_str())
+                {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("failed to bind local proxy: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("failed to read local proxy port: {e}"))?
+        .port();
+
+    let ctx = ProxyContext {
+        proxy_port: port,
+        token: token.clone(),
+        client,
+        auth_headers: Arc::new(headers),
+        target_host: extract_host_authority(&target_url),
+        subtitle_url,
+        max_height,
+        segment_cache: Arc::new(SegmentCache::default()),
+        manifest_cache: Arc::new(Mutex::new(None)),
+        extra_hosts: Arc::new(Mutex::new(Vec::new())),
+    };
+
+    if crate::player::is_dash_url(&target_url) {
+        let warm_ctx = ctx.clone();
+        let warm_url = target_url.clone();
+        tokio::spawn(async move {
+            warmup_dash_sidecar(&warm_ctx, &warm_url).await;
+        });
+    }
+
+    let proxy_path = if let Some(rest) = target_url.strip_prefix("https://") {
+        format!("/https/{rest}")
+    } else if let Some(rest) = target_url.strip_prefix("http://") {
+        format!("/http/{rest}")
+    } else {
+        format!("/https/{target_url}")
+    };
+    let proxied_url = format!("http://127.0.0.1:{port}/{token}{proxy_path}");
+
+    let handle = tokio::spawn(async move {
+        let active_connections = Arc::new(AtomicUsize::new(0));
+        let last_activity = Arc::new(Mutex::new(Instant::now()));
+        loop {
+            let (stream, _) = match listener.accept().await {
+                Ok(conn) => {
+                    let _ = conn.0.set_nodelay(true);
+                    conn
+                }
+                Err(err) => {
+                    log::warn!("transient in-process proxy accept error: {err}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
+            let conn_ctx = ctx.clone();
+            let active_conns = Arc::clone(&active_connections);
+            let activity = Arc::clone(&last_activity);
+            active_conns.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut lock) = activity.lock() {
+                *lock = Instant::now();
+            }
+            tokio::spawn(async move {
+                let _guard = ConnectionGuard {
+                    conns: active_conns,
+                    activity,
+                };
+                let _ = handle_connection(stream, &conn_ctx).await;
+            });
+        }
+    });
+
+    Ok((proxied_url, handle))
+}
+
 pub(crate) fn is_safe_proxy_url(raw_url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw_url) else {
         return false;

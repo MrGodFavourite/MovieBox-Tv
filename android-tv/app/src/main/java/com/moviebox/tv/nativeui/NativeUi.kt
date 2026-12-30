@@ -1,18 +1,18 @@
 package com.moviebox.tv.nativeui
 
 import android.app.Activity
+import android.content.SharedPreferences
 import android.os.Handler
 import android.view.KeyEvent
 import android.view.View
+import android.widget.Toast
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
-import java.io.File
 import java.util.Locale
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 enum class RowKind(val id: String) { CONTINUE("cw"), RESULTS("results"), FAVORITES("fav") }
@@ -101,15 +101,16 @@ fun filterOptions(d: Details, kind: FilterKind, filter: StreamFilter): List<Filt
         FilterKind.SOURCE -> {
             val counts = linkedMapOf<String, Pair<String, Int>>()
             for (s in base) {
-                val name = s.addon.trim(); if (name.isEmpty()) continue
-                val key = name.lowercase(java.util.Locale.US)
+                val name = s.addon.trim()
+                if (name.isEmpty()) continue
+                val key = name.lowercase(Locale.US)
                 val cur = counts[key]
                 counts[key] = (cur?.first ?: name) to ((cur?.second ?: 0) + 1)
             }
             counts.values
                 .sortedWith(
                     compareByDescending<Pair<String, Int>> { it.second }
-                        .thenBy { it.first.lowercase(java.util.Locale.US) }
+                        .thenBy { it.first.lowercase(Locale.US) }
                 )
                 .forEach { (name, count) -> options.add(FilterOption(name, name, count)) }
         }
@@ -127,7 +128,7 @@ fun filterOptions(d: Details, kind: FilterKind, filter: StreamFilter): List<Filt
             val counts = linkedMapOf<String, Pair<String, Int>>()
             for (s in base) {
                 for (lang in streamLanguages(s)) {
-                    val key = lang.lowercase(java.util.Locale.US)
+                    val key = lang.lowercase(Locale.US)
                     val cur = counts[key]
                     counts[key] = (cur?.first ?: lang) to ((cur?.second ?: 0) + 1)
                 }
@@ -135,7 +136,7 @@ fun filterOptions(d: Details, kind: FilterKind, filter: StreamFilter): List<Filt
             counts.values
                 .sortedWith(
                     compareByDescending<Pair<String, Int>> { it.second }
-                        .thenBy { it.first.lowercase(java.util.Locale.US) }
+                        .thenBy { it.first.lowercase(Locale.US) }
                 )
                 .forEach { (lang, count) -> options.add(FilterOption(lang, lang, count)) }
         }
@@ -177,23 +178,32 @@ fun homeRows(home: Home): List<HomeRow> = buildList {
     }
 }
 
+private enum class PopupMode {
+    NONE, BROWSE, PROVIDER, SETTINGS, SOURCES, ADDONS, THEME, SUBTITLES, HELP, OVERVIEW
+}
+
 /**
- * Draws the native screens above the terminal. The terminal keeps Android focus
- * and runs all the logic; this class only tracks what is highlighted.
+ * Direct JNI-backed controller for the Compose Android TV UI.
+ * No terminal emulator, no ui.json, and no ui-cmd.txt IPC.
  */
 class NativeUi(
     private val activity: Activity,
     val view: ComposeView,
+    private val prefs: SharedPreferences,
     private val handler: Handler,
     private val io: ExecutorService,
     private val onReady: () -> Unit,
-    private val sendToTerminal: (String) -> Unit,
-    private val onVisibility: (Boolean) -> Unit,
+    private val onPlay: (NativePlaybackResponse) -> Unit,
     private val onLiveTv: () -> Unit,
-    private val onSettings: () -> Unit,
+    private val onOpenMenuDrawer: () -> Unit,
+    private val onPickPlayer: () -> Unit,
+    private val onPickDownloadFolder: () -> Unit,
+    private val onOpenAddonInstaller: () -> Unit,
+    private val onCheckUpdates: () -> Unit,
+    private val onThemeChanged: (String) -> Unit,
     private val onExit: () -> Unit
 ) {
-    var state by mutableStateOf(UiState())
+    var state by mutableStateOf(UiState(visible = true, loading = true))
         private set
     var home by mutableStateOf(HomeCursor())
         private set
@@ -201,339 +211,905 @@ class NativeUi(
         private set
     var menu by mutableStateOf<MenuCursor?>(null)
         private set
-    /** Scroll position of a text popup, in steps. Lists are scrolled by the core. */
     var popupScroll by mutableStateOf(0)
 
-    private val files = activity.filesDir
-    private var detailsTitle: String? = null
-    private var previewTask: Runnable? = null
+    private val reqSeq = AtomicLong(0)
+    private var readySignaled = false
+    private var popupMode = PopupMode.NONE
+    private var cachedSettings: NativeSettingsResponse? = null
+    private var pendingSubtitleStreamIndex: Int = -1
     private var okHeld = false
-    private var lastMoveAt = 0L
     private var okPressed = false
+    private var lastMoveAt = 0L
 
-    val visible: Boolean get() = state.visible
-
-    init {
-        view.visibility = View.GONE
-        view.isFocusable = false
-        view.setContent { NativeRoot(this) }
-    }
-
-    private val refreshQueued = AtomicBoolean(false)
-    private val refreshCounter = AtomicLong(0L)
-    private val latestRequestedSeq = AtomicLong(0L)
-    private var lastAppliedSeq = 0L
-    private val cmdSeq = AtomicLong(0L)
-    private val cmdsDir = File(files, "ui-cmds")
-
-    /** Reads and parses off the main thread so scrolling never stalls. */
-    fun refresh(titleSeq: Long = 0L) {
-        val seq = if (titleSeq > 0L) titleSeq else refreshCounter.incrementAndGet()
-        latestRequestedSeq.accumulateAndGet(seq) { cur, next -> maxOf(cur, next) }
-        // One pending read is enough: it always picks up the newest file.
-        if (io.isShutdown || !refreshQueued.compareAndSet(false, true)) return
-        io.execute {
-            refreshQueued.set(false)
-            val snapshotSeq = latestRequestedSeq.get()
-            val next = try {
-                parseUiState(File(files, "ui.json").readText())
-            } catch (_: Exception) {
-                return@execute
-            }
-            handler.post {
-                if (snapshotSeq < lastAppliedSeq) return@post
-                lastAppliedSeq = snapshotSeq
-                onReady()
-                show(next)
+    private val downloadPollTask = object : Runnable {
+        override fun run() {
+            if (io.isShutdown) return
+            io.execute {
+                val st = NativeBridge.downloadStatus()
+                handler.post {
+                    when (st.status) {
+                        "running" -> {
+                            state = state.copy(
+                                download = "Downloading ${st.title}  ${st.progress.toInt()}%"
+                            )
+                            handler.postDelayed(this, 1000L)
+                        }
+                        "done" -> {
+                            state = state.copy(download = null, message = "Saved: ${st.title}")
+                            Toast.makeText(activity, "Download complete: ${st.title}", Toast.LENGTH_LONG).show()
+                        }
+                        "cancelled" -> {
+                            state = state.copy(download = null, message = "Download cancelled.")
+                        }
+                        "error" -> {
+                            state = state.copy(download = null, message = st.error ?: "Download failed.")
+                            Toast.makeText(activity, st.error ?: "Download failed.", Toast.LENGTH_LONG).show()
+                        }
+                        else -> {
+                            state = state.copy(download = null)
+                        }
+                    }
+                }
             }
         }
     }
 
-    fun hide() = show(UiState())
+    init {
+        view.visibility = View.VISIBLE
+        view.isFocusable = true
+        view.setContent { NativeRoot(this) }
+    }
 
-    private fun show(next: UiState) {
-        if (activity.isFinishing || activity.isDestroyed) return
-        val changed = next.visible != state.visible
-        if (next.popup?.title != state.popup?.title) popupScroll = 0
-        state = next
-        // Opening a title again starts from a clean cursor and filter.
-        if (next.visible && !next.onDetails) detailsTitle = null
-        if (next.popup != null) menu = null
-        next.details?.let {
-            if (it.title != detailsTitle) {
-                detailsTitle = it.title
-                details = DetailsCursor(stream = it.streamIndex)
-            } else {
-                val visibleCount = filteredStreams(it, details.filter).size
-                if (visibleCount > 0 && details.stream >= visibleCount) {
-                    details = details.copy(stream = 0)
-                } else if (visibleCount == 0 && details.zone == Zone.STREAMS) {
-                    details = details.copy(
-                        zone = if (it.streams.isNotEmpty()) Zone.FILTERS else Zone.BUTTONS,
-                        index = 0,
-                        stream = 0,
-                        openFilter = null
+    fun loadHome(provider: String = state.provider, tabId: String = "2") {
+        val seq = reqSeq.incrementAndGet()
+        popupMode = PopupMode.NONE
+        state = state.copy(
+            visible = true,
+            onDetails = false,
+            provider = provider,
+            loading = true,
+            popup = null,
+            message = null
+        )
+        io.execute {
+            val res = NativeBridge.home(provider, tabId, 1)
+            handler.post {
+                if (seq != reqSeq.get()) return@post
+                state = state.copy(
+                    visible = true,
+                    onDetails = false,
+                    provider = res.provider,
+                    providers = res.providers,
+                    loading = false,
+                    home = res.home,
+                    details = null,
+                    message = res.error
+                )
+                home = HomeCursor()
+                if (!readySignaled) {
+                    readySignaled = true
+                    onReady()
+                }
+            }
+        }
+    }
+
+    fun refreshHome() {
+        if (!state.onDetails) {
+            loadHome(state.provider)
+        }
+    }
+
+    fun switchProvider(provider: String) {
+        loadHome(provider)
+    }
+
+    fun handleCommandLine(raw: String) {
+        val trimmed = raw.trim().removeSuffix("\r").trim()
+        if (trimmed.isEmpty()) return
+        val lower = trimmed.lowercase(Locale.US)
+        when {
+            lower == "/browse" -> openBrowsePopup()
+            lower == "/settings" -> openSettingsPopup(0)
+            lower == "/config" || lower == "/addons" -> openAddonsPopup()
+            lower.startsWith("/config add ") -> {
+                val url = trimmed.substring(12).trim()
+                if (url.isNotEmpty()) installAddonUrl(url)
+            }
+            lower == "/favorites" -> runSearch("/favorites")
+            lower == "/history" -> runSearch("/history")
+            lower == "/help" -> openHelpPopup()
+            lower == "/clear" -> loadHome(state.provider)
+            lower == "/list" || lower.startsWith("/list ") -> onLiveTv()
+            lower == "/stream" || lower == "/streaming" -> loadHome(state.provider)
+            lower.startsWith("/provider ") -> {
+                val target = trimmed.substring(10).trim()
+                if (target.isNotEmpty()) loadHome(target)
+            }
+            else -> runSearch(trimmed)
+        }
+    }
+
+    fun runSearch(query: String, forceRefresh: Boolean = false) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            loadHome(state.provider)
+            return
+        }
+        val seq = reqSeq.incrementAndGet()
+        popupMode = PopupMode.NONE
+        val provider = state.provider
+        val title = when {
+            trimmed.equals("/favorites", ignoreCase = true) -> "Favorites"
+            trimmed.equals("/history", ignoreCase = true) -> "Watch History"
+            else -> "Results for \u201c$trimmed\u201d"
+        }
+        state = state.copy(
+            onDetails = false,
+            loading = true,
+            popup = null,
+            message = "Searching\u2026"
+        )
+        io.execute {
+            val res = NativeBridge.search(provider, trimmed, 1, forceRefresh)
+            handler.post {
+                if (seq != reqSeq.get()) return@post
+                val existingHome = state.home
+                val cards = res.items.map { it.card }
+                state = state.copy(
+                    onDetails = false,
+                    provider = res.provider,
+                    loading = false,
+                    home = Home(
+                        query = trimmed,
+                        title = title,
+                        continueWatching = existingHome?.continueWatching.orEmpty(),
+                        favorites = existingHome?.favorites.orEmpty(),
+                        results = cards,
+                        error = res.error ?: if (cards.isEmpty()) "No matches for '$trimmed'." else null
+                    ),
+                    details = null,
+                    message = res.error ?: if (cards.isNotEmpty()) "Found ${cards.size} results." else null
+                )
+                home = HomeCursor()
+            }
+        }
+    }
+
+    fun openCard(card: Card) {
+        if (card.id.isBlank()) return
+        val seq = reqSeq.incrementAndGet()
+        popupMode = PopupMode.NONE
+        val targetProvider = card.provider.ifBlank { state.provider }
+        state = state.copy(
+            onDetails = true,
+            loading = true,
+            popup = null,
+            message = "Loading details\u2026",
+            details = Details(
+                title = card.title,
+                year = card.year.ifBlank { null },
+                duration = card.duration,
+                rating = card.rating,
+                genres = card.genres?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
+                description = null,
+                image = card.image,
+                series = card.series,
+                favorite = false,
+                seasons = emptyList(),
+                seasonIndex = 0,
+                episodes = emptyList(),
+                episodeIndex = 0,
+                languages = emptyList(),
+                languageIndex = 0,
+                streams = emptyList(),
+                streamIndex = 0,
+                fetching = true,
+                error = null,
+                id = card.id,
+                provider = targetProvider
+            )
+        )
+        details = DetailsCursor()
+        io.execute {
+            val res = NativeBridge.details(targetProvider, card.id, card.season, card.episode, false)
+            handler.post {
+                if (seq != reqSeq.get()) return@post
+                if (res.details != null) {
+                    state = state.copy(
+                        onDetails = true,
+                        loading = false,
+                        details = res.details,
+                        message = res.details.error
+                    )
+                    details = DetailsCursor()
+                } else {
+                    state = state.copy(
+                        loading = false,
+                        details = state.details?.copy(fetching = false, error = res.error),
+                        message = res.error
                     )
                 }
             }
         }
-        if (!next.visible) menu = null
-        if (changed) {
-            view.visibility = if (next.visible) View.VISIBLE else View.GONE
-            onVisibility(next.visible)
-        }
     }
 
-    fun command(line: String) {
-        if (io.isShutdown) return
-        val seq = cmdSeq.incrementAndGet()
-        io.execute {
-            try {
-                if (!cmdsDir.exists()) cmdsDir.mkdirs()
-                val tmp = File(files, "cmd-$seq.tmp")
-                val dst = File(cmdsDir, "cmd-${"%012d".format(Locale.US, seq)}.cmd")
-                tmp.writeText("$line\n")
-                if (!tmp.renameTo(dst)) {
-                    dst.writeText("$line\n")
-                    tmp.delete()
-                }
-                handler.post { sendToTerminal("\u001b[24~") } // F12: "read the command queue"
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    fun openMenu(area: MenuArea = MenuArea.SIDE) {
-        menu = MenuCursor(area = area, tab = state.providers.indexOf(state.provider).coerceAtLeast(0))
-    }
-
-    /** Returns true when the key was used by the native screens. */
-    fun onKey(e: KeyEvent): Boolean {
-        if (!visible) return false
-        val code = e.keyCode
-        val isOk = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
-            code == KeyEvent.KEYCODE_NUMPAD_ENTER
-        val down = e.action == KeyEvent.ACTION_DOWN
-        // A held D-pad repeats faster than a slow box can redraw, so moves queue
-        // up and the highlight keeps running after release. Cap the repeat rate.
-        if (down && code in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
-            if (e.repeatCount > 0 && e.eventTime - lastMoveAt < 90) return true
-            lastMoveAt = e.eventTime
-        }
-        if (state.popup != null) return popupKey(code, isOk, down, e.repeatCount)
-        if (isOk) {
-            // Short press selects; long press opens the menu (same as before).
-            // A release whose press happened before these screens appeared is ignored.
-            if (down && e.repeatCount == 0) {
-                okPressed = true
-                okHeld = false
-            } else if (down && okPressed && !okHeld && e.eventTime - e.downTime >= 450) {
-                okHeld = true
-                openMenu()
-            } else if (!down) {
-                if (okPressed && !okHeld) select()
-                okPressed = false
-            }
-            return true
-        }
-        val handled = when (code) {
-            KeyEvent.KEYCODE_DPAD_UP -> { if (down) move(0, -1); true }
-            KeyEvent.KEYCODE_DPAD_DOWN -> { if (down) move(0, 1); true }
-            KeyEvent.KEYCODE_DPAD_LEFT -> { if (down) move(-1, 0); true }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> { if (down) move(1, 0); true }
-            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
-                if (!down) { if (menu == null) openMenu() else menu = null }
-                true
-            }
-            KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_PROG_RED -> {
-                if (!down) openMenu(MenuArea.KEYS)
-                true
-            }
-            KeyEvent.KEYCODE_PROG_YELLOW -> { if (!down) toggleFavorite(); true }
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> { if (!down) back(); true }
-            else -> typed(e, down)
-        }
-        return handled
-    }
-
-    /** The core owns popup selection, so keys are passed straight through to it. */
-    private fun popupKey(code: Int, isOk: Boolean, down: Boolean, repeat: Int): Boolean {
-        val isText = state.popup?.isText == true
-        if (isOk) {
-            if (down && repeat == 0) {
-                okPressed = true
-            } else if (!down) {
-                // Text popups have nothing to select, so OK closes them.
-                if (okPressed) sendToTerminal(if (isText) "\u001b" else "\r")
-                okPressed = false
-            }
-            return true
-        }
-        when (code) {
-            KeyEvent.KEYCODE_DPAD_UP -> if (down) {
-                if (isText) popupScroll = (popupScroll - 1).coerceAtLeast(0) else sendToTerminal("\u001b[A")
-            }
-            KeyEvent.KEYCODE_DPAD_DOWN -> if (down) {
-                if (isText) popupScroll++ else sendToTerminal("\u001b[B")
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> if (down && !isText) sendToTerminal("\u001b[D")
-            KeyEvent.KEYCODE_DPAD_RIGHT -> if (down && !isText) sendToTerminal("\u001b[C")
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> if (!down) sendToTerminal("\u001b")
-            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_SEARCH -> Unit
-            else -> return false
-        }
-        return true
-    }
-
-    private fun typed(e: KeyEvent, down: Boolean): Boolean {
-        val m = menu ?: return false
-        if (e.keyCode == KeyEvent.KEYCODE_DEL) {
-            if (down) menu = m.copy(text = m.text.dropLast(1))
-            return true
-        }
-        val c = e.unicodeChar
-        if (c < 32) return false
-        if (down) menu = m.copy(text = m.text + c.toChar(), area = MenuArea.KEYS)
-        return true
-    }
-
-    private fun back() {
-        val h = state.home
-        when {
-            menu != null -> menu = null
-            state.onDetails && details.openFilter != null -> {
-                details = details.copy(openFilter = null)
-            }
-            state.onDetails -> sendToTerminal("\u001b")
-            h != null && h.query.isNotEmpty() -> command("home")
-            else -> onExit()
-        }
-    }
-
-    private fun move(dx: Int, dy: Int) {
-        when {
-            menu != null -> moveMenu(dx, dy)
-            state.onDetails -> moveDetails(dx, dy)
-            else -> moveHome(dx, dy)
-        }
-    }
-
-    private fun moveHome(dx: Int, dy: Int) {
-        val rows = homeRows(state.home ?: return)
-        var row = home.row.coerceIn(-1, (rows.size - 1).coerceAtLeast(-1))
-        val cols = home.cols.toMutableMap()
-        if (dy != 0) row = (row + dy).coerceIn(-1, (rows.size - 1).coerceAtLeast(-1))
-        var top = home.top
-        if (row == -1) {
-            top = if (home.row == -1) (top + dx).coerceIn(0, 4) else 0
-        } else if (dx != 0) {
-            val r = rows[row]
-            cols[r.kind] = ((cols[r.kind] ?: 0) + dx).coerceIn(0, r.cards.size - 1)
-        }
-        home = HomeCursor(row, cols, top)
-        schedulePreview()
-    }
-
-    /** Asks for extra metadata only after the highlight rests on a result. */
-    private fun schedulePreview() {
-        previewTask?.let(handler::removeCallbacks)
-        val rows = homeRows(state.home ?: return)
-        val r = rows.getOrNull(home.row) ?: return
-        if (r.kind != RowKind.RESULTS) return
-        val col = home.cols[r.kind] ?: 0
-        val task = Runnable { if (visible && !state.onDetails) command("preview results $col") }
-        previewTask = task
-        handler.postDelayed(task, 400L)
-    }
-
-    fun zones(d: Details): List<Zone> = buildList {
-        add(Zone.BUTTONS)
-        if (d.series && d.seasons.isNotEmpty()) add(Zone.SEASONS)
-        if (d.series && d.episodes.isNotEmpty()) add(Zone.EPISODES)
-        if (d.languages.size > 1) add(Zone.LANGUAGES)
-        if (d.streams.isNotEmpty()) add(Zone.FILTERS)
-        if (filteredStreams(d, details.filter).isNotEmpty()) add(Zone.STREAMS)
-    }
-
-    private fun moveDetails(dx: Int, dy: Int) {
+    private fun switchSeason(seasonIndex: Int) {
         val d = state.details ?: return
-        val open = details.openFilter
-        if (open != null) {
-            if (dx != 0) {
-                val options = filterOptions(d, open, details.filter)
-                val maxIdx = (options.size - 1).coerceAtLeast(0)
-                details = details.copy(optionIndex = (details.optionIndex + dx).coerceIn(0, maxIdx))
-                return
-            }
-            if (dy != 0) {
-                details = details.copy(openFilter = null)
+        val seasonNum = d.seasons.getOrNull(seasonIndex) ?: return
+        val seq = reqSeq.incrementAndGet()
+        state = state.copy(details = d.copy(seasonIndex = seasonIndex, episodeIndex = 0, fetching = true, error = null))
+        io.execute {
+            val res = NativeBridge.switchEpisode(seasonNum, 1)
+            handler.post {
+                if (seq != reqSeq.get()) return@post
+                applyDetailsUpdate(res)
             }
         }
-        val zones = zones(d)
-        val zone = if (details.zone in zones) details.zone else Zone.BUTTONS
-        val visibleStreams = filteredStreams(d, details.filter)
-        if (zone == Zone.STREAMS && dy != 0) {
-            val next = details.stream + dy
-            if (next >= 0 && next < visibleStreams.size) {
-                details = details.copy(zone = zone, stream = next)
-                return
+    }
+
+    private fun switchEpisode(episodeIndex: Int) {
+        val d = state.details ?: return
+        val seasonNum = d.seasons.getOrNull(d.seasonIndex) ?: 1
+        val epNum = d.episodes.getOrNull(episodeIndex) ?: return
+        val seq = reqSeq.incrementAndGet()
+        state = state.copy(details = d.copy(episodeIndex = episodeIndex, fetching = true, error = null))
+        io.execute {
+            val res = NativeBridge.switchEpisode(seasonNum, epNum)
+            handler.post {
+                if (seq != reqSeq.get()) return@post
+                applyDetailsUpdate(res)
             }
-            if (next >= visibleStreams.size) return
         }
-        if (dy != 0) {
-            val next = zones[(zones.indexOf(zone) + dy).coerceIn(0, zones.size - 1)]
-            val index = when (next) {
-                Zone.SEASONS -> d.seasonIndex
-                Zone.EPISODES -> d.episodeIndex
-                Zone.LANGUAGES -> d.languageIndex
-                Zone.FILTERS -> 0
-                else -> 0
+    }
+
+    private fun switchLanguage(languageIndex: Int) {
+        val d = state.details ?: return
+        val seq = reqSeq.incrementAndGet()
+        state = state.copy(details = d.copy(languageIndex = languageIndex, fetching = true, error = null))
+        io.execute {
+            val res = NativeBridge.switchLanguage(languageIndex)
+            handler.post {
+                if (seq != reqSeq.get()) return@post
+                applyDetailsUpdate(res)
             }
-            if (next != zone) details = details.copy(zone = next, index = index, openFilter = null)
-        } else if (dx != 0 && zone != Zone.STREAMS) {
-            val count = when (zone) {
-                Zone.BUTTONS -> 4
-                Zone.SEASONS -> d.seasons.size
-                Zone.EPISODES -> d.episodes.size
-                Zone.LANGUAGES -> d.languages.size
-                Zone.FILTERS -> if (details.filter.active) 4 else 3
-                Zone.STREAMS -> 1
-            }
-            details = details.copy(
-                zone = zone,
-                index = (details.index + dx).coerceIn(0, (count - 1).coerceAtLeast(0))
+        }
+    }
+
+    private fun applyDetailsUpdate(res: NativeDetailsResponse) {
+        if (res.details != null) {
+            state = state.copy(loading = false, details = res.details, message = res.details.error)
+            details = details.copy(stream = 0, filter = StreamFilter(), openFilter = null)
+        } else {
+            state = state.copy(
+                loading = false,
+                details = state.details?.copy(fetching = false, error = res.error),
+                message = res.error
             )
         }
     }
 
-    private fun moveMenu(dx: Int, dy: Int) {
-        val m = menu ?: return
-        val tabs = state.providers.size
-        menu = when (m.area) {
-            MenuArea.SIDE -> when {
-                dx > 0 -> m.copy(area = MenuArea.KEYS)
-                else -> m.copy(side = (m.side + dy).coerceIn(0, MenuItem.entries.size - 1))
+    private fun requestPlayback(streamIndex: Int) {
+        val d = state.details ?: return
+        if (d.subtitles.size > 1) {
+            pendingSubtitleStreamIndex = streamIndex
+            popupMode = PopupMode.SUBTITLES
+            popupScroll = 0
+            val rows = buildList {
+                add(PopupRow("Auto / Best English", ""))
+                d.subtitles.forEach { add(PopupRow(it, "")) }
             }
-            MenuArea.TABS -> when {
-                dy > 0 -> m.copy(area = MenuArea.KEYS)
-                dx < 0 && m.tab == 0 -> m.copy(area = MenuArea.SIDE)
-                else -> m.copy(tab = (m.tab + dx).coerceIn(0, (tabs - 1).coerceAtLeast(0)))
-            }
-            MenuArea.KEYS -> when {
-                dy < 0 && m.row == 0 -> m.copy(area = MenuArea.TABS)
-                dx < 0 && m.col == 0 -> m.copy(area = MenuArea.SIDE)
-                else -> m.copy(row = (m.row + dy).coerceIn(0, 3), col = (m.col + dx).coerceIn(0, 9))
+            state = state.copy(
+                popup = Popup("Subtitles", false, rows, emptyList(), 0, emptyList(), 0)
+            )
+            return
+        }
+        resolveAndPlay(streamIndex, -1)
+    }
+
+    private fun resolveAndPlay(streamIndex: Int, subtitleIndex: Int) {
+        state = state.copy(resolving = true, message = "Resolving stream\u2026")
+        io.execute {
+            val res = NativeBridge.resolvePlayback(streamIndex, subtitleIndex)
+            handler.post {
+                state = state.copy(resolving = false, message = res.error)
+                onPlay(res)
             }
         }
     }
 
-    private fun select() {
-        val m = menu
-        when {
-            m != null -> selectMenu(m)
-            state.onDetails -> selectDetails()
-            else -> selectHome()
+    private fun startDownload(streamIndex: Int) {
+        val customDir = prefs.getString("download_dir", null).orEmpty()
+        state = state.copy(message = "Starting download\u2026")
+        io.execute {
+            val res = NativeBridge.startDownload(streamIndex, customDir)
+            handler.post {
+                if (res.ok) {
+                    state = state.copy(message = res.message)
+                    handler.removeCallbacks(downloadPollTask)
+                    handler.postDelayed(downloadPollTask, 500L)
+                } else {
+                    state = state.copy(message = res.error ?: "Download failed.")
+                    Toast.makeText(activity, res.error ?: "Download failed.", Toast.LENGTH_LONG).show()
+                }
+            }
         }
+    }
+
+    fun cancelDownload() {
+        io.execute {
+            NativeBridge.cancelDownload()
+            handler.post {
+                handler.removeCallbacks(downloadPollTask)
+                state = state.copy(download = null, message = "Download cancelled.")
+            }
+        }
+    }
+
+    private fun toggleFavoriteCurrent() {
+        if (state.onDetails) {
+            val d = state.details ?: return
+            io.execute {
+                val fav = NativeBridge.toggleFavorite(
+                    d.provider.ifBlank { state.provider },
+                    d.id,
+                    d.title,
+                    d.year.orEmpty(),
+                    d.series,
+                    d.image.orEmpty()
+                )
+                handler.post {
+                    state = state.copy(
+                        details = state.details?.copy(favorite = fav),
+                        message = if (fav) "Added to Favorites" else "Removed from Favorites"
+                    )
+                }
+            }
+        } else {
+            val card = focusedCard() ?: return
+            io.execute {
+                val fav = NativeBridge.toggleFavorite(
+                    card.provider.ifBlank { state.provider },
+                    card.id,
+                    card.title,
+                    card.year,
+                    card.series,
+                    card.image.orEmpty()
+                )
+                handler.post {
+                    state = state.copy(
+                        message = if (fav) "Added to Favorites" else "Removed from Favorites"
+                    )
+                    loadHome(state.provider)
+                }
+            }
+        }
+    }
+
+    private fun openBrowsePopup() {
+        io.execute {
+            val cfg = NativeBridge.settingsGet()
+            handler.post {
+                cachedSettings = cfg
+                val rows = if (state.provider.equals("Addons", ignoreCase = true) && cfg.addonCatalogs.isNotEmpty()) {
+                    cfg.addonCatalogs.map { PopupRow(it.label, "") }
+                } else {
+                    cfg.browsePresets.ifEmpty {
+                        listOf("Trending Now", "Top Rated (All-Time)", "Top Rated (Recent Releases)", "Most Watched")
+                    }.map { PopupRow(it, "") }
+                }
+                popupMode = PopupMode.BROWSE
+                popupScroll = 0
+                state = state.copy(popup = Popup("Browse", false, rows, emptyList(), 0, emptyList(), 0))
+            }
+        }
+    }
+
+    private fun openSettingsPopup(tabIndex: Int = 0) {
+        io.execute {
+            val cfg = NativeBridge.settingsGet()
+            handler.post {
+                cachedSettings = cfg
+                showSettingsTab(cfg, tabIndex.coerceIn(0, 3), 0)
+            }
+        }
+    }
+
+    private fun showSettingsTab(cfg: NativeSettingsResponse, tab: Int, selected: Int) {
+        val tabs = listOf("General", "Sources", "Appearance", "Storage")
+        val rows = when (tab) {
+            0 -> listOf(
+                PopupRow("Default Media Player", prefs.getString("player_pkg", null)?.substringAfterLast('.') ?: "Ask"),
+                PopupRow("Download Folder", prefs.getString("download_dir", null) ?: cfg.downloadDir),
+                PopupRow("MovieBox Compatibility", if (cfg.movieboxExtendedCompat) "Extended" else "Classic"),
+                PopupRow("Cancel Active Download", if (state.download != null) "Cancel" else "Idle")
+            )
+            1 -> listOf(
+                PopupRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active"),
+                PopupRow("Addons Manager", "${cfg.addons.count { it.enabled }} Enabled"),
+                PopupRow("Live TV", "Open")
+            )
+            2 -> listOf(
+                PopupRow("Theme", prefs.getString("ui_theme", cfg.theme) ?: "OLED")
+            )
+            else -> listOf(
+                PopupRow("Check for Updates", "Check"),
+                PopupRow("Clear Disk Cache", "Purge"),
+                PopupRow("Clear Watch History", "Clear")
+            )
+        }
+        popupMode = PopupMode.SETTINGS
+        popupScroll = 0
+        state = state.copy(
+            popup = Popup(
+                title = "Settings",
+                isText = false,
+                rows = rows,
+                lines = emptyList(),
+                selected = selected.coerceIn(0, (rows.size - 1).coerceAtLeast(0)),
+                tabs = tabs,
+                tab = tab
+            )
+        )
+    }
+
+    private fun openSourcesPopup() {
+        io.execute {
+            val cfg = NativeBridge.settingsGet()
+            handler.post {
+                cachedSettings = cfg
+                val rows = cfg.sources.map { PopupRow(it.label, if (it.enabled) "On" else "Off") }
+                popupMode = PopupMode.SOURCES
+                popupScroll = 0
+                state = state.copy(popup = Popup("Streaming Sources", false, rows, emptyList(), 0, emptyList(), 0))
+            }
+        }
+    }
+
+    private fun openAddonsPopup() {
+        io.execute {
+            val cfg = NativeBridge.settingsGet()
+            handler.post {
+                cachedSettings = cfg
+                val rows = cfg.addons.map { PopupRow(it.name, if (it.enabled) "On" else "Off") } +
+                    PopupRow("Add addon URL (Phone Web)", "")
+                popupMode = PopupMode.ADDONS
+                popupScroll = 0
+                state = state.copy(popup = Popup("Addons", false, rows, emptyList(), 0, emptyList(), 0))
+            }
+        }
+    }
+
+    private fun openThemePopup() {
+        val rows = listOf(PopupRow("OLED", "Pure black"), PopupRow("Mocha", "Catppuccin"))
+        popupMode = PopupMode.THEME
+        popupScroll = 0
+        state = state.copy(popup = Popup("Theme", false, rows, emptyList(), 0, emptyList(), 0))
+    }
+
+    private fun openHelpPopup() {
+        val lines = listOf(
+            "TV remote controls:",
+            "  D-pad: Navigate rows, cards, seasons, episodes & streams",
+            "  OK / Enter: Open title, play stream, or select option",
+            "  Hold OK or Menu button: Open Quick Menu & Search",
+            "  Back: Close popup, return to Home, or exit",
+            "",
+            "Tips:",
+            "  • Use Quick Menu -> Download Folder to pick USB storage",
+            "  • Use Quick Menu -> Addons & Sources to install Stremio addons",
+            "  • Live TV launches directly with built-in Media3 player"
+        )
+        popupMode = PopupMode.HELP
+        popupScroll = 0
+        state = state.copy(popup = Popup("Help", true, emptyList(), lines, 0, emptyList(), 0))
+    }
+
+    private fun installAddonUrl(url: String) {
+        state = state.copy(message = "Installing addon\u2026")
+        io.execute {
+            val res = NativeBridge.settingsAction("add_addon", url)
+            handler.post {
+                state = state.copy(message = res.message.ifBlank { res.error })
+                if (popupMode == PopupMode.ADDONS) openAddonsPopup()
+            }
+        }
+    }
+
+    private fun closePopup() {
+        popupMode = PopupMode.NONE
+        popupScroll = 0
+        state = state.copy(popup = null)
+    }
+
+    fun onKey(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        val action = event.action
+        if (code == KeyEvent.KEYCODE_MENU) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                onOpenMenuDrawer()
+            }
+            return true
+        }
+        if (code == KeyEvent.KEYCODE_SEARCH) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                openMenu(MenuArea.KEYS)
+            }
+            return true
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            return handleOkKey(action, event.repeatCount)
+        }
+        if (action != KeyEvent.ACTION_DOWN) return false
+
+        val popup = state.popup
+        if (popup != null) {
+            return handlePopupKey(code, popup)
+        }
+        val m = menu
+        if (m != null) {
+            return handleMenuKey(code, m)
+        }
+        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+            if (state.onDetails) {
+                if (details.openFilter != null) {
+                    details = details.copy(openFilter = null)
+                } else {
+                    state = state.copy(onDetails = false, details = null, message = null)
+                }
+            } else if (!state.home?.query.isNullOrEmpty()) {
+                loadHome(state.provider)
+            } else {
+                onExit()
+            }
+            return true
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastMoveAt < 55L && event.repeatCount > 0) return true
+        lastMoveAt = now
+
+        return if (state.onDetails) handleDetailsMove(code) else handleHomeMove(code)
+    }
+
+    private fun handleOkKey(action: Int, repeatCount: Int): Boolean {
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (repeatCount == 0) {
+                okPressed = true
+                okHeld = false
+            } else if (repeatCount >= 6 && !okHeld && state.popup == null && menu == null) {
+                okHeld = true
+                onOpenMenuDrawer()
+            }
+            return true
+        }
+        if (action == KeyEvent.ACTION_UP && okPressed) {
+            okPressed = false
+            if (okHeld) {
+                okHeld = false
+                return true
+            }
+            val popup = state.popup
+            if (popup != null) {
+                selectPopupItem(popup)
+            } else {
+                val m = menu
+                if (m != null) selectMenu(m) else if (state.onDetails) selectDetails() else selectHome()
+            }
+            return true
+        }
+        return false
+    }
+
+    private fun handlePopupKey(code: Int, popup: Popup): Boolean {
+        when (code) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                closePopup()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (popup.isText) {
+                    popupScroll = (popupScroll - 1).coerceAtLeast(0)
+                } else if (popup.rows.isNotEmpty()) {
+                    val next = (popup.selected - 1).coerceAtLeast(0)
+                    state = state.copy(popup = popup.copy(selected = next))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (popup.isText) {
+                    popupScroll += 1
+                } else if (popup.rows.isNotEmpty()) {
+                    val next = (popup.selected + 1).coerceAtMost(popup.rows.size - 1)
+                    state = state.copy(popup = popup.copy(selected = next))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (popupMode == PopupMode.SETTINGS && popup.tabs.isNotEmpty()) {
+                    val cfg = cachedSettings ?: return true
+                    val prevTab = (popup.tab - 1).coerceAtLeast(0)
+                    showSettingsTab(cfg, prevTab, 0)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (popupMode == PopupMode.SETTINGS && popup.tabs.isNotEmpty()) {
+                    val cfg = cachedSettings ?: return true
+                    val nextTab = (popup.tab + 1).coerceAtMost(popup.tabs.size - 1)
+                    showSettingsTab(cfg, nextTab, 0)
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun selectPopupItem(popup: Popup) {
+        if (popup.isText) {
+            closePopup()
+            return
+        }
+        val idx = popup.selected
+        when (popupMode) {
+            PopupMode.BROWSE -> {
+                closePopup()
+                loadHome(state.provider, tabId = (idx + 2).toString())
+            }
+            PopupMode.PROVIDER -> {
+                val chosen = popup.rows.getOrNull(idx)?.label ?: return
+                closePopup()
+                loadHome(chosen)
+            }
+            PopupMode.SUBTITLES -> {
+                val streamIdx = pendingSubtitleStreamIndex
+                closePopup()
+                if (streamIdx >= 0) {
+                    resolveAndPlay(streamIdx, if (idx == 0) -1 else idx - 1)
+                }
+            }
+            PopupMode.SETTINGS -> {
+                val tab = popup.tab
+                when (tab) {
+                    0 -> when (idx) {
+                        0 -> { closePopup(); onPickPlayer() }
+                        1 -> { closePopup(); onPickDownloadFolder() }
+                        2 -> runSettingsActionAndRefresh("toggle_compat", "", tab, idx)
+                        3 -> { closePopup(); cancelDownload() }
+                    }
+                    1 -> when (idx) {
+                        0 -> openSourcesPopup()
+                        1 -> openAddonsPopup()
+                        2 -> { closePopup(); onLiveTv() }
+                    }
+                    2 -> openThemePopup()
+                    3 -> when (idx) {
+                        0 -> { closePopup(); onCheckUpdates() }
+                        1 -> runSettingsActionAndRefresh("clear_cache", "", tab, idx)
+                        2 -> runSettingsActionAndRefresh("clear_history", "", tab, idx)
+                    }
+                }
+            }
+            PopupMode.SOURCES -> {
+                val source = cachedSettings?.sources?.getOrNull(idx) ?: return
+                io.execute {
+                    val res = NativeBridge.settingsAction("toggle_source", source.key)
+                    val updated = NativeBridge.settingsGet()
+                    val providers = NativeBridge.providers()
+                    handler.post {
+                        cachedSettings = updated
+                        val rows = updated.sources.map { PopupRow(it.label, if (it.enabled) "On" else "Off") }
+                        state = state.copy(
+                            providers = providers,
+                            message = res.message.ifBlank { res.error },
+                            popup = Popup("Streaming Sources", false, rows, emptyList(), idx, emptyList(), 0)
+                        )
+                    }
+                }
+            }
+            PopupMode.ADDONS -> {
+                val addons = cachedSettings?.addons.orEmpty()
+                if (idx >= addons.size) {
+                    closePopup()
+                    onOpenAddonInstaller()
+                    return
+                }
+                val addon = addons[idx]
+                io.execute {
+                    val res = NativeBridge.settingsAction("toggle_addon", addon.url)
+                    val updated = NativeBridge.settingsGet()
+                    handler.post {
+                        cachedSettings = updated
+                        val rows = updated.addons.map { PopupRow(it.name, if (it.enabled) "On" else "Off") } +
+                            PopupRow("Add addon URL (Phone Web)", "")
+                        state = state.copy(
+                            message = res.message.ifBlank { res.error },
+                            popup = Popup("Addons", false, rows, emptyList(), idx, emptyList(), 0)
+                        )
+                    }
+                }
+            }
+            PopupMode.THEME -> {
+                val theme = popup.rows.getOrNull(idx)?.label ?: "OLED"
+                closePopup()
+                prefs.edit().putString("ui_theme", theme).apply()
+                onThemeChanged(theme)
+                io.execute { NativeBridge.settingsAction("set_theme", theme) }
+            }
+            else -> closePopup()
+        }
+    }
+
+    private fun runSettingsActionAndRefresh(action: String, value: String, tab: Int, rowIdx: Int) {
+        io.execute {
+            val res = NativeBridge.settingsAction(action, value)
+            val updated = NativeBridge.settingsGet()
+            handler.post {
+                cachedSettings = updated
+                state = state.copy(message = res.message.ifBlank { res.error })
+                showSettingsTab(updated, tab, rowIdx)
+            }
+        }
+    }
+
+    private fun openMenu(area: MenuArea) {
+        val currentProvIdx = state.providers.indexOf(state.provider).coerceAtLeast(0)
+        menu = MenuCursor(area = area, tab = currentProvIdx)
+    }
+
+    private fun handleMenuKey(code: Int, m: MenuCursor): Boolean {
+        when (code) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                menu = null
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                menu = when (m.area) {
+                    MenuArea.SIDE -> m.copy(side = (m.side - 1).coerceAtLeast(0))
+                    MenuArea.TABS -> m
+                    MenuArea.KEYS -> if (m.row > 0) m.copy(row = m.row - 1) else m.copy(area = MenuArea.TABS)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                menu = when (m.area) {
+                    MenuArea.SIDE -> m.copy(side = (m.side + 1).coerceAtMost(MenuItem.entries.size - 1))
+                    MenuArea.TABS -> m.copy(area = MenuArea.KEYS, row = 0)
+                    MenuArea.KEYS -> m.copy(row = (m.row + 1).coerceAtMost(KEY_ROWS.size - 1))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                menu = when (m.area) {
+                    MenuArea.SIDE -> m
+                    MenuArea.TABS -> if (m.tab > 0) m.copy(tab = m.tab - 1) else m.copy(area = MenuArea.SIDE)
+                    MenuArea.KEYS -> if (m.col > 0) m.copy(col = m.col - 1) else m.copy(area = MenuArea.SIDE)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                menu = when (m.area) {
+                    MenuArea.SIDE -> m.copy(area = MenuArea.KEYS)
+                    MenuArea.TABS -> m.copy(tab = (m.tab + 1).coerceAtMost((state.providers.size - 1).coerceAtLeast(0)))
+                    MenuArea.KEYS -> m.copy(col = (m.col + 1).coerceAtMost(KEY_ROWS[m.row].size - 1))
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun handleHomeMove(code: Int): Boolean {
+        val rows = state.home?.let(::homeRows).orEmpty()
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                home = if (home.row > 0) home.copy(row = home.row - 1) else home.copy(row = -1)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (rows.isEmpty()) return true
+                home = if (home.row < 0) home.copy(row = 0) else home.copy(row = (home.row + 1).coerceAtMost(rows.size - 1))
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (home.row < 0) {
+                    home = home.copy(top = (home.top - 1).coerceAtLeast(0))
+                } else {
+                    val r = rows.getOrNull(home.row) ?: return true
+                    val cur = home.cols[r.kind] ?: 0
+                    home = home.copy(cols = home.cols + (r.kind to (cur - 1).coerceAtLeast(0)))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (home.row < 0) {
+                    home = home.copy(top = (home.top + 1).coerceAtMost(4))
+                } else {
+                    val r = rows.getOrNull(home.row) ?: return true
+                    val cur = home.cols[r.kind] ?: 0
+                    home = home.copy(cols = home.cols + (r.kind to (cur + 1).coerceAtMost(r.cards.size - 1)))
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun handleDetailsMove(code: Int): Boolean {
+        val d = state.details ?: return false
+        val open = details.openFilter
+        if (open != null) {
+            val options = filterOptions(d, open, details.filter)
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_UP -> details = details.copy(optionIndex = (details.optionIndex - 1).coerceAtLeast(0))
+                KeyEvent.KEYCODE_DPAD_DOWN -> details = details.copy(optionIndex = (details.optionIndex + 1).coerceAtMost((options.size - 1).coerceAtLeast(0)))
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> details = details.copy(openFilter = null)
+            }
+            return true
+        }
+
+        val zones = buildList {
+            add(Zone.BUTTONS)
+            if (d.seasons.isNotEmpty()) add(Zone.SEASONS)
+            if (d.episodes.isNotEmpty()) add(Zone.EPISODES)
+            if (d.languages.size > 1) add(Zone.LANGUAGES)
+            if (d.streams.isNotEmpty()) add(Zone.FILTERS)
+            if (filteredStreams(d, details.filter).isNotEmpty()) add(Zone.STREAMS)
+        }
+        val zIdx = zones.indexOf(details.zone).coerceAtLeast(0)
+        val visibleStreams = filteredStreams(d, details.filter)
+
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (details.zone == Zone.STREAMS && details.stream > 0) {
+                    details = details.copy(stream = details.stream - 1)
+                } else if (zIdx > 0) {
+                    val prev = zones[zIdx - 1]
+                    details = details.copy(zone = prev, index = defaultIndexForZone(d, prev))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (details.zone == Zone.STREAMS) {
+                    if (details.stream < visibleStreams.size - 1) {
+                        details = details.copy(stream = details.stream + 1)
+                    }
+                } else if (zIdx < zones.size - 1) {
+                    val next = zones[zIdx + 1]
+                    details = details.copy(zone = next, index = defaultIndexForZone(d, next))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (details.zone != Zone.STREAMS) {
+                    details = details.copy(index = (details.index - 1).coerceAtLeast(0))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (details.zone != Zone.STREAMS) {
+                    val maxIdx = when (details.zone) {
+                        Zone.BUTTONS -> 3
+                        Zone.SEASONS -> (d.seasons.size - 1).coerceAtLeast(0)
+                        Zone.EPISODES -> (d.episodes.size - 1).coerceAtLeast(0)
+                        Zone.LANGUAGES -> (d.languages.size - 1).coerceAtLeast(0)
+                        Zone.FILTERS -> if (details.filter.active) 3 else 2
+                        Zone.STREAMS -> 0
+                    }
+                    details = details.copy(index = (details.index + 1).coerceAtMost(maxIdx))
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun defaultIndexForZone(d: Details, zone: Zone): Int = when (zone) {
+        Zone.SEASONS -> d.seasonIndex
+        Zone.EPISODES -> d.episodeIndex
+        Zone.LANGUAGES -> d.languageIndex
+        else -> 0
     }
 
     private fun selectHome() {
@@ -541,16 +1117,15 @@ class NativeUi(
         if (home.row >= 0 && rows.isNotEmpty()) {
             val r = rows[home.row.coerceAtMost(rows.size - 1)]
             val col = (home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)
-            previewTask?.let(handler::removeCallbacks)
-            command("open ${r.kind.id} $col")
+            r.cards.getOrNull(col)?.let(::openCard)
             return
         }
         when (home.top) {
             0 -> openMenu(MenuArea.KEYS)
             1 -> openMenu(MenuArea.TABS)
             2 -> onLiveTv()
-            3 -> command("favorites")
-            else -> onSettings()
+            3 -> runSearch("/favorites")
+            else -> onOpenMenuDrawer()
         }
     }
 
@@ -560,9 +1135,9 @@ class NativeUi(
         val activeStream = visibleStreams.getOrNull(details.stream)
         when (details.zone) {
             Zone.BUTTONS -> when (details.index) {
-                0 -> activeStream?.let { command("play ${it.index}") }
-                1 -> command("favorite")
-                2 -> activeStream?.let { command("download ${it.index}") }
+                0 -> activeStream?.let { requestPlayback(it.index) }
+                1 -> toggleFavoriteCurrent()
+                2 -> activeStream?.let { startDownload(it.index) }
                 else -> {
                     if (visibleStreams.isNotEmpty()) {
                         details = details.copy(zone = Zone.STREAMS, openFilter = null)
@@ -571,9 +1146,9 @@ class NativeUi(
                     }
                 }
             }
-            Zone.SEASONS -> command("season ${details.index}")
-            Zone.EPISODES -> command("episode ${details.index}")
-            Zone.LANGUAGES -> command("language ${details.index}")
+            Zone.SEASONS -> switchSeason(details.index)
+            Zone.EPISODES -> switchEpisode(details.index)
+            Zone.LANGUAGES -> switchLanguage(details.index)
             Zone.FILTERS -> {
                 val open = details.openFilter
                 if (open != null) {
@@ -613,25 +1188,21 @@ class NativeUi(
                     details = details.copy(openFilter = kind, optionIndex = currentIdx)
                 }
             }
-            Zone.STREAMS -> activeStream?.let { command("play ${it.index}") }
+            Zone.STREAMS -> activeStream?.let { requestPlayback(it.index) }
         }
     }
 
-    /** The highlighted home card as "row index", or null on the top bar. */
-    private fun focusedCard(): String? {
+    private fun focusedCard(): Card? {
         val rows = homeRows(state.home ?: return null)
         val r = rows.getOrNull(home.row) ?: return null
-        return "${r.kind.id} ${(home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)}"
-    }
-
-    private fun toggleFavorite() {
-        if (state.onDetails) command("favorite") else focusedCard()?.let { command("favorite-card $it") }
+        val col = (home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)
+        return r.cards.getOrNull(col)
     }
 
     private fun selectMenu(m: MenuCursor) {
         when (m.area) {
             MenuArea.TABS -> state.providers.getOrNull(m.tab)?.let {
-                command("provider $it")
+                loadHome(it)
                 menu = m.copy(area = MenuArea.KEYS)
             }
             MenuArea.KEYS -> when (val key = KEY_ROWS[m.row][m.col]) {
@@ -641,7 +1212,7 @@ class NativeUi(
                 "GO" -> if (m.text.isNotBlank()) {
                     menu = null
                     home = HomeCursor()
-                    command("search ${m.text.trim()}")
+                    handleCommandLine(m.text.trim())
                 }
                 else -> menu = m.copy(text = m.text + key.lowercase())
             }
@@ -653,24 +1224,28 @@ class NativeUi(
                 }
                 menu = null
                 when (item) {
-                    MenuItem.BROWSE -> command("browse")
-                    MenuItem.FAVORITE -> toggleFavorite()
+                    MenuItem.BROWSE -> openBrowsePopup()
+                    MenuItem.FAVORITE -> toggleFavoriteCurrent()
                     MenuItem.DOWNLOAD -> {
                         if (state.onDetails) {
                             state.details?.let { d ->
                                 filteredStreams(d, details.filter).getOrNull(details.stream)
-                            }?.let { command("download ${it.index}") }
+                            }?.let { startDownload(it.index) }
                         } else {
-                            focusedCard()?.let { command("open $it") }
+                            focusedCard()?.let(::openCard)
                         }
                     }
-                    MenuItem.HISTORY -> command("search /history")
+                    MenuItem.HISTORY -> runSearch("/history")
                     MenuItem.LIVE_TV -> onLiveTv()
-                    MenuItem.ADDONS -> command("addons")
-                    MenuItem.SETTINGS -> onSettings()
+                    MenuItem.ADDONS -> openAddonsPopup()
+                    MenuItem.SETTINGS -> onOpenMenuDrawer()
                     MenuItem.SEARCH -> Unit
                 }
             }
         }
+    }
+
+    fun destroy() {
+        handler.removeCallbacks(downloadPollTask)
     }
 }

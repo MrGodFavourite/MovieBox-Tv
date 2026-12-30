@@ -65,7 +65,7 @@ nonminimal_bool = "allow"
 opt-level = "s"
 lto = "thin"
 codegen-units = 4
-panic = "abort"
+panic = "unwind"
 strip = true
 
 [dev-dependencies]

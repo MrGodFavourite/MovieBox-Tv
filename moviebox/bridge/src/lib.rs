@@ -827,6 +827,24 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
         None
     };
 
+    let remote_sub_url = if !subtitles.is_empty() {
+        let chosen = match sub_opt {
+            Some(idx) => subtitles.get(idx),
+            None => subtitles
+                .iter()
+                .find(|s| {
+                    let lower = s.name.to_ascii_lowercase();
+                    lower.contains("english") || lower == "en" || lower.starts_with("en ")
+                })
+                .or_else(|| subtitles.first()),
+        };
+        chosen
+            .map(|s| s.url.clone())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+    } else {
+        None
+    };
+
     let source = match bridge.runtime.block_on(moviebox_tui::details::resolve_release(
         &bridge.service,
         &release,
@@ -845,7 +863,8 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
         .subtitle
         .as_ref()
         .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-        .cloned();
+        .cloned()
+        .or(remote_sub_url);
     let (final_url, final_headers) = if needs_proxy {
         match bridge.runtime.block_on(moviebox_tui::proxy::start_in_process_proxy(
             source.url.clone(),
@@ -854,20 +873,20 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
             source.max_height,
         )) {
             Ok((proxied_url, handle)) => {
-                if let Ok(mut guard) = bridge.active_proxy.lock() {
-                    if let Some(prev) = guard.replace(handle) {
-                        prev.abort();
-                    }
+                if let Ok(mut guard) = bridge.active_proxy.lock()
+                    && let Some(prev) = guard.replace(handle)
+                {
+                    prev.abort();
                 }
                 (proxied_url, Vec::new())
             }
             Err(_) => (source.url.clone(), source.headers.clone()),
         }
     } else {
-        if let Ok(mut guard) = bridge.active_proxy.lock() {
-            if let Some(prev) = guard.take() {
-                prev.abort();
-            }
+        if let Ok(mut guard) = bridge.active_proxy.lock()
+            && let Some(prev) = guard.take()
+        {
+            prev.abort();
         }
         (source.url.clone(), source.headers.clone())
     };
@@ -1096,11 +1115,11 @@ fn execute_cancel_download() -> bool {
     let Ok(bridge) = get_or_init_bridge(None, None, None, None, None, None) else {
         return false;
     };
-    if let Ok(guard) = bridge.active_download.lock() {
-        if let Some(dl) = guard.as_ref() {
-            dl.cancel.store(true, Ordering::Relaxed);
-            return true;
-        }
+    if let Ok(guard) = bridge.active_download.lock()
+        && let Some(dl) = guard.as_ref()
+    {
+        dl.cancel.store(true, Ordering::Relaxed);
+        return true;
     }
     false
 }

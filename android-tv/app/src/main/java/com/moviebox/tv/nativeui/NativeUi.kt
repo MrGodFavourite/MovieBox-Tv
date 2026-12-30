@@ -215,6 +215,7 @@ class NativeUi(
 
     private val reqSeq = AtomicLong(0)
     private var readySignaled = false
+    private var homeDirty = false
     private var popupMode = PopupMode.NONE
     private var cachedSettings: NativeSettingsResponse? = null
     private var pendingSubtitleStreamIndex: Int = -1
@@ -263,6 +264,7 @@ class NativeUi(
 
     fun loadHome(provider: String = state.provider, tabId: String = "2") {
         val seq = reqSeq.incrementAndGet()
+        homeDirty = false
         popupMode = PopupMode.NONE
         state = state.copy(
             visible = true,
@@ -297,7 +299,10 @@ class NativeUi(
 
     fun refreshHome() {
         if (!state.onDetails) {
+            homeDirty = false
             loadHome(state.provider)
+        } else {
+            homeDirty = true
         }
     }
 
@@ -481,6 +486,7 @@ class NativeUi(
     }
 
     private fun applyDetailsUpdate(res: NativeDetailsResponse) {
+        if (!state.onDetails) return
         if (res.details != null) {
             state = state.copy(loading = false, details = res.details, message = res.details.error)
             details = details.copy(stream = 0, filter = StreamFilter(), openFilter = null)
@@ -563,6 +569,7 @@ class NativeUi(
                     d.image.orEmpty()
                 )
                 handler.post {
+                    homeDirty = true
                     state = state.copy(
                         details = state.details?.copy(favorite = fav),
                         message = if (fav) "Added to Favorites" else "Removed from Favorites"
@@ -754,8 +761,12 @@ class NativeUi(
         state = state.copy(message = "Installing addon\u2026")
         io.execute {
             val res = NativeBridge.settingsAction("add_addon", url)
+            val providers = NativeBridge.providers()
             handler.post {
-                state = state.copy(message = res.message.ifBlank { res.error })
+                state = state.copy(
+                    providers = providers,
+                    message = res.message.ifBlank { res.error }
+                )
                 if (popupMode == PopupMode.ADDONS) openAddonsPopup()
             }
         }
@@ -800,7 +811,12 @@ class NativeUi(
                 if (details.openFilter != null) {
                     details = details.copy(openFilter = null)
                 } else {
-                    state = state.copy(onDetails = false, details = null, message = null)
+                    reqSeq.incrementAndGet()
+                    state = state.copy(onDetails = false, loading = false, details = null, message = null)
+                    if (homeDirty) {
+                        homeDirty = false
+                        loadHome(state.provider)
+                    }
                 }
             } else if (!state.home?.query.isNullOrEmpty()) {
                 loadHome(state.provider)
@@ -964,11 +980,13 @@ class NativeUi(
                 io.execute {
                     val res = NativeBridge.settingsAction("toggle_addon", addon.url)
                     val updated = NativeBridge.settingsGet()
+                    val providers = NativeBridge.providers()
                     handler.post {
                         cachedSettings = updated
                         val rows = updated.addons.map { PopupRow(it.name, if (it.enabled) "On" else "Off") } +
                             PopupRow("Add addon URL (Phone Web)", "")
                         state = state.copy(
+                            providers = providers,
                             message = res.message.ifBlank { res.error },
                             popup = Popup("Addons", false, rows, emptyList(), idx, emptyList(), 0)
                         )
@@ -1096,8 +1114,8 @@ class NativeUi(
 
         val zones = buildList {
             add(Zone.BUTTONS)
-            if (d.seasons.isNotEmpty()) add(Zone.SEASONS)
-            if (d.episodes.isNotEmpty()) add(Zone.EPISODES)
+            if (d.series && d.seasons.isNotEmpty()) add(Zone.SEASONS)
+            if (d.series && d.episodes.isNotEmpty()) add(Zone.EPISODES)
             if (d.languages.size > 1) add(Zone.LANGUAGES)
             if (d.streams.isNotEmpty()) add(Zone.FILTERS)
             if (filteredStreams(d, details.filter).isNotEmpty()) add(Zone.STREAMS)

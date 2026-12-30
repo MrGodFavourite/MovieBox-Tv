@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    private val uiExecutor = Executors.newSingleThreadExecutor()
+    private val uiExecutor = Executors.newFixedThreadPool(3)
     private val netExecutor = Executors.newSingleThreadExecutor()
 
     private var splash: View? = null

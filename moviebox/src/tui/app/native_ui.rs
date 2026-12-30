@@ -232,7 +232,13 @@ impl App {
         if self.state.native_home_requested
             || self.state.is_loading
             || self.state.active_screen != Screen::Home
-            || self.state.active_provider != ProviderKind::MovieBox
+            || !matches!(
+                self.state.active_provider,
+                ProviderKind::MovieBox
+                    | ProviderKind::FourKHdHub
+                    | ProviderKind::Dramachi
+                    | ProviderKind::MxPlayer
+            )
             || !self.state.search_query.trim().is_empty()
             || !self.native_ui_visible()
         {

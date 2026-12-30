@@ -1038,7 +1038,7 @@ impl App {
                         let sender = self.action_sender.clone();
                         self.request_tasks.spawn_playback_resolve(async move {
                             let result = tokio::time::timeout(
-                                std::time::Duration::from_secs(18),
+                                std::time::Duration::from_secs(30),
                                 client.resolve_release(
                                     &release,
                                     crate::providers::ResolutionIntent::Playback,

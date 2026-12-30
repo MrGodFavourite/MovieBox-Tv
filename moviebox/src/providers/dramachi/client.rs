@@ -167,6 +167,38 @@ impl DramachiClient {
         Ok(results)
     }
 
+    /// Dramachi has no known listing endpoint, so the home row merges a few
+    /// broad searches and shows the newest titles first.
+    pub async fn homepage(&self, page: usize) -> Result<Vec<CatalogItem>, DramachiError> {
+        let results = futures::future::join_all(
+            ["love", "the", "my"]
+                .iter()
+                .map(|query| self.search(query, page)),
+        )
+        .await;
+
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::new();
+        let mut last_error = None;
+        for result in results {
+            match result {
+                Ok(found) => items.extend(
+                    found
+                        .into_iter()
+                        .filter(|item| seen.insert(item.id.value.clone())),
+                ),
+                Err(err) => last_error = Some(err),
+            }
+        }
+        if items.is_empty()
+            && let Some(err) = last_error
+        {
+            return Err(err);
+        }
+        items.sort_by(|a, b| b.year.cmp(&a.year));
+        Ok(items)
+    }
+
     pub async fn details(&self, id: &str) -> Result<MediaDetails, DramachiError> {
         let (title_id, target_dub_rip) = match id.split_once("::") {
             Some((t_id, rip)) => (t_id.trim(), Some(rip.trim())),

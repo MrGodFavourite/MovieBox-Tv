@@ -25,6 +25,15 @@ fn compare_browse_values(
     }
 }
 
+/// Keeps each provider's cached home rows apart.
+pub(super) fn homepage_key(provider: ProviderKind, tab_id: &str) -> String {
+    if provider == ProviderKind::MovieBox {
+        tab_id.to_string()
+    } else {
+        format!("{}-{tab_id}", provider.label().replace(' ', ""))
+    }
+}
+
 impl App {
     pub(super) fn apply_tv_search_results(&mut self, query: &str, lower_query: &str) {
         let trimmed_lower = lower_query.trim();
@@ -675,10 +684,12 @@ impl App {
     pub(super) fn run_homepage_request(&mut self, tab_id: String, page: usize) {
         self.request_tasks.cancel_homepage();
         let request_id = self.state.active_homepage_request;
+        let provider = self.state.active_provider;
+        let cache_key = homepage_key(provider, &tab_id);
         if let Some((items, metrics)) = self
             .state
             .homepage_cache
-            .get(&(tab_id.clone(), page))
+            .get(&(cache_key.clone(), page))
             .cloned()
         {
             self.action_sender
@@ -695,7 +706,7 @@ impl App {
         let service = self.service.clone();
         let sender = self.action_sender.clone();
         self.request_tasks.homepage = Some(tokio::spawn(async move {
-            let t_clone = tab_id.clone();
+            let t_clone = cache_key.clone();
             if let Ok(Some((items, metrics))) = tokio::task::spawn_blocking(move || {
                 crate::cache::get_homepage_cache_typed(&t_clone, page)
             })
@@ -713,12 +724,15 @@ impl App {
                 return;
             }
 
-            match service.homepage(&tab_id, page).await {
+            match service.homepage(provider, &tab_id, page).await {
                 Ok((items, metrics)) => {
                     let items_clone = items.clone();
                     let metrics_clone = metrics.clone();
-                    let t_clone = tab_id.clone();
+                    let t_clone = cache_key.clone();
                     tokio::task::spawn_blocking(move || {
+                        if items_clone.is_empty() {
+                            return;
+                        }
                         crate::cache::set_homepage_cache_typed(
                             &t_clone,
                             page,
@@ -736,7 +750,7 @@ impl App {
                         .ok();
                 }
                 Err(error) => {
-                    let t_stale = tab_id.clone();
+                    let t_stale = cache_key.clone();
                     let stale = tokio::task::spawn_blocking(move || {
                         crate::cache::get_homepage_cache_stale(&t_stale, page)
                     })

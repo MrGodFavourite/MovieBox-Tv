@@ -278,6 +278,7 @@ impl MovieBoxService {
 
     pub async fn homepage(
         &self,
+        provider: ProviderKind,
         tab_id: &str,
         page: usize,
     ) -> Result<
@@ -287,6 +288,30 @@ impl MovieBoxService {
         ),
         String,
     > {
+        let listing = match provider {
+            ProviderKind::MovieBox => None,
+            ProviderKind::FourKHdHub => {
+                let fourk = self.fourk_client.as_ref().ok_or("4KHDHub is unavailable")?;
+                Some(fourk.homepage(page).await.map_err(|e| e.to_string())?)
+            }
+            ProviderKind::Dramachi => Some(
+                self.dramachi_client
+                    .homepage(page)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            ),
+            ProviderKind::MxPlayer => Some(
+                self.mx_client
+                    .homepage(page)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            ),
+            _ => return Err("This provider has no home catalogue".to_string()),
+        };
+        if let Some(items) = listing {
+            return Ok((items, std::collections::HashMap::new()));
+        }
+
         let payload = self
             .client
             .get_homepage(tab_id, page)

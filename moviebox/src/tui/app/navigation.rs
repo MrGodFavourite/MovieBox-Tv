@@ -43,6 +43,11 @@ impl App {
         self.state.player_picker_popup = false;
         self.state.show_overview_modal = false;
         self.state.active_provider = provider;
+        // Drop any home request still running for the previous provider.
+        self.request_tasks.cancel_homepage();
+        self.state.active_homepage_request = self.state.active_homepage_request.wrapping_add(1);
+        self.state.native_home_requested = false;
+        self.state.is_loading = false;
         self.state.active_screen = Screen::Home;
         self.state.details_pane = crate::tui::state::DetailsPane::default();
         self.state.selected_season = 1;

@@ -206,11 +206,16 @@ impl App {
                 if self.state.is_tv_mode {
                     return None;
                 }
-                if self.state.active_provider != ProviderKind::MovieBox {
+                if !matches!(
+                    self.state.active_provider,
+                    ProviderKind::MovieBox
+                        | ProviderKind::FourKHdHub
+                        | ProviderKind::Dramachi
+                        | ProviderKind::MxPlayer
+                ) {
                     self.state.is_loading = false;
-                    self.state.set_status_long(
-                        "This provider exposes search, not a shared MovieBox homepage.",
-                    );
+                    self.state
+                        .set_status_long("This provider has no home catalogue.");
                     return None;
                 }
                 self.prepare_homepage_request(&tab_id, page);
@@ -527,7 +532,13 @@ impl App {
                 };
                 self.state
                     .homepage_cache
-                    .put((tab_id.clone(), page), (items.clone(), metrics.clone()));
+                    .put(
+                        (
+                            super::search::homepage_key(self.state.active_provider, &tab_id),
+                            page,
+                        ),
+                        (items.clone(), metrics.clone()),
+                    );
                 let count = self.append_homepage_items(items, metrics);
                 self.sort_browse_results();
 

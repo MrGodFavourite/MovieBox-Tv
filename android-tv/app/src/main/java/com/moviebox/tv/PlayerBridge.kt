@@ -119,6 +119,12 @@ class PlayerBridge(
                 val flatPairs = ArrayList<String>(headers.size * 2)
                 val colonLines = ArrayList<String>(headers.size)
                 for ((k, v) in headers) {
+                    if (k.equals("X-Subtitle-Url", ignoreCase = true)) {
+                        val subs = arrayOf<android.os.Parcelable>(Uri.parse(v))
+                        putExtra("subs", subs)
+                        putExtra("subs.enable", subs)
+                        continue
+                    }
                     flatPairs.add(k)
                     flatPairs.add(v)
                     colonLines.add("$k: $v")

@@ -198,7 +198,8 @@ impl App {
                 "moviebox" => Some(crate::providers::models::ProviderKind::MovieBox),
                 "4khdhub" | "4khd" => Some(crate::providers::models::ProviderKind::FourKHdHub),
                 "dramachi" => Some(crate::providers::models::ProviderKind::Dramachi),
-                "mxplayer" | "mx" => Some(crate::providers::models::ProviderKind::MxPlayer),
+                "mxplayer" | "mx" | "mx player" => Some(crate::providers::models::ProviderKind::MxPlayer),
+                "anifam" => Some(crate::providers::models::ProviderKind::AniFam),
                 "addons" | "addon" => Some(crate::providers::models::ProviderKind::Addons),
                 _ => None,
             };

@@ -304,6 +304,10 @@ impl App {
         }
 
         let history_item = self.build_watch_history_item();
+        // These CDNs play directly; headers still go to the player in the intent.
+        let plays_direct = history_item
+            .as_ref()
+            .is_some_and(|item| matches!(item.provider.as_str(), "mxplayer" | "anifam"));
         let resume_seconds = if let Some(item) = &history_item {
             self.state
                 .history
@@ -399,7 +403,8 @@ impl App {
             });
             let eager_proxy = is_dash
                 || (matches!(kind, crate::tui::state::PlayerKind::AndroidIntent)
-                    && !headers.is_empty())
+                    && !headers.is_empty()
+                    && !plays_direct)
                 || (matches!(kind, crate::tui::state::PlayerKind::Vlc) && has_extra_headers);
             let sidecar_sub = if is_android {
                 subtitle.as_deref()
@@ -936,6 +941,7 @@ impl App {
                     || self.current_subject_provider() == ProviderKind::Addons
                     || self.current_subject_provider() == ProviderKind::Dramachi
                     || self.current_subject_provider() == ProviderKind::MxPlayer
+                    || self.current_subject_provider() == ProviderKind::AniFam
                     || self.current_subject_provider().is_bdix()
                 {
                     if let Some(release) = self.get_selected_release() {
@@ -1016,6 +1022,7 @@ impl App {
                         let client = if release.provider == ProviderKind::Addons
                             || release.provider == ProviderKind::Dramachi
                             || release.provider == ProviderKind::MxPlayer
+                            || release.provider == ProviderKind::AniFam
                             || release.provider == ProviderKind::BdixCircleFtp
                             || release.provider == ProviderKind::BdixDhakaFlix
                         {

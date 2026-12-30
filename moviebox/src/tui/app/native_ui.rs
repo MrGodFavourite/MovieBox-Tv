@@ -238,6 +238,7 @@ impl App {
                     | ProviderKind::FourKHdHub
                     | ProviderKind::Dramachi
                     | ProviderKind::MxPlayer
+                    | ProviderKind::AniFam
             )
             || !self.state.search_query.trim().is_empty()
             || !self.native_ui_visible()

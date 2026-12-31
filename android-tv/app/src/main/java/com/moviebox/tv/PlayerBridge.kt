@@ -59,7 +59,7 @@ class PlayerBridge(
         title: String = "MovieBox"
     ): Intent =
         Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(url), "video/*")
+            setDataAndType(Uri.parse(url), mimeTypeFor(url))
             putExtra("return_result", true)
             putExtra("title", title)
             if (headers.isNotEmpty()) {
@@ -93,6 +93,20 @@ class PlayerBridge(
                 putExtra("http_headers", colonLines.toTypedArray())
             }
         }
+
+    /**
+     * ExoPlayer-based players treat an explicit unknown type such as "video/*" as a plain
+     * file, so HLS and DASH manifests must be named or they fail with
+     * ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED.
+     */
+    private fun mimeTypeFor(url: String): String {
+        val path = Uri.parse(url).path.orEmpty().lowercase()
+        return when {
+            path.endsWith(".m3u8") -> "application/x-mpegURL"
+            path.endsWith(".mpd") -> "application/dash+xml"
+            else -> "video/*"
+        }
+    }
 
     private fun resolveSubtitleUri(raw: String): Uri? {
         val trimmed = raw.trim()
@@ -188,13 +202,21 @@ class PlayerBridge(
         lastLaunchAtMs = System.currentTimeMillis()
         addResumePosition(intent)
         startKeepAlive()
-        return try {
+        fun start(): Boolean = try {
             activity.startActivityForResult(intent, REQ_PLAY)
             true
         } catch (_: Exception) {
-            stopKeepAlive()
             false
         }
+        if (start()) return true
+        // A player that does not declare the streaming type may still accept a generic video.
+        val data = intent.data
+        if (data != null && intent.type != "video/*") {
+            intent.setDataAndType(data, "video/*")
+            if (start()) return true
+        }
+        stopKeepAlive()
+        return false
     }
 
     fun onActivityResult(requestCode: Int, data: Intent?) {
@@ -271,7 +293,9 @@ class PlayerBridge(
         headers: List<Pair<String, String>> = emptyList(),
         title: String = "MovieBox"
     ) {
+        // List every video player; the launch intent carries the precise stream type.
         val probe = videoIntent(url ?: "http://example.com/video.mp4", headers, title)
+        probe.setDataAndType(probe.data, "video/*")
         val apps = activity.packageManager.queryIntentActivities(probe, 0)
             .distinctBy { it.activityInfo.packageName }
         if (apps.isEmpty()) {

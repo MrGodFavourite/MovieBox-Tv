@@ -1,5 +1,6 @@
 package com.moviebox.tv.nativeui
 
+import com.moviebox.tv.livetv.ChannelLogoImage
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -97,11 +98,18 @@ fun NativeRoot(ui: NativeUi) {
     val state = ui.state
     if (!state.visible) return
     val widthPx = LocalContext.current.resources.displayMetrics.widthPixels
+    val settings = ui.settings
+    // Settings uses a 960dp-wide canvas to match Live TV; other screens use the design canvas.
+    val canvas = if (settings != null && ui.menu == null) 960f else DESIGN_WIDTH
+    if (settings != null && ui.menu == null) {
+        CompositionLocalProvider(LocalDensity provides Density(widthPx / canvas, 1f)) { SettingsScreen(ui, settings) }
+    }
     CompositionLocalProvider(LocalDensity provides Density(widthPx / DESIGN_WIDTH, 1f)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.fillMaxSize().background(if (settings != null) Color.Transparent else Color.Black)) {
             val menu = ui.menu
             when {
                 menu != null -> MenuScreen(ui, state, menu)
+                settings != null -> Unit
                 state.onDetails -> state.details?.let { DetailsScreen(ui, state, it) }
                 else -> HomeScreen(ui, state)
             }
@@ -233,7 +241,9 @@ private fun Poster(source: String?, width: Int, height: Int, modifier: Modifier 
 @Composable
 private fun HomeScreen(ui: NativeUi, state: UiState) {
     val home = state.home ?: return
-    val rows = remember(home, state.showHistory) { homeRows(home, state.showHistory) }
+    val rows = remember(home, state.showHistory, state.liveFavorites) {
+        homeRows(home, state.showHistory, state.liveFavorites)
+    }
     val cursor = ui.home
     val row = cursor.row.coerceAtMost(rows.size - 1)
 
@@ -303,7 +313,7 @@ private fun HomeScreen(ui: NativeUi, state: UiState) {
                 card.year.ifEmpty { null },
                 card.duration,
                 card.genres?.ifEmpty { null },
-                if (card.series && card.season > 0) "S${card.season} E${card.episode}" else if (card.series) "Series" else "Movie"
+                if (card.provider == LIVE_TV_CARD) "Live TV" else if (card.series && card.season > 0) "S${card.season} E${card.episode}" else if (card.series) "Series" else "Movie"
             )
             meta.forEach { Text("   •   $it", color = Grey, fontSize = 29.sp, maxLines = 1) }
         }
@@ -358,8 +368,25 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
                     .border(if (on) 6.dp else 2.dp, if (on) Cyan else Line, shape)
                     .padding(2.dp)
             ) {
-                Poster(card.image, 344, 492, Modifier.clip(RoundedCornerShape(18.dp)))
-                if (card.image == null) {
+                val live = card.provider == LIVE_TV_CARD
+                if (live) {
+                    // Channel logos are wide and transparent, so fit them instead of cropping.
+                    Column(
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).background(Color(0xFF16161C))
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        ChannelLogoImage(card.image, card.title, Modifier.fillMaxWidth().height(220.dp))
+                        Spacer(Modifier.height(30.dp))
+                        Text(card.title, color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Badge("LIVE", Modifier.align(Alignment.TopStart).padding(16.dp))
+                } else {
+                    Poster(card.image, 344, 492, Modifier.clip(RoundedCornerShape(18.dp)))
+                }
+                if (!live && card.image == null) {
                     Text(card.title, color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
                         modifier = Modifier.align(Alignment.Center).padding(20.dp))
                 }

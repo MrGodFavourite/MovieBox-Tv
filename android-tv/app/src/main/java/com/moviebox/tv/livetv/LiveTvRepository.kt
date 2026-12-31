@@ -56,7 +56,7 @@ private inline fun <T> okhttp3.Call.executeLines(block: (Sequence<String>) -> T)
 private fun JSONObject.optStr(key: String): String? =
     if (isNull(key)) null else optString(key, "").takeIf { it.isNotEmpty() }
 
-private fun serializeUnifiedChannels(channels: List<UnifiedChannel>): String {
+internal fun serializeUnifiedChannels(channels: List<UnifiedChannel>): String {
     val arr = JSONArray()
     for (ch in channels) {
         val o = JSONObject()
@@ -80,7 +80,7 @@ private fun serializeUnifiedChannels(channels: List<UnifiedChannel>): String {
     return arr.toString()
 }
 
-private fun parseUnifiedChannels(json: String): List<UnifiedChannel> {
+internal fun parseUnifiedChannels(json: String): List<UnifiedChannel> {
     if (json.isBlank()) return emptyList()
     val arr = JSONArray(json)
     val out = ArrayList<UnifiedChannel>(arr.length())

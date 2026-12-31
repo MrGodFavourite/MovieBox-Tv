@@ -92,6 +92,7 @@ data class Popup(
 data class UiState(
     val visible: Boolean = true,
     val showHistory: Boolean = true,
+    val liveFavorites: List<Card> = emptyList(),
     val onDetails: Boolean = false,
     val provider: String = "MovieBox",
     val providers: List<String> = listOf("MovieBox"),

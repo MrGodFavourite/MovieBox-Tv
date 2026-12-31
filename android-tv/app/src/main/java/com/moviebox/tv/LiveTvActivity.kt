@@ -1,5 +1,6 @@
 package com.moviebox.tv
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -7,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import com.moviebox.tv.livetv.CinematicRed
+import com.moviebox.tv.livetv.LiveTvFavoritePlayer
 import com.moviebox.tv.livetv.LiveTvScreen
 import com.moviebox.tv.livetv.ObsidianCard
 import com.moviebox.tv.livetv.ObsidianDark
@@ -17,6 +19,7 @@ import com.moviebox.tv.livetv.TextSecondary
 class LiveTvActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SECTION = "section"
+        const val EXTRA_FAVORITE_KEY = "favorite_key"
         const val SECTION_IPTV = "iptv"
         const val SECTION_ANYFILM = "anyfilm"
     }
@@ -61,9 +64,21 @@ class LiveTvActivity : ComponentActivity() {
 
         selectSection(intent.getStringExtra(EXTRA_SECTION))
 
+        val favoriteKey = intent.getStringExtra(EXTRA_FAVORITE_KEY)
+
         setContent {
             MaterialTheme(colorScheme = colorScheme) {
-                LiveTvScreen(onExit = { finish() })
+                if (favoriteKey != null) {
+                    LiveTvFavoritePlayer(favoriteKey, onExit = { finish() })
+                } else {
+                    LiveTvScreen(onExit = { finish() }, onNavigate = { target ->
+                        startActivity(
+                            Intent(this, MainActivity::class.java).putExtra("open", target)
+                                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        )
+                        finish()
+                    })
+                }
             }
         }
     }

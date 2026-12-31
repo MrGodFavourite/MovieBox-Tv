@@ -126,12 +126,18 @@ class MainActivity : ComponentActivity() {
             onReady = ::hideSplash,
             onPlay = { playback -> player.play(playback) },
             onLiveTv = { openLiveTv() },
+            onPlayFavoriteChannel = { key ->
+                startActivity(
+                    Intent(this, LiveTvActivity::class.java).putExtra(LiveTvActivity.EXTRA_FAVORITE_KEY, key)
+                )
+            },
             onOpenMenuDrawer = { dialogs.showMenu() },
             onPickPlayer = { player.pickPlayer(null) },
             onPickDownloadFolder = { dialogs.showDownloadFolderPicker() },
             onOpenAddonInstaller = { dialogs.showPhoneAddonInstaller() },
             onCheckUpdates = { updater.checkForUpdates(manual = true) },
             onThemeChanged = { theme -> palette.apply(theme, rootFrame) },
+            onRunSelfTest = ::runMovieBoxSelfTest,
             onExit = ::confirmExit
         )
 
@@ -152,6 +158,9 @@ class MainActivity : ComponentActivity() {
 
         setContentView(rootFrame)
 
+        // Only on a fresh launch, so a recreated activity does not jump to Live TV again.
+        val startInLiveTv = savedInstanceState == null && prefs.getBoolean("start_live_tv", false)
+
         ioExecutor.execute {
             // Clean up any leftover legacy terminal IPC files from older installs.
             File(filesDir, "ui.json").delete()
@@ -171,6 +180,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     nativeUi.loadHome()
                 }
+                // Home stays underneath, so Back from Live TV returns to Streaming.
+                if (startInLiveTv) openLiveTv()
             }
         }
 
@@ -235,6 +246,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (!::nativeUi.isInitialized) return
+        when (intent.getStringExtra("open")) {
+            "settings" -> nativeUi.openSettings()
+            "favorites" -> nativeUi.openFavorites()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::nativeUi.isInitialized) nativeUi.onWindowFocus()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (::nativeUi.isInitialized && nativeUi.onKey(event)) {
             return true
@@ -252,6 +277,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::nativeUi.isInitialized) nativeUi.refreshLiveFavorites()
         if (::updater.isInitialized) updater.onResume()
         if (::player.isInitialized) player.onActivityResumed()
     }

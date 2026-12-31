@@ -12,6 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import com.moviebox.tv.livetv.liveFavorites
+import com.moviebox.tv.livetv.removeLiveFavorite
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.atomic.AtomicLong
@@ -162,6 +164,10 @@ data class MenuCursor(
     val text: String = ""
 )
 
+/** Remote position in Settings. header >= 0 means a top tab is highlighted. */
+@Immutable
+data class SettingsCursor(val section: Int = 0, val row: Int = 0, val inRail: Boolean = false, val header: Int = -1)
+
 val KEY_ROWS: List<List<String>> = listOf(
     listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J"),
     listOf("K", "L", "M", "N", "O", "P", "Q", "R", "S", "T"),
@@ -169,18 +175,24 @@ val KEY_ROWS: List<List<String>> = listOf(
     listOf("5", "6", "7", "8", "9", "0", "Space", "DEL", "Clear", "GO")
 )
 
-fun homeRows(home: Home, showHistory: Boolean): List<HomeRow> = buildList {
+/** Marks Home cards that are Live TV channels; their id is the favourite key. */
+const val LIVE_TV_CARD = "LiveTV"
+
+fun homeRows(home: Home, showHistory: Boolean, live: List<Card> = emptyList()): List<HomeRow> = buildList {
+    val favoritesView = home.query.equals("/favorites", ignoreCase = true)
     if (showHistory && home.query.isEmpty() && home.continueWatching.isNotEmpty()) {
         add(HomeRow(RowKind.CONTINUE, "Continue Watching", home.continueWatching))
     }
-    if (home.results.isNotEmpty()) add(HomeRow(RowKind.RESULTS, home.title, home.results))
-    if (home.query.isEmpty() && home.favorites.isNotEmpty()) {
-        add(HomeRow(RowKind.FAVORITES, "Favorites", home.favorites))
+    if (!favoritesView && home.results.isNotEmpty()) add(HomeRow(RowKind.RESULTS, home.title, home.results))
+    val favorites = if (favoritesView) home.results else home.favorites
+    val all = favorites + live
+    if ((home.query.isEmpty() || favoritesView) && all.isNotEmpty()) {
+        add(HomeRow(RowKind.FAVORITES, "Favorites", all))
     }
 }
 
 private enum class PopupMode {
-    NONE, BROWSE, PROVIDER, SETTINGS, SOURCES, ADDONS, THEME, SUBTITLES, DOWNLOAD_SUBTITLES, HELP, OVERVIEW
+    NONE, BROWSE, PROVIDER, SOURCES, ADDONS, THEME, SUBTITLES, DOWNLOAD_SUBTITLES, HELP, OVERVIEW
 }
 
 /**
@@ -196,16 +208,23 @@ class NativeUi(
     private val onReady: () -> Unit,
     private val onPlay: (NativePlaybackResponse) -> Unit,
     private val onLiveTv: () -> Unit,
+    private val onPlayFavoriteChannel: (String) -> Unit,
     private val onOpenMenuDrawer: () -> Unit,
     private val onPickPlayer: () -> Unit,
     private val onPickDownloadFolder: () -> Unit,
     private val onOpenAddonInstaller: () -> Unit,
     private val onCheckUpdates: () -> Unit,
     private val onThemeChanged: (String) -> Unit,
+    private val onRunSelfTest: () -> Unit,
     private val onExit: () -> Unit
 ) {
     var state by mutableStateOf(
-        UiState(visible = true, loading = true, showHistory = prefs.getBoolean("show_history", true))
+        UiState(
+            visible = true,
+            loading = true,
+            showHistory = prefs.getBoolean("show_history", true),
+            liveFavorites = liveFavoriteCards()
+        )
     )
         private set
     var home by mutableStateOf(HomeCursor())
@@ -227,7 +246,13 @@ class NativeUi(
     private var readySignaled = false
     private var homeDirty = false
     private var popupMode = PopupMode.NONE
-    private var cachedSettings: NativeSettingsResponse? = null
+    var settingsData by mutableStateOf<NativeSettingsResponse?>(null)
+        private set
+    var settings by mutableStateOf<SettingsCursor?>(null)
+        private set
+    var settingsTick by mutableStateOf(0)
+        private set
+    private var lastSettings = SettingsCursor()
     private var pendingSubtitleStreamIndex: Int = -1
     private var okHeld = false
     private var okPressed = false
@@ -273,6 +298,7 @@ class NativeUi(
     }
 
     fun loadHome(provider: String = state.provider, tabId: String = "2") {
+        closeSettings()
         val seq = reqSeq.incrementAndGet()
         listEpoch++
         homeTab = tabId
@@ -313,6 +339,26 @@ class NativeUi(
         }
     }
 
+    private fun liveFavoriteCards(): List<Card> = liveFavorites(activity).map {
+        Card(
+            title = it.channel.name, year = "", series = false, image = it.channel.logo,
+            progress = null, rating = null, duration = null, genres = it.channel.category,
+            season = 0, episode = 0, id = it.key, provider = LIVE_TV_CARD
+        )
+    }
+
+    fun refreshLiveFavorites() {
+        state = state.copy(liveFavorites = liveFavoriteCards())
+        clampHomeRow()
+    }
+
+    private fun rowsFor(current: Home) = homeRows(current, state.showHistory, state.liveFavorites)
+
+    private fun clampHomeRow() {
+        val rows = state.home?.let(::rowsFor) ?: return
+        if (home.row >= rows.size) home = home.copy(row = rows.size - 1)
+    }
+
     fun refreshHome() {
         if (!state.onDetails) {
             homeDirty = false
@@ -351,8 +397,7 @@ class NativeUi(
                     )
                 )
                 // Un-favouriting can remove the last row; keep focus on a real one.
-                val rows = state.home?.let { homeRows(it, state.showHistory) }.orEmpty()
-                if (home.row >= rows.size) home = home.copy(row = rows.size - 1)
+                clampHomeRow()
             }
         }
     }
@@ -410,7 +455,7 @@ class NativeUi(
             lower == "d" -> downloadCurrent()
             lower == "b" -> cycleStreamFilter()
             lower == "/browse" -> openBrowsePopup()
-            lower == "/settings" -> openSettingsPopup(0)
+            lower == "/settings" -> openSettings()
             lower == "/config" || lower == "/addons" -> openAddonsPopup()
             lower.startsWith("/config add ") -> {
                 val url = trimmed.substring(12).trim()
@@ -436,6 +481,7 @@ class NativeUi(
             loadHome(state.provider)
             return
         }
+        closeSettings()
         val seq = reqSeq.incrementAndGet()
         listEpoch++
         pageNum = 1
@@ -746,6 +792,12 @@ class NativeUi(
             }
         } else {
             val card = focusedCard() ?: return
+            if (card.provider == LIVE_TV_CARD) {
+                removeLiveFavorite(activity, card.id)
+                state = state.copy(message = "Removed from Favorites")
+                refreshLiveFavorites()
+                return
+            }
             io.execute {
                 val fav = NativeBridge.toggleFavorite(
                     card.provider.ifBlank { state.provider },
@@ -776,7 +828,7 @@ class NativeUi(
                 state = state.copy(message = "No playable stream to download.")
             }
         } else {
-            focusedCard()?.let(::openCard)
+            focusedCard()?.takeIf { it.provider != LIVE_TV_CARD }?.let(::openCard)
         }
     }
 
@@ -810,7 +862,7 @@ class NativeUi(
         io.execute {
             val cfg = NativeBridge.settingsGet()
             handler.post {
-                cachedSettings = cfg
+                settingsData = cfg
                 val rows = if (state.provider.equals("Addons", ignoreCase = true) && cfg.addonCatalogs.isNotEmpty()) {
                     cfg.addonCatalogs.map { PopupRow(it.label, "") }
                 } else {
@@ -825,60 +877,153 @@ class NativeUi(
         }
     }
 
-    private fun openSettingsPopup(tabIndex: Int = 0) {
+    fun openSettings() {
+        menu = null
         io.execute {
             val cfg = NativeBridge.settingsGet()
             handler.post {
-                cachedSettings = cfg
-                showSettingsTab(cfg, tabIndex.coerceIn(0, 3), 0)
+                settingsData = cfg
+                popupMode = PopupMode.NONE
+                state = state.copy(onDetails = false, popup = null)
+                settings = lastSettings.copy(header = -1, inRail = false)
             }
         }
     }
 
-    private fun showSettingsTab(cfg: NativeSettingsResponse, tab: Int, selected: Int) {
-        val tabs = listOf("General", "Sources", "Appearance", "Storage")
-        val rows = when (tab) {
+    private fun closeSettings() {
+        settings?.let { lastSettings = it }
+        settings = null
+    }
+
+    fun openFavorites() {
+        closeSettings()
+        menu = null
+        home = HomeCursor()
+        runSearch("/favorites")
+    }
+
+    /** Player and folder pickers are dialogs; redraw their values when they close. */
+    fun onWindowFocus() {
+        settingsTick++
+    }
+
+    fun settingsRows(section: Int): List<SettingRow> {
+        val cfg = settingsData ?: return emptyList()
+        val pick = SettingKind.PICKER
+        val value = SettingKind.VALUE
+        return when (section) {
             0 -> listOf(
-                PopupRow("Default Media Player", prefs.getString("player_pkg", null)?.substringAfterLast('.') ?: "Ask"),
-                PopupRow("Download Folder", prefs.getString("download_dir", null) ?: cfg.downloadDir),
-                PopupRow("MovieBox Compatibility", if (cfg.movieboxExtendedCompat) "Extended" else "Classic"),
-                PopupRow("Cancel Active Download", if (state.download != null) "Cancel" else "Idle"),
-                PopupRow("Continue Watching Row", if (state.showHistory) "Shown" else "Hidden")
+                SettingRow("Default Media Player", prefs.getString("player_pkg", null)?.substringAfterLast('.') ?: "Ask",
+                    pick, "Choose which external player opens non-DASH streams"),
+                SettingRow("Download Folder", "Change", pick,
+                    "Select internal storage or a connected USB drive for downloads",
+                    prefs.getString("download_dir", null) ?: cfg.downloadDir),
+                SettingRow("MovieBox Compatibility", if (cfg.movieboxExtendedCompat) "Extended" else "Classic",
+                    value, "Switch between Extended and Classic resolver compatibility"),
+                SettingRow("Continue Watching Row", "", SettingKind.TOGGLE,
+                    "Show or hide your recently watched row on the Home screen", on = state.showHistory),
+                SettingRow("Active Download", if (state.download != null) "Cancel" else "Idle",
+                    if (state.download != null) value else SettingKind.STATUS,
+                    "Shows current download status or lets you cancel an active transfer", state.download),
+                SettingRow("Open App In", if (prefs.getBoolean("start_live_tv", false)) "Live TV" else "Streaming",
+                    value, "Choose which side the app opens on")
             )
             1 -> listOf(
-                PopupRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active"),
-                PopupRow("Addons Manager", "${cfg.addons.count { it.enabled }} Enabled"),
-                PopupRow("Live TV", "Open")
+                SettingRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active", pick, "Turn streaming providers on or off"),
+                SettingRow("Addons Manager", "${cfg.addons.count { it.enabled }} Enabled", pick, "Enable, disable or add addons"),
+                SettingRow("Live TV", "Open", pick, "Go to Live TV"),
+                SettingRow("Run Self-Test", "Run", pick, "Check that MovieBox playback is working")
             )
             2 -> listOf(
-                PopupRow("Theme", prefs.getString("ui_theme", cfg.theme) ?: "OLED")
+                SettingRow("Theme", prefs.getString("ui_theme", cfg.theme) ?: "OLED", pick, "Choose OLED black or Catppuccin Mocha")
             )
             else -> listOf(
-                PopupRow("Check for Updates", "Check"),
-                PopupRow("Clear Disk Cache", "Purge"),
-                PopupRow("Clear Watch History", "Clear")
+                SettingRow("Check for Updates", "Check", pick, "Look for a newer version of the app"),
+                SettingRow("Clear Disk Cache", "Purge", pick, "Free storage used by cached data"),
+                SettingRow("Clear Watch History", "Clear", pick, "Remove all watched titles")
             )
         }
-        popupMode = PopupMode.SETTINGS
-        popupScroll = 0
-        state = state.copy(
-            popup = Popup(
-                title = "Settings",
-                isText = false,
-                rows = rows,
-                lines = emptyList(),
-                selected = selected.coerceIn(0, (rows.size - 1).coerceAtLeast(0)),
-                tabs = tabs,
-                tab = tab
-            )
-        )
+    }
+
+    private fun handleSettingsKey(code: Int): Boolean {
+        val c = settings ?: return false
+        val last = settingsRows(c.section).lastIndex.coerceAtLeast(0)
+        settings = when (code) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                closeSettings()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> when {
+                c.header >= 0 -> c
+                c.inRail && c.section > 0 -> c.copy(section = c.section - 1, row = 0)
+                !c.inRail && c.row > 0 -> c.copy(row = c.row - 1)
+                else -> c.copy(header = 3)
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> when {
+                c.header >= 0 -> c.copy(header = -1)
+                c.inRail -> c.copy(section = (c.section + 1).coerceAtMost(SETTINGS_SECTIONS.lastIndex), row = 0)
+                else -> c.copy(row = (c.row + 1).coerceAtMost(last))
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT ->
+                if (c.header >= 0) c.copy(header = (c.header - 1).coerceAtLeast(0)) else c.copy(inRail = true)
+            KeyEvent.KEYCODE_DPAD_RIGHT ->
+                if (c.header >= 0) c.copy(header = (c.header + 1).coerceAtMost(3)) else c.copy(inRail = false)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun selectSettings() {
+        val c = settings ?: return
+        if (c.header >= 0) {
+            when (c.header) {
+                0 -> closeSettings()
+                1 -> onLiveTv()
+                2 -> openFavorites()
+            }
+            return
+        }
+        if (c.inRail) {
+            settings = c.copy(inRail = false)
+            return
+        }
+        when (c.section) {
+            0 -> when (c.row) {
+                0 -> onPickPlayer()
+                1 -> onPickDownloadFolder()
+                2 -> runSettingsAction("toggle_compat")
+                3 -> {
+                    val show = !state.showHistory
+                    prefs.edit().putBoolean("show_history", show).apply()
+                    state = state.copy(showHistory = show)
+                    home = HomeCursor()
+                }
+                4 -> if (state.download != null) cancelDownload()
+                5 -> {
+                    prefs.edit().putBoolean("start_live_tv", !prefs.getBoolean("start_live_tv", false)).apply()
+                    settingsTick++
+                }
+            }
+            1 -> when (c.row) {
+                0 -> openSourcesPopup()
+                1 -> openAddonsPopup()
+                2 -> onLiveTv()
+                3 -> onRunSelfTest()
+            }
+            2 -> openThemePopup()
+            else -> when (c.row) {
+                0 -> onCheckUpdates()
+                1 -> runSettingsAction("clear_cache")
+                2 -> runSettingsAction("clear_history")
+            }
+        }
     }
 
     private fun openSourcesPopup() {
         io.execute {
             val cfg = NativeBridge.settingsGet()
             handler.post {
-                cachedSettings = cfg
+                settingsData = cfg
                 val rows = cfg.sources.map { PopupRow(it.label, if (it.enabled) "On" else "Off") }
                 popupMode = PopupMode.SOURCES
                 popupScroll = 0
@@ -891,7 +1036,7 @@ class NativeUi(
         io.execute {
             val cfg = NativeBridge.settingsGet()
             handler.post {
-                cachedSettings = cfg
+                settingsData = cfg
                 val rows = cfg.addons.map { PopupRow(it.name, if (it.enabled) "On" else "Off") } +
                     PopupRow("Add addon URL (Phone Web)", "")
                 popupMode = PopupMode.ADDONS
@@ -999,6 +1144,7 @@ class NativeUi(
         if (m != null) {
             return handleMenuKey(event, m)
         }
+        if (settings != null) return handleSettingsKey(code)
         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
             if (state.resolving) {
                 reqSeq.incrementAndGet()
@@ -1037,7 +1183,7 @@ class NativeUi(
             if (repeatCount == 0) {
                 okPressed = true
                 okHeld = false
-            } else if (repeatCount >= 6 && !okHeld && state.popup == null && menu == null) {
+            } else if (repeatCount >= 6 && !okHeld && state.popup == null && menu == null && settings == null) {
                 okHeld = true
                 // Holding OK on a poster favourites it; elsewhere it opens the menu.
                 if (!state.onDetails && home.row >= 0 && focusedCard() != null) {
@@ -1059,7 +1205,7 @@ class NativeUi(
                 selectPopupItem(popup)
             } else {
                 val m = menu
-                if (m != null) selectMenu(m) else if (state.onDetails) selectDetails() else selectHome()
+                if (m != null) selectMenu(m) else if (settings != null) selectSettings() else if (state.onDetails) selectDetails() else selectHome()
             }
             return true
         }
@@ -1087,22 +1233,6 @@ class NativeUi(
                 } else if (popup.rows.isNotEmpty()) {
                     val next = (popup.selected + 1).coerceAtMost(popup.rows.size - 1)
                     state = state.copy(popup = popup.copy(selected = next))
-                }
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (popupMode == PopupMode.SETTINGS && popup.tabs.isNotEmpty()) {
-                    val cfg = cachedSettings ?: return true
-                    val prevTab = (popup.tab - 1).coerceAtLeast(0)
-                    showSettingsTab(cfg, prevTab, 0)
-                }
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (popupMode == PopupMode.SETTINGS && popup.tabs.isNotEmpty()) {
-                    val cfg = cachedSettings ?: return true
-                    val nextTab = (popup.tab + 1).coerceAtMost(popup.tabs.size - 1)
-                    showSettingsTab(cfg, nextTab, 0)
                 }
                 return true
             }
@@ -1146,43 +1276,14 @@ class NativeUi(
                     startDownload(streamIdx, choice)
                 }
             }
-            PopupMode.SETTINGS -> {
-                val tab = popup.tab
-                when (tab) {
-                    0 -> when (idx) {
-                        0 -> { closePopup(); onPickPlayer() }
-                        1 -> { closePopup(); onPickDownloadFolder() }
-                        2 -> runSettingsActionAndRefresh("toggle_compat", "", tab, idx)
-                        3 -> { closePopup(); cancelDownload() }
-                        4 -> {
-                            val show = !state.showHistory
-                            prefs.edit().putBoolean("show_history", show).apply()
-                            state = state.copy(showHistory = show)
-                            home = HomeCursor()
-                            cachedSettings?.let { showSettingsTab(it, tab, idx) }
-                        }
-                    }
-                    1 -> when (idx) {
-                        0 -> openSourcesPopup()
-                        1 -> openAddonsPopup()
-                        2 -> { closePopup(); onLiveTv() }
-                    }
-                    2 -> openThemePopup()
-                    3 -> when (idx) {
-                        0 -> { closePopup(); onCheckUpdates() }
-                        1 -> runSettingsActionAndRefresh("clear_cache", "", tab, idx)
-                        2 -> runSettingsActionAndRefresh("clear_history", "", tab, idx)
-                    }
-                }
-            }
             PopupMode.SOURCES -> {
-                val source = cachedSettings?.sources?.getOrNull(idx) ?: return
+                val source = settingsData?.sources?.getOrNull(idx) ?: return
                 io.execute {
                     val res = NativeBridge.settingsAction("toggle_source", source.key)
                     val updated = NativeBridge.settingsGet()
                     val providers = NativeBridge.providers()
                     handler.post {
-                        cachedSettings = updated
+                        settingsData = updated
                         val rows = updated.sources.map { PopupRow(it.label, if (it.enabled) "On" else "Off") }
                         state = state.copy(
                             providers = providers,
@@ -1193,7 +1294,7 @@ class NativeUi(
                 }
             }
             PopupMode.ADDONS -> {
-                val addons = cachedSettings?.addons.orEmpty()
+                val addons = settingsData?.addons.orEmpty()
                 if (idx >= addons.size) {
                     closePopup()
                     onOpenAddonInstaller()
@@ -1205,7 +1306,7 @@ class NativeUi(
                     val updated = NativeBridge.settingsGet()
                     val providers = NativeBridge.providers()
                     handler.post {
-                        cachedSettings = updated
+                        settingsData = updated
                         val rows = updated.addons.map { PopupRow(it.name, if (it.enabled) "On" else "Off") } +
                             PopupRow("Add addon URL (Phone Web)", "")
                         state = state.copy(
@@ -1227,14 +1328,14 @@ class NativeUi(
         }
     }
 
-    private fun runSettingsActionAndRefresh(action: String, value: String, tab: Int, rowIdx: Int) {
+    private fun runSettingsAction(action: String) {
         io.execute {
-            val res = NativeBridge.settingsAction(action, value)
+            val res = NativeBridge.settingsAction(action, "")
             val updated = NativeBridge.settingsGet()
             handler.post {
-                cachedSettings = updated
+                settingsData = updated
                 state = state.copy(message = res.message.ifBlank { res.error })
-                showSettingsTab(updated, tab, rowIdx)
+                if (action == "clear_history") refreshLibrary()
             }
         }
     }
@@ -1258,6 +1359,7 @@ class NativeUi(
 
     private fun openMenu(area: MenuArea) {
         val currentProvIdx = state.providers.indexOf(state.provider).coerceAtLeast(0)
+        closeSettings()
         menu = MenuCursor(area = area, tab = currentProvIdx)
     }
 
@@ -1319,7 +1421,7 @@ class NativeUi(
     }
 
     private fun handleHomeMove(code: Int): Boolean {
-        val rows = state.home?.let { homeRows(it, state.showHistory) }.orEmpty()
+        val rows = state.home?.let(::rowsFor).orEmpty()
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> {
                 home = if (home.row > 0) home.copy(row = home.row - 1) else home.copy(row = -1)
@@ -1335,7 +1437,7 @@ class NativeUi(
                     home = home.copy(top = (home.top - 1).coerceAtLeast(0))
                 } else {
                     val r = rows.getOrNull(home.row) ?: return true
-                    val cur = home.cols[r.kind] ?: 0
+                    val cur = (home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)
                     home = home.copy(cols = home.cols + (r.kind to (cur - 1).coerceAtLeast(0)))
                 }
                 return true
@@ -1432,11 +1534,13 @@ class NativeUi(
     }
 
     private fun selectHome() {
-        val rows = homeRows(state.home ?: return, state.showHistory)
+        val rows = rowsFor(state.home ?: return)
         if (home.row >= 0 && rows.isNotEmpty()) {
             val r = rows[home.row.coerceAtMost(rows.size - 1)]
             val col = (home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)
-            r.cards.getOrNull(col)?.let(::openCard)
+            r.cards.getOrNull(col)?.let {
+                if (it.provider == LIVE_TV_CARD) onPlayFavoriteChannel(it.id) else openCard(it)
+            }
             return
         }
         when (home.top) {
@@ -1444,7 +1548,7 @@ class NativeUi(
             1 -> openMenu(MenuArea.TABS)
             2 -> onLiveTv()
             3 -> runSearch("/favorites")
-            else -> onOpenMenuDrawer()
+            else -> openSettings()
         }
     }
 
@@ -1512,7 +1616,7 @@ class NativeUi(
     }
 
     private fun focusedCard(): Card? {
-        val rows = homeRows(state.home ?: return null, state.showHistory)
+        val rows = rowsFor(state.home ?: return null)
         val r = rows.getOrNull(home.row) ?: return null
         val col = (home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)
         return r.cards.getOrNull(col)
@@ -1547,13 +1651,13 @@ class NativeUi(
                                 filteredStreams(d, details.filter).getOrNull(details.stream)
                             }?.let { requestDownload(it.index) }
                         } else {
-                            focusedCard()?.let(::openCard)
+                            focusedCard()?.takeIf { it.provider != LIVE_TV_CARD }?.let(::openCard)
                         }
                     }
                     MenuItem.HISTORY -> runSearch("/history")
                     MenuItem.LIVE_TV -> onLiveTv()
                     MenuItem.ADDONS -> openAddonsPopup()
-                    MenuItem.SETTINGS -> openSettingsPopup(0)
+                    MenuItem.SETTINGS -> openSettings()
                     MenuItem.SEARCH -> Unit
                 }
             }

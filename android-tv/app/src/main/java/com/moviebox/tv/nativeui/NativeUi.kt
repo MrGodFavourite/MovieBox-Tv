@@ -3,6 +3,7 @@ package com.moviebox.tv.nativeui
 import android.app.Activity
 import android.content.SharedPreferences
 import android.os.Handler
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import android.widget.Toast
@@ -964,6 +965,24 @@ class NativeUi(
             }
             return true
         }
+        if (state.popup == null && menu != null) {
+            if (action == KeyEvent.ACTION_MULTIPLE) {
+                val chars = event.characters
+                if (!chars.isNullOrEmpty()) {
+                    val m = menu ?: return true
+                    menu = m.copy(text = m.text + chars)
+                    return true
+                }
+            }
+            if ((code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) &&
+                event.device?.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+            ) {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    submitMenuSearch()
+                }
+                return true
+            }
+        }
         if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
             return handleOkKey(action, event.repeatCount)
         }
@@ -975,7 +994,7 @@ class NativeUi(
         }
         val m = menu
         if (m != null) {
-            return handleMenuKey(code, m)
+            return handleMenuKey(event, m)
         }
         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
             if (state.resolving) {
@@ -1212,13 +1231,30 @@ class NativeUi(
         }
     }
 
+    fun setMenuText(text: String) {
+        val m = menu ?: return
+        if (m.text != text) {
+            menu = m.copy(text = text)
+        }
+    }
+
+    fun submitMenuSearch() {
+        val m = menu ?: return
+        if (m.text.isNotBlank()) {
+            val query = m.text.trim()
+            menu = null
+            home = HomeCursor()
+            handleCommandLine(query)
+        }
+    }
+
     private fun openMenu(area: MenuArea) {
         val currentProvIdx = state.providers.indexOf(state.provider).coerceAtLeast(0)
         menu = MenuCursor(area = area, tab = currentProvIdx)
     }
 
-    private fun handleMenuKey(code: Int, m: MenuCursor): Boolean {
-        when (code) {
+    private fun handleMenuKey(event: KeyEvent, m: MenuCursor): Boolean {
+        when (event.keyCode) {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
                 menu = null
                 return true
@@ -1254,6 +1290,21 @@ class NativeUi(
                     MenuArea.KEYS -> m.copy(col = (m.col + 1).coerceAtMost(KEY_ROWS[m.row].size - 1))
                 }
                 return true
+            }
+            KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL -> {
+                menu = m.copy(text = m.text.dropLast(1))
+                return true
+            }
+            KeyEvent.KEYCODE_SPACE -> {
+                menu = m.copy(text = m.text + " ")
+                return true
+            }
+            else -> {
+                val ch = event.unicodeChar
+                if (ch != 0 && !Character.isISOControl(ch)) {
+                    menu = m.copy(text = m.text + String(Character.toChars(ch)))
+                    return true
+                }
             }
         }
         return false
@@ -1469,11 +1520,7 @@ class NativeUi(
                 "Space" -> menu = m.copy(text = m.text + " ")
                 "DEL" -> menu = m.copy(text = m.text.dropLast(1))
                 "Clear" -> menu = m.copy(text = "")
-                "GO" -> if (m.text.isNotBlank()) {
-                    menu = null
-                    home = HomeCursor()
-                    handleCommandLine(m.text.trim())
-                }
+                "GO" -> submitMenuSearch()
                 else -> menu = m.copy(text = m.text + key.lowercase())
             }
             MenuArea.SIDE -> {

@@ -84,6 +84,7 @@ pub(super) fn init_bridge_env(
         }
         if !cache_dir.is_empty() {
             std::env::set_var("MOVIEBOX_CACHE_DIR", cache_dir);
+            std::env::set_var("TMPDIR", cache_dir);
         }
         if !download_dir.is_empty() {
             std::env::set_var("MOVIEBOX_DOWNLOAD_DIR", download_dir);
@@ -119,10 +120,19 @@ pub(super) fn get_or_init_bridge(
             .build()
             .map_err(|e| format!("Failed to create Tokio runtime: {e}"))?;
 
-        let service = MovieBoxService::new();
+        let service = {
+            let _enter = runtime.enter();
+            MovieBoxService::new()
+        };
         let cfg = moviebox_tui::config::load();
         service.set_moviebox_extended_compat(cfg.moviebox_extended_compat);
 
+        if cfg.moviebox_enabled {
+            let client = service.client.clone();
+            runtime.spawn(async move {
+                let _ = client.init().await;
+            });
+        }
         runtime.spawn(async {
             moviebox_tui::cache::clean_old_cache_background();
             let _ = tokio::task::spawn_blocking(moviebox_tui::download::sweep_stale_partials).await;

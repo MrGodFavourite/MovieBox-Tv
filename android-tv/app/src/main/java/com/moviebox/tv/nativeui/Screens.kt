@@ -1,6 +1,16 @@
 package com.moviebox.tv.nativeui
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.io.File
@@ -85,7 +96,7 @@ fun NativeRoot(ui: NativeUi) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             val menu = ui.menu
             when {
-                menu != null -> MenuScreen(state, menu)
+                menu != null -> MenuScreen(ui, state, menu)
                 state.onDetails -> state.details?.let { DetailsScreen(ui, state, it) }
                 else -> HomeScreen(ui, state)
             }
@@ -672,7 +683,7 @@ private fun MenuBackdrop(home: Home?) {
 }
 
 @Composable
-private fun MenuScreen(state: UiState, m: MenuCursor) {
+private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
     MenuBackdrop(state.home)
 
     Column(Modifier.at(109, 210).size(596.dp, 1042.dp).panel(30).padding(horizontal = 46.dp)) {
@@ -723,15 +734,74 @@ private fun MenuScreen(state: UiState, m: MenuCursor) {
         }
     }
 
+    val searchTextSizePx = with(LocalDensity.current) { 43.sp.toPx() }
     Row(
         Modifier.at(1033, 425).size(1207.dp, 126.dp).panel(63, Color(0xFF1A1A20), Color(0xFF34343E), 6)
-            .padding(start = 44.dp),
+            .padding(start = 44.dp, end = 44.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(Icons.Outlined.Search, null, tint = Grey, modifier = Modifier.size(52.dp))
         Spacer(Modifier.width(26.dp))
-        Text(m.text.ifEmpty { "Search movies, shows, genres..." }, color = if (m.text.isEmpty()) Dim else Color.White,
-            fontSize = 43.sp, maxLines = 1)
+        AndroidView(
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+            factory = { ctx ->
+                EditText(ctx).apply {
+                    hint = "Search movies, shows, genres..."
+                    setHintTextColor(0xFF6E6E78.toInt())
+                    setTextColor(android.graphics.Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, searchTextSizePx)
+                    background = null
+                    setSingleLine(true)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, 0, 0, 0)
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        showSoftInputOnFocus = false
+                    }
+                    setText(m.text)
+                    setSelection(text.length)
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                        override fun afterTextChanged(s: Editable?) {
+                            if (tag == true) return
+                            ui.setMenuText(s?.toString().orEmpty())
+                        }
+                    })
+                    setOnEditorActionListener { _, actionId, _ ->
+                        if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                            actionId == EditorInfo.IME_ACTION_DONE ||
+                            actionId == EditorInfo.IME_ACTION_GO ||
+                            actionId == EditorInfo.IME_ACTION_UNSPECIFIED
+                        ) {
+                            ui.submitMenuSearch()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    post { requestFocus() }
+                }
+            },
+            update = { edit ->
+                edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, searchTextSizePx)
+                val current = edit.text?.toString().orEmpty()
+                if (current != m.text) {
+                    edit.tag = true
+                    edit.setText(m.text)
+                    edit.setSelection(m.text.length)
+                    edit.tag = false
+                }
+            },
+            onRelease = { edit ->
+                edit.clearFocus()
+                val imm = edit.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(edit.windowToken, 0)
+            }
+        )
     }
 
     Box(Modifier.at(1033, 593).size(1207.dp, 538.dp).panel(30))

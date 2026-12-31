@@ -57,6 +57,8 @@ jobs:
         id: ver
         env:
           NEW: ${{ inputs.version }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           CUR=$(grep -m1 '^version' moviebox/Cargo.toml | cut -d'"' -f2)
           if [ -n "$NEW" ]; then
@@ -68,6 +70,17 @@ jobs:
               echo "::error::$NEW is older than $CUR. TVs can't install a lower version."; exit 1
             fi
             CUR="$NEW"
+          fi
+          IFS=. read -r _ MINOR PATCH <<< "$CUR"
+          if (( 10#$MINOR > 99 || 10#$PATCH > 99 )); then
+            echo "::error::Minor and patch must be 0-99, or versionCodes overlap."; exit 1
+          fi
+          if [ "$RELEASE_TYPE" != "artifact-only" ]; then
+            NAMES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .name')
+            LAST=$(sed -nE 's/^MovieBox TV ([0-9]+\.[0-9]+\.[0-9]+) \(build [0-9]+\)$/\1/p' <<< "$NAMES" | sort -V | tail -n1)
+            if [ -n "$LAST" ] && [ "$(printf '%s\n%s\n' "$LAST" "$CUR" | sort -V | tail -n1)" != "$CUR" ]; then
+              echo "::error::$CUR is older than released $LAST. TVs may refuse to install it."; exit 1
+            fi
           fi
           echo "version=$CUR" >> "$GITHUB_OUTPUT"
 

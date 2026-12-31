@@ -1,5 +1,10 @@
 package com.moviebox.tv.nativeui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
@@ -273,9 +278,17 @@ private fun HomeScreen(ui: NativeUi, state: UiState) {
         )
     }
     val first = row.coerceAtLeast(0)
-    // Keyed by row kind so each row keeps its own scroll position when rows shift.
-    rows.getOrNull(first)?.let { key(it.kind) { CardRow(it, 279, cursor.cols[it.kind] ?: 0, row == first) } }
-    rows.getOrNull(first + 1)?.let { key(it.kind) { CardRow(it, 925, cursor.cols[it.kind] ?: 0, row == first + 1) } }
+    // Short slide when moving between rows. It only moves a layer, so nothing is composed twice.
+    val previous = remember { intArrayOf(first) }
+    val slide = remember(first) {
+        Animatable((first - previous[0]).coerceIn(-1, 1).toFloat()).also { previous[0] = first }
+    }
+    LaunchedEffect(slide) { slide.animateTo(0f, tween(180)) }
+    Box(Modifier.fillMaxSize().graphicsLayer { translationY = slide.value * 60.dp.toPx() }) {
+        // Keyed by row kind so each row keeps its own scroll position when rows shift.
+        rows.getOrNull(first)?.let { key(it.kind) { CardRow(it, 279, cursor.cols[it.kind] ?: 0, row == first) } }
+        rows.getOrNull(first + 1)?.let { key(it.kind) { CardRow(it, 925, cursor.cols[it.kind] ?: 0, row == first + 1) } }
+    }
 
     val active = rows.getOrNull(row)
     val card = active?.cards?.getOrNull((cursor.cols[active.kind] ?: 0).coerceAtMost(active.cards.size - 1))
@@ -318,7 +331,13 @@ private fun Hint(key: String, label: String) {
 private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
     val index = selected.coerceIn(0, data.cards.size - 1)
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (index - 1).coerceAtLeast(0))
-    LaunchedEffect(data.kind, index) { list.animateScrollToItem((index - 1).coerceAtLeast(0)) }
+    // Cards have a fixed width, so scroll by the exact distance with one eased curve.
+    val step = with(LocalDensity.current) { 344.dp.roundToPx() + 50.dp.roundToPx() }
+    LaunchedEffect(data.kind, index) {
+        val target = (index - 1).coerceAtLeast(0) * step
+        val current = list.firstVisibleItemIndex * step + list.firstVisibleItemScrollOffset
+        list.animateScrollBy((target - current).toFloat(), tween(180, easing = LinearOutSlowInEasing))
+    }
     Text(data.title, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.SemiBold,
         maxLines = 1, modifier = Modifier.at(130, y))
     LazyRow(
@@ -330,12 +349,14 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
         itemsIndexed(data.cards, key = { i, card -> "${data.kind.id}:$i:${card.title}:${card.year}" }) { i, card ->
             val on = focused && i == index
             val shape = RoundedCornerShape(22.dp)
+            val zoom = animateFloatAsState(if (on) 1.08f else 1f, tween(140), label = "zoom")
             Box(
                 Modifier.size(344.dp, 492.dp)
-                    .graphicsLayer { scaleX = if (on) 1.08f else 1f; scaleY = if (on) 1.08f else 1f }
+                    // Read inside the layer block so each frame redraws without recomposing.
+                    .graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }
                     .clip(shape)
                     .border(if (on) 6.dp else 2.dp, if (on) Cyan else Line, shape)
-                    .padding(if (on) 6.dp else 2.dp)
+                    .padding(2.dp)
             ) {
                 Poster(card.image, 344, 492, Modifier.clip(RoundedCornerShape(18.dp)))
                 if (card.image == null) {

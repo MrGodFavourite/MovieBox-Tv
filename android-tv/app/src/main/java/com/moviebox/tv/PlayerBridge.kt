@@ -107,8 +107,10 @@ class PlayerBridge(
         if (!file.isFile) return null
         return try {
             FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
-        } catch (_: IllegalArgumentException) {
-            Uri.fromFile(file)
+        } catch (e: IllegalArgumentException) {
+            // A file:// URI is unreadable to other apps, so play without the subtitle.
+            Log.w("PlayerBridge", "subtitle is outside the FileProvider paths", e)
+            null
         }
     }
 

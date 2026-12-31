@@ -130,6 +130,16 @@ pub extern "system" fn Java_com_moviebox_tv_nativeui_NativeBridge_nativeDetails<
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_moviebox_tv_nativeui_NativeBridge_nativePollStreams<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let payload = guarded("poll_streams", execute_poll_streams_json)
+        .unwrap_or_else(|_| error_json("Native bridge panicked loading streams"));
+    into_jstring(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_moviebox_tv_nativeui_NativeBridge_nativeSwitchEpisode<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,

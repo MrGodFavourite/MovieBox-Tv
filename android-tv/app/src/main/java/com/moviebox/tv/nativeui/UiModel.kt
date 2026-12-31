@@ -69,7 +69,8 @@ data class Details(
     val error: String?,
     val id: String = "",
     val provider: String = "",
-    val subtitles: List<String> = emptyList()
+    val subtitles: List<String> = emptyList(),
+    val loadingMore: Boolean = false
 )
 
 @Immutable

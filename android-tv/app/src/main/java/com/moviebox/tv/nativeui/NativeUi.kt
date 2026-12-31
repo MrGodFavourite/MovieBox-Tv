@@ -524,6 +524,7 @@ class NativeUi(
                         message = res.details.error
                     )
                     details = DetailsCursor()
+                    pollStreamsIfLoading(seq)
                 } else {
                     state = state.copy(
                         loading = false,
@@ -545,6 +546,7 @@ class NativeUi(
             handler.post {
                 if (seq != reqSeq.get()) return@post
                 applyDetailsUpdate(res)
+                pollStreamsIfLoading(seq)
             }
         }
     }
@@ -560,6 +562,7 @@ class NativeUi(
             handler.post {
                 if (seq != reqSeq.get()) return@post
                 applyDetailsUpdate(res)
+                pollStreamsIfLoading(seq)
             }
         }
     }
@@ -573,8 +576,38 @@ class NativeUi(
             handler.post {
                 if (seq != reqSeq.get()) return@post
                 applyDetailsUpdate(res)
+                pollStreamsIfLoading(seq)
             }
         }
+    }
+
+    /** Adds streams from slower addons while the first ones are already playable. */
+    private fun pollStreamsIfLoading(seq: Long) {
+        if (state.details?.loadingMore != true) return
+        handler.postDelayed({
+            if (seq != reqSeq.get() || io.isShutdown) return@postDelayed
+            io.execute {
+                val res = NativeBridge.pollStreams()
+                handler.post {
+                    if (seq != reqSeq.get()) return@post
+                    val shown = state.details ?: return@post
+                    val next = res.details
+                    state = if (next != null) {
+                        // Only the stream fields change, so the cursor and filters stay put.
+                        state.copy(
+                            details = shown.copy(
+                                streams = next.streams,
+                                loadingMore = next.loadingMore,
+                                error = next.error
+                            )
+                        )
+                    } else {
+                        state.copy(details = shown.copy(loadingMore = false))
+                    }
+                    pollStreamsIfLoading(seq)
+                }
+            }
+        }, 700L)
     }
 
     private fun applyDetailsUpdate(res: NativeDetailsResponse) {

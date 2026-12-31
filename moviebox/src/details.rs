@@ -66,6 +66,7 @@ pub async fn fetch_streams(
     subject_id: &str,
     season: usize,
     episode: usize,
+    mut on_partial: impl FnMut(Vec<Release>),
 ) -> Result<(Vec<Release>, Vec<SubtitleOption>), String> {
     let provider = details.id.provider;
     let is_series = details.is_series();
@@ -128,7 +129,11 @@ pub async fn fetch_streams(
                 season,
                 episode,
                 is_series,
-                |_partial, _remaining, _statuses| {},
+                |partial, _remaining, _statuses| {
+                    if !partial.is_empty() {
+                        on_partial(partial);
+                    }
+                },
             )
             .await;
             if agg.releases.is_empty() {

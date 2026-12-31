@@ -1,6 +1,10 @@
 use super::*;
 
-pub(super) fn serialize_details_session(session: &CachedDetailsSession, stream_error: Option<String>) -> String {
+pub(super) fn serialize_details_session(
+    session: &CachedDetailsSession,
+    stream_error: Option<String>,
+    loading_more: bool,
+) -> String {
     let d = &session.details;
     let favorites = FavoritesManager::new();
     let stype = if d.is_series() { 2 } else { 1 };
@@ -97,6 +101,7 @@ pub(super) fn serialize_details_session(session: &CachedDetailsSession, stream_e
         "streamIndex": 0,
         "subtitles": subtitles,
         "fetching": false,
+        "loadingMore": loading_more,
         "error": stream_error,
     })
     .to_string()
@@ -208,9 +213,126 @@ pub(super) fn resume_point(
     (item.season, item.episode.max(1))
 }
 
+/// Adds newly found releases to the end, so indexes already on screen never move.
+fn append_new(shown: &mut Vec<Release>, found: &[Release]) {
+    for release in found {
+        let url = release.mirrors.first().map(|m| m.resolver_url.as_str());
+        let known = shown.iter().any(|r| {
+            r.filename == release.filename
+                && r.mirrors.first().map(|m| m.resolver_url.as_str()) == url
+        });
+        if !known {
+            shown.push(release.clone());
+        }
+    }
+}
+
+/// Starts an addon lookup in the background and returns once the first streams
+/// arrive (or the lookup ends), so one slow addon does not hold up the rest.
+fn start_addon_streams(
+    bridge: &'static BridgeRuntime,
+    ticket: u64,
+    subject_id: String,
+    details: MediaDetails,
+    season: usize,
+    episode: usize,
+) -> (Vec<Release>, Option<String>, bool) {
+    let progress = Arc::new(Mutex::new(StreamProgress::default()));
+    let (first_tx, first_rx) = tokio::sync::oneshot::channel::<()>();
+    let shared = Arc::clone(&progress);
+    let task = bridge.runtime.spawn(async move {
+        let mut first_tx = Some(first_tx);
+        let result = moviebox_tui::details::fetch_streams(
+            &bridge.service,
+            &details,
+            &subject_id,
+            season,
+            episode,
+            |partial| {
+                if let Ok(mut p) = shared.lock() {
+                    append_new(&mut p.releases, &partial);
+                }
+                if let Some(tx) = first_tx.take() {
+                    let _ = tx.send(());
+                }
+            },
+        )
+        .await;
+        if let Ok(mut p) = shared.lock() {
+            match result {
+                Ok((releases, _)) => append_new(&mut p.releases, &releases),
+                Err(err) => {
+                    log_failure(&err);
+                    p.error = Some(err);
+                }
+            }
+            p.done = true;
+        }
+        if let Some(tx) = first_tx.take() {
+            let _ = tx.send(());
+        }
+    });
+
+    let _ = bridge.runtime.block_on(first_rx);
+    let (releases, error, done) = match progress.lock() {
+        Ok(p) => (p.releases.clone(), p.error.clone(), p.done),
+        Err(_) => (Vec::new(), Some("Stream lookup failed.".to_string()), true),
+    };
+
+    if let Ok(mut pending) = bridge.pending_streams.lock() {
+        if bridge.details_seq.load(Ordering::SeqCst) != ticket {
+            task.abort();
+        } else if !done {
+            if let Some(old) = pending.replace(PendingStreams {
+                ticket,
+                progress,
+                task,
+            }) {
+                old.task.abort();
+            }
+        }
+    }
+    (releases, error, !done)
+}
+
+/// Returns the open title with every stream found since the last call.
+pub(super) fn execute_poll_streams_json() -> String {
+    let bridge = match bridge() {
+        Ok(b) => b,
+        Err(err) => return error_json(err),
+    };
+    let Ok(mut pending) = bridge.pending_streams.lock() else {
+        return error_json("Stream lock poisoned");
+    };
+    let Some(current) = pending.as_ref() else {
+        return error_json("No stream lookup is running.");
+    };
+    if current.ticket != bridge.details_seq.load(Ordering::SeqCst) {
+        return error_json("Stream lookup is out of date.");
+    }
+    let (found, error, done) = match current.progress.lock() {
+        Ok(p) => (p.releases.clone(), p.error.clone(), p.done),
+        Err(_) => return error_json("Stream lock poisoned"),
+    };
+    let out = {
+        let Ok(mut guard) = bridge.last_details.lock() else {
+            return error_json("Details lock poisoned");
+        };
+        let Some(session) = guard.as_mut() else {
+            return error_json("No active title loaded.");
+        };
+        append_new(&mut session.streams, &found);
+        serialize_details_session(session, error, !done)
+    };
+    if done {
+        *pending = None;
+    }
+    out
+}
+
 /// Fetches streams and saves the session, unless a newer request has started since `ticket`.
 pub(super) fn load_session(
-    bridge: &BridgeRuntime,
+    bridge: &'static BridgeRuntime,
     ticket: u64,
     provider: ProviderKind,
     subject_id: String,
@@ -218,22 +340,40 @@ pub(super) fn load_session(
     season: usize,
     episode: usize,
 ) -> String {
-    let (streams, subtitles, stream_err) = match bridge.runtime.block_on(
-        moviebox_tui::details::fetch_streams(
+    // A newer title or episode replaces any lookup still running.
+    if let Ok(mut pending) = bridge.pending_streams.lock()
+        && pending.as_ref().is_some_and(|p| p.ticket < ticket)
+        && let Some(old) = pending.take()
+    {
+        old.task.abort();
+    }
+
+    let (streams, subtitles, stream_err, loading_more) = if provider == ProviderKind::Addons {
+        let (streams, err, more) = start_addon_streams(
+            bridge,
+            ticket,
+            subject_id.clone(),
+            details.clone(),
+            season,
+            episode,
+        );
+        (streams, Vec::new(), err, more)
+    } else {
+        match bridge.runtime.block_on(moviebox_tui::details::fetch_streams(
             &bridge.service,
             &details,
             &subject_id,
             season,
             episode,
-        ),
-    ) {
-        Ok((s, subs)) => (s, subs, None),
-        Err(err) => (Vec::new(), Vec::new(), Some(err)),
+            |_| {},
+        )) {
+            Ok((s, subs)) => (s, subs, None, false),
+            Err(err) => {
+                log_failure(&err);
+                (Vec::new(), Vec::new(), Some(err), false)
+            }
+        }
     };
-
-    if let Some(err) = &stream_err {
-        log_failure(err);
-    }
 
     let session = CachedDetailsSession {
         provider,
@@ -244,7 +384,7 @@ pub(super) fn load_session(
         streams,
         subtitles,
     };
-    let out = serialize_details_session(&session, stream_err);
+    let out = serialize_details_session(&session, stream_err, loading_more);
     if let Ok(mut guard) = bridge.last_details.lock()
         && bridge.details_seq.load(Ordering::SeqCst) == ticket
     {

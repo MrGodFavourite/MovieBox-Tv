@@ -395,6 +395,29 @@ class DialogManager(
             )
         }
 
+        if (isTvDevice) {
+            // OK on the text box opens the system keyboard, which phone-remote keyboards type into.
+            input.setOnClickListener { showSoftKeyboard(input) }
+            // A wireless keyboard can type while the focus is still on the on-screen keys.
+            dlg.setOnKeyListener { _, keyCode, event ->
+                val char = event.unicodeChar
+                val printable = char != 0 && !Character.isISOControl(char)
+                val delete = keyCode == KeyEvent.KEYCODE_DEL
+                if (input.hasFocus() || event.action != KeyEvent.ACTION_DOWN || !(printable || delete)) {
+                    false
+                } else {
+                    input.requestFocus()
+                    input.setSelection(input.text.length)
+                    if (printable) {
+                        input.append(String(Character.toChars(char)))
+                    } else if (input.text.isNotEmpty()) {
+                        input.text.delete(input.text.length - 1, input.text.length)
+                    }
+                    true
+                }
+            }
+        }
+
         dlg.setContentView(outer)
         dlg.setOnDismissListener {
             tvInputDialog = null

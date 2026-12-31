@@ -292,6 +292,15 @@ object NativeBridge {
         }
     }
 
+    fun pollStreams(): NativeDetailsResponse {
+        if (!ensureLoaded()) return NativeDetailsResponse(error = "Native bridge unavailable.")
+        return try {
+            parseDetailsResponse(nativePollStreams())
+        } catch (t: Throwable) {
+            NativeDetailsResponse(error = t.message ?: "Failed to load streams.")
+        }
+    }
+
     fun switchLanguage(languageIndex: Int): NativeDetailsResponse {
         if (!ensureLoaded()) return NativeDetailsResponse(error = "Native bridge unavailable.")
         return try {
@@ -589,7 +598,8 @@ object NativeBridge {
                 error = d.text("error"),
                 id = d.optString("id"),
                 provider = d.optString("provider"),
-                subtitles = d.strings("subtitles")
+                subtitles = d.strings("subtitles"),
+                loadingMore = d.optBoolean("loadingMore")
             )
         )
     }
@@ -657,6 +667,9 @@ object NativeBridge {
         episode: Int,
         forceRefresh: Boolean
     ): String
+
+    @JvmStatic
+    private external fun nativePollStreams(): String
 
     @JvmStatic
     private external fun nativeSwitchEpisode(season: Int, episode: Int): String

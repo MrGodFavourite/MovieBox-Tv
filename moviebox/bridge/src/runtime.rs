@@ -10,6 +10,20 @@ pub(super) struct CachedDetailsSession {
     pub(super) subtitles: Vec<SubtitleOption>,
 }
 
+/// What a background addon lookup has found so far.
+#[derive(Default)]
+pub(super) struct StreamProgress {
+    pub(super) releases: Vec<Release>,
+    pub(super) error: Option<String>,
+    pub(super) done: bool,
+}
+
+pub(super) struct PendingStreams {
+    pub(super) ticket: u64,
+    pub(super) progress: Arc<Mutex<StreamProgress>>,
+    pub(super) task: tokio::task::JoinHandle<()>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum DownloadStateKind {
     Running,
@@ -33,6 +47,7 @@ pub(super) struct BridgeRuntime {
     pub(super) active_download: Mutex<Option<ActiveDownload>>,
     /// Only the newest details request may replace `last_details`.
     pub(super) details_seq: AtomicU64,
+    pub(super) pending_streams: Mutex<Option<PendingStreams>>,
     /// Bumped by every play and stop, so a late resolve cannot touch a newer one.
     pub(super) play_seq: AtomicU64,
     pub(super) last_stop: AtomicU64,
@@ -120,6 +135,7 @@ pub(super) fn get_or_init_bridge(
             last_details: Mutex::new(None),
             active_download: Mutex::new(None),
             details_seq: AtomicU64::new(0),
+            pending_streams: Mutex::new(None),
             play_seq: AtomicU64::new(0),
             last_stop: AtomicU64::new(0),
         })

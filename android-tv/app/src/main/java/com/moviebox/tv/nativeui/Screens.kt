@@ -456,6 +456,8 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
         val header = when {
             d.streams.isNotEmpty() && cursor.filter.active ->
                 "STREAM SELECTOR — ${visibleStreams.size} OF ${d.streams.size} SOURCES"
+            d.streams.isNotEmpty() && d.loadingMore ->
+                "STREAM SELECTOR — ${d.streams.size} SOURCES, LOADING MORE…"
             d.streams.isNotEmpty() -> "STREAM SELECTOR — ${d.streams.size} SOURCES AVAILABLE"
             d.fetching -> "STREAM SELECTOR — LOADING SOURCES…"
             else -> d.error ?: "STREAM SELECTOR — NO SOURCES YET"

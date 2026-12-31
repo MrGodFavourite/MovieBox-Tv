@@ -54,6 +54,7 @@ data class NativePlaybackResponse(
     val season: Int = 0,
     val episode: Int = 0,
     val coverUrl: String = "",
+    val resumeSecs: Long = 0L,
     val error: String? = null
 )
 
@@ -343,7 +344,8 @@ object NativeBridge {
                 series = root.optBoolean("series"),
                 season = root.optInt("season"),
                 episode = root.optInt("episode"),
-                coverUrl = root.optString("coverUrl")
+                coverUrl = root.optString("coverUrl"),
+                resumeSecs = root.optLong("resumeSecs")
             )
         } catch (t: Throwable) {
             NativePlaybackResponse(ok = false, error = t.message ?: "Failed to resolve stream.")

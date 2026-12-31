@@ -126,6 +126,13 @@ pub(super) fn execute_resolve_playback_json(stream_index: usize, subtitle_index:
     let mut item = WatchHistoryItem::from_details(provider.cache_key(), &details, season, episode);
     item.subject_id = subject_id.clone();
     item.stream_filename = Some(release.filename.clone());
+    // Read the saved position before record_start rewrites the entry.
+    let resume_secs = history
+        .recent
+        .iter()
+        .find(|i| HistoryManager::is_same_show(i, &item))
+        .filter(|i| i.season == season && i.episode == episode && !i.completed)
+        .map_or(0, |i| i.progress_seconds);
     history.record_start(&item, 0);
 
     let header_pairs: Vec<[String; 2]> = final_headers
@@ -146,6 +153,7 @@ pub(super) fn execute_resolve_playback_json(stream_index: usize, subtitle_index:
         "season": season,
         "episode": episode,
         "coverUrl": details.poster_url,
+        "resumeSecs": resume_secs,
     })
     .to_string()
 }

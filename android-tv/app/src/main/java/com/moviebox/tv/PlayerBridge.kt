@@ -7,10 +7,12 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.moviebox.tv.nativeui.NativeBridge
 import com.moviebox.tv.nativeui.NativePlaybackResponse
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ExecutorService
 
@@ -41,6 +43,7 @@ class PlayerBridge(
             return
         }
         activePlayback = playback
+        saveSession(playback)
         val headers = buildList {
             addAll(playback.headers)
             if (!playback.subtitleUrl.isNullOrBlank()) {
@@ -142,9 +145,46 @@ class PlayerBridge(
         }
     }
 
+    /** VLC reads "position" as a Long; MX Player, Just Player and mpv read an Int. Both are ms. */
+    private fun addResumePosition(intent: Intent) {
+        val ms = (activePlayback?.resumeSecs ?: 0L) * 1000L
+        if (ms <= 0L) return
+        if (intent.`package`?.startsWith("org.videolan") == true) {
+            intent.putExtra("position", ms)
+            intent.putExtra("from_start", false)
+        } else {
+            intent.putExtra("position", ms.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        }
+    }
+
+    /** Kept on disk so the result can still be saved if Android recreates the app. */
+    private fun saveSession(p: NativePlaybackResponse) {
+        val json = JSONObject()
+            .put("provider", p.provider).put("subjectId", p.subjectId)
+            .put("title", p.title).put("year", p.year).put("series", p.series)
+            .put("season", p.season).put("episode", p.episode).put("coverUrl", p.coverUrl)
+        prefs.edit().putString("play_session", json.toString()).apply()
+    }
+
+    private fun savedSession(): NativePlaybackResponse? = runCatching {
+        val o = JSONObject(prefs.getString("play_session", null)!!)
+        NativePlaybackResponse(
+            ok = true,
+            provider = o.getString("provider"),
+            subjectId = o.getString("subjectId"),
+            title = o.getString("title"),
+            year = o.getString("year"),
+            series = o.getBoolean("series"),
+            season = o.getInt("season"),
+            episode = o.getInt("episode"),
+            coverUrl = o.getString("coverUrl")
+        )
+    }.getOrNull()
+
     @Suppress("DEPRECATION")
     private fun launchPlayer(intent: Intent): Boolean {
         lastLaunchAtMs = System.currentTimeMillis()
+        addResumePosition(intent)
         startKeepAlive()
         return try {
             activity.startActivityForResult(intent, REQ_PLAY)
@@ -162,7 +202,7 @@ class PlayerBridge(
         if (genuinelyReturned) {
             stopKeepAlive()
         }
-        val meta = activePlayback
+        val meta = activePlayback ?: savedSession()
         if (genuinelyReturned) {
             activePlayback = null
         }
@@ -180,11 +220,14 @@ class PlayerBridge(
         }
         val pos = num("position", "extra_position")
         val dur = num("duration", "extra_duration")
-        if (pos < 0) {
+        // MX-style players send no position when the video finishes.
+        val finished = data.getStringExtra("end_by") == "playback_completion"
+        Log.i("PlayerBridge", "result pos=$pos dur=$dur finished=$finished")
+        if (pos < 0 && !finished) {
             if (genuinelyReturned) stopNativePlaybackAsync()
             return
         }
-        val done = data.getStringExtra("end_by") == "playback_completion" ||
+        val done = finished ||
             (dur > 0 && pos >= dur * 0.9)
 
         if (!ioExecutor.isShutdown) {
@@ -198,7 +241,7 @@ class PlayerBridge(
                     season = meta.season,
                     episode = meta.episode,
                     coverUrl = meta.coverUrl,
-                    progressSecs = pos / 1000L,
+                    progressSecs = pos.coerceAtLeast(0L) / 1000L,
                     durationSecs = if (dur > 0) dur / 1000L else 0L,
                     completed = done
                 )

@@ -52,7 +52,8 @@ class DialogManager(
     private val send: (String) -> Unit,
     private val onPickPlayer: () -> Unit,
     private val onDownloadDirChanged: (String?) -> Unit,
-    private val onOpenLiveTv: () -> Unit,
+    private val onOpenIptv: () -> Unit,
+    private val onOpenAnyFilm: () -> Unit,
     private val onCheckUpdates: () -> Unit,
     private val onRunSelfTest: () -> Unit,
     private val onExportDiagnostics: () -> Unit,
@@ -816,16 +817,16 @@ class DialogManager(
         addAction(MenuIcons.Kind.FAVORITE, "Favorite / Unfavorite") { sendShortcut("f") }
         addAction(MenuIcons.Kind.DOWNLOAD, "Download") { sendShortcut("d") }
         addAction(MenuIcons.Kind.HISTORY, "Watch History") { send("/history\r") }
-        addAction(MenuIcons.Kind.LIVE_TV, "Live TV") { onOpenLiveTv() }
+        addAction(MenuIcons.Kind.LIVE_TV, "IPTV") { onOpenIptv() }
+        addAction(MenuIcons.Kind.LIVE_TV, "AnyFilm TV") { onOpenAnyFilm() }
         addAction(MenuIcons.Kind.ADDONS, "Addons & Sources") { send("/config\r") }
         addAction(MenuIcons.Kind.SETTINGS, "Settings") { send("/settings\r") }
 
-        addDivider("TOOLS & IPTV")
+        addDivider("TOOLS")
         addAction(MenuIcons.Kind.FAVORITE, "Favorites") { send("/favorites\r") }
         addAction(MenuIcons.Kind.FILTER, "Cycle stream badge filter") { sendShortcut("b") }
         addAction(MenuIcons.Kind.PHONE, "Addons from phone (Web)") { showPhoneAddonWebDialog() }
         addAction(MenuIcons.Kind.BROWSE, "Movies & Shows (Streaming Mode)") { send("/stream\r") }
-        addAction(MenuIcons.Kind.LIVE_TV, "Live TV (IPTV / M3U)") { send("/list\r") }
 
         addDivider("APP")
         addAction(MenuIcons.Kind.PLAYER, "Default video player") { onPickPlayer() }

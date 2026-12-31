@@ -108,7 +108,8 @@ class MainActivity : ComponentActivity() {
             onDownloadDirChanged = { dir ->
                 ioExecutor.execute { NativeBridge.settingsAction("set_download_dir", dir.orEmpty()) }
             },
-            onOpenLiveTv = ::openLiveTv,
+            onOpenIptv = { openLiveTv(LiveTvActivity.SECTION_IPTV) },
+            onOpenAnyFilm = { openLiveTv(LiveTvActivity.SECTION_ANYFILM) },
             onCheckUpdates = { updater.checkForUpdates(manual = true) },
             onRunSelfTest = ::runMovieBoxSelfTest,
             onExportDiagnostics = ::exportDiagnostics,
@@ -123,7 +124,7 @@ class MainActivity : ComponentActivity() {
             io = uiExecutor,
             onReady = ::hideSplash,
             onPlay = { playback -> player.play(playback) },
-            onLiveTv = ::openLiveTv,
+            onLiveTv = { openLiveTv() },
             onOpenMenuDrawer = { dialogs.showMenu() },
             onPickPlayer = { player.pickPlayer(null) },
             onPickDownloadFolder = { dialogs.showDownloadFolderPicker() },
@@ -208,8 +209,10 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun openLiveTv() {
-        startActivity(Intent(this, LiveTvActivity::class.java))
+    private fun openLiveTv(section: String? = null) {
+        startActivity(
+            Intent(this, LiveTvActivity::class.java).putExtra(LiveTvActivity.EXTRA_SECTION, section)
+        )
     }
 
     private fun hasStorage(): Boolean =

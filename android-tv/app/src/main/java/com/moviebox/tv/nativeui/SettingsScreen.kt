@@ -48,39 +48,57 @@ fun SettingsScreen(ui: NativeUi, cursor: SettingsCursor) {
     val inContent = !cursor.inRail && cursor.header < 0
 
     Column(Modifier.fillMaxSize().background(Color.Black)) {
-        TopNavBar(active = 3, highlighted = cursor.header)
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            Column(Modifier.width(250.dp).fillMaxHeight().background(RailFill).padding(12.dp)) {
-                SETTINGS_SECTIONS.forEachIndexed { i, label ->
-                    val active = i == cursor.section
-                    val tint = if (active) Color.White else DimText
-                    val shape = RoundedCornerShape(10.dp)
-                    Row(
-                        Modifier.padding(bottom = 6.dp).fillMaxWidth().height(50.dp).clip(shape)
-                            .background(if (active) Color(0xFF161B24) else Color.Transparent)
-                            .border(1.5.dp, if (cursor.inRail && cursor.header < 0 && active) Accent else Color.Transparent, shape),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(3.dp, 28.dp).background(if (active) Accent else Color.Transparent))
-                        Spacer(Modifier.width(13.dp))
-                        SectionIcon(i, tint)
-                        Spacer(Modifier.width(12.dp))
-                        Text(label, color = tint, fontSize = 15.sp, maxLines = 1,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
-                    }
-                }
-            }
+            LeftNavSidebar(active = 3, highlighted = cursor.header)
             Box(Modifier.width(1.dp).fillMaxHeight().background(Divide))
-            Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 36.dp, vertical = 16.dp)) {
-                LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    itemsIndexed(rows) { i, row -> SettingCard(row, inContent && i == cursor.row) }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Row(
+                    Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Settings \u2022 ${SETTINGS_SECTIONS[cursor.section]}",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
-                rows.getOrNull(cursor.row)?.let {
-                    Text(it.hint, color = DimText, fontSize = 12.sp,
-                        modifier = Modifier.align(Alignment.End).padding(top = 8.dp).clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF12141A))
-                            .border(1.dp, Color(0xFF242833), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Divide))
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(Modifier.width(210.dp).fillMaxHeight().background(RailFill).padding(10.dp)) {
+                        SETTINGS_SECTIONS.forEachIndexed { i, label ->
+                            val active = i == cursor.section
+                            val tint = if (active) Color.White else DimText
+                            val shape = RoundedCornerShape(10.dp)
+                            Row(
+                                Modifier.padding(bottom = 6.dp).fillMaxWidth().height(48.dp).clip(shape)
+                                    .background(if (active) Color(0xFF161B24) else Color.Transparent)
+                                    .border(1.5.dp, if (cursor.inRail && cursor.header < 0 && active) Accent else Color.Transparent, shape),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.size(3.dp, 26.dp).background(if (active) Accent else Color.Transparent))
+                                Spacer(Modifier.width(12.dp))
+                                SectionIcon(i, tint)
+                                Spacer(Modifier.width(10.dp))
+                                Text(label, color = tint, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                            }
+                        }
+                    }
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Divide))
+                    Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 16.dp)) {
+                        LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            itemsIndexed(rows) { i, row -> SettingCard(row, inContent && i == cursor.row) }
+                        }
+                        rows.getOrNull(cursor.row)?.let {
+                            Text(it.hint, color = DimText, fontSize = 12.sp,
+                                modifier = Modifier.align(Alignment.End).padding(top = 8.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF12141A))
+                                    .border(1.dp, Color(0xFF242833), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 14.dp, vertical = 8.dp))
+                        }
+                    }
                 }
             }
         }

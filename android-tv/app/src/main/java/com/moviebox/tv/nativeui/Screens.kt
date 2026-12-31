@@ -60,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -241,67 +242,119 @@ private fun Poster(source: String?, width: Int, height: Int, modifier: Modifier 
 @Composable
 private fun HomeScreen(ui: NativeUi, state: UiState) {
     val home = state.home ?: return
-    val rows = remember(home, state.showHistory, state.liveFavorites) {
-        homeRows(home, state.showHistory, state.liveFavorites)
+    val rows = remember(home, state.showHistory, state.showFavorites, state.showLiveFavoritesOnHome, state.liveFavorites) {
+        homeRows(home, state.showHistory, state.showFavorites, state.showLiveFavoritesOnHome, state.liveFavorites)
     }
     val cursor = ui.home
     val row = cursor.row.coerceAtMost(rows.size - 1)
+    val inSidebar = row < 0 || rows.isEmpty()
+    val favoritesView = home.query.equals("/favorites", ignoreCase = true)
+    val activeNav = if (favoritesView) 2 else 0
 
-    Text("MOVIEBOX", color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.at(130, 140))
-    Box(Modifier.at(390, 146).size(14.dp).clip(RoundedCornerShape(7.dp)).background(Cyan))
-
-    val searchFocused = row == -1 && cursor.top == 0
-    Row(
-        Modifier.at(791, 134).size(625.dp, 73.dp)
-            .panel(37, Color(0xFF17171B), if (searchFocused) Cyan else Line, if (searchFocused) 5 else 2)
-            .padding(start = 28.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(Icons.Outlined.Search, null, tint = Grey, modifier = Modifier.size(34.dp))
-        Spacer(Modifier.width(16.dp))
-        Text(home.query.ifEmpty { "Search movies, series & anime..." }, color = Grey, fontSize = 29.sp, maxLines = 1)
-    }
-
-    Row(
-        Modifier.at(1735, 134).size(711.dp, 73.dp).panel(37, Color(0xFF17171B)).padding(6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        listOf(state.provider, "Live TV", "Favorites", "Settings").forEachIndexed { i, label ->
-            val focused = row == -1 && cursor.top == i + 1
-            Box(
-                Modifier.fillMaxHeight().width(if (i == 0) 184.dp else 166.dp)
-                    .clip(RoundedCornerShape(32.dp))
-                    .background(if (i == 0 || focused) Color(0xFF2C2C33) else Color.Transparent)
-                    .border(4.dp, if (focused) Cyan else Color.Transparent, RoundedCornerShape(32.dp)),
-                contentAlignment = Alignment.Center
+    // Left navigation sidebar (matches Live TV / Settings rail).
+    Column(Modifier.at(0, 0).size(510.dp, 1328.dp).background(RailFill)) {
+        Row(
+            Modifier.fillMaxWidth().height(160.dp).padding(horizontal = 48.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "MOVIEBOX",
+                color = Color.White,
+                fontSize = 44.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.sp
+            )
+            Spacer(Modifier.width(18.dp))
+            Box(Modifier.size(16.dp).clip(RoundedCornerShape(8.dp)).background(Accent))
+        }
+        Box(Modifier.fillMaxWidth().height(2.dp).background(Divide))
+        Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp)) {
+            val searchFocused = inSidebar && cursor.top == 0
+            Row(
+                Modifier.fillMaxWidth().height(102.dp)
+                    .panel(51, Color(0xFF12141A), if (searchFocused) Cyan else Color(0xFF2A2F3B), if (searchFocused) 5 else 2)
+                    .padding(horizontal = 32.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(label, color = if (i == 0 || focused) Color.White else Grey, fontSize = 29.sp, maxLines = 1)
+                Icon(Icons.Outlined.Search, null, tint = if (searchFocused) Color.White else Grey, modifier = Modifier.size(40.dp))
+                Spacer(Modifier.width(20.dp))
+                Text(
+                    home.query.takeUnless { it.isEmpty() || favoritesView } ?: "Search",
+                    color = if (searchFocused) Color.White else Grey,
+                    fontSize = 33.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.height(36.dp))
+            val navItems = listOf(
+                state.provider to AppIcons.Movie,
+                "Live TV" to AppIcons.Tv,
+                "Favorites" to AppIcons.StarOutline,
+                "Settings" to Icons.Outlined.Settings
+            )
+            navItems.forEachIndexed { i, (label, navIcon) ->
+                val selected = i == activeNav
+                val focused = inSidebar && cursor.top == i + 1
+                val itemShape = RoundedCornerShape(26.dp)
+                Row(
+                    Modifier.padding(bottom = 16.dp).fillMaxWidth().height(110.dp)
+                        .clip(itemShape)
+                        .background(if (selected) Color(0xFF142130) else if (focused) Color(0xFF121720) else Color.Transparent)
+                        .border(4.dp, if (focused) Cyan else Color.Transparent, itemShape),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(8.dp, 58.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (selected) Accent else Color.Transparent)
+                    )
+                    Spacer(Modifier.width(26.dp))
+                    Icon(
+                        navIcon,
+                        null,
+                        tint = if (selected) Accent else if (focused) Color.White else Grey,
+                        modifier = Modifier.size(46.dp)
+                    )
+                    Spacer(Modifier.width(26.dp))
+                    Text(
+                        label,
+                        color = if (selected || focused) Color.White else Grey,
+                        fontSize = 34.sp,
+                        fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
+    Box(Modifier.at(510, 0).size(2.dp, 1328.dp).background(Divide))
 
-    if (rows.isEmpty()) {
-        Text(
-            home.error ?: if (state.loading) "Loading…" else "Search for a movie or series to start.",
-            color = Grey, fontSize = 34.sp, modifier = Modifier.at(130, 300)
-        )
-    }
-    val first = row.coerceAtLeast(0)
-    // Short slide when moving between rows. It only moves a layer, so nothing is composed twice.
-    val previous = remember { intArrayOf(first) }
-    val slide = remember(first) {
-        Animatable((first - previous[0]).coerceIn(-1, 1).toFloat()).also { previous[0] = first }
-    }
-    LaunchedEffect(slide) { slide.animateTo(0f, tween(180)) }
-    Box(Modifier.fillMaxSize().graphicsLayer { translationY = slide.value * 60.dp.toPx() }) {
-        // Keyed by row kind so each row keeps its own scroll position when rows shift.
-        rows.getOrNull(first)?.let { key(it.kind) { CardRow(it, 279, cursor.cols[it.kind] ?: 0, row == first) } }
-        rows.getOrNull(first + 1)?.let { key(it.kind) { CardRow(it, 925, cursor.cols[it.kind] ?: 0, row == first + 1) } }
+    Box(Modifier.at(512, 0).size(2064.dp, 1328.dp).clipToBounds()) {
+        if (rows.isEmpty()) {
+            Text(
+                home.error ?: if (state.loading) "Loading…" else "Search for a movie or series to start.",
+                color = Grey, fontSize = 34.sp, modifier = Modifier.at(64, 180)
+            )
+        }
+        val first = row.coerceAtLeast(0)
+        // Short slide when moving between rows. It only moves a layer, so nothing is composed twice.
+        val previous = remember { intArrayOf(first) }
+        val slide = remember(first) {
+            Animatable((first - previous[0]).coerceIn(-1, 1).toFloat()).also { previous[0] = first }
+        }
+        LaunchedEffect(slide) { slide.animateTo(0f, tween(180)) }
+        Box(Modifier.fillMaxSize().graphicsLayer { translationY = slide.value * 60.dp.toPx() }) {
+            // Keyed by row kind so each row keeps its own scroll position when rows shift.
+            rows.getOrNull(first)?.let { key(it.kind) { CardRow(it, 54, cursor.cols[it.kind] ?: 0, !inSidebar && row == first) } }
+            rows.getOrNull(first + 1)?.let { key(it.kind) { CardRow(it, 682, cursor.cols[it.kind] ?: 0, !inSidebar && row == first + 1) } }
+        }
     }
 
-    val active = rows.getOrNull(row)
+    val active = if (inSidebar) null else rows.getOrNull(row)
     val card = active?.cards?.getOrNull((cursor.cols[active.kind] ?: 0).coerceAtMost(active.cards.size - 1))
+    Box(Modifier.at(0, 1326).size(2576.dp, 2.dp).background(Divide))
     Row(
         Modifier.at(0, 1328).size(2576.dp, 121.dp).background(Color(0xFF121216)).padding(start = 68.dp, end = 68.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -341,64 +394,100 @@ private fun Hint(key: String, label: String) {
 private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
     val index = selected.coerceIn(0, data.cards.size - 1)
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (index - 1).coerceAtLeast(0))
-    // Cards have a fixed width, so scroll by the exact distance with one eased curve.
-    val step = with(LocalDensity.current) { 344.dp.roundToPx() + 50.dp.roundToPx() }
-    LaunchedEffect(data.kind, index) {
-        val target = (index - 1).coerceAtLeast(0) * step
-        val current = list.firstVisibleItemIndex * step + list.firstVisibleItemScrollOffset
+    val density = LocalDensity.current
+    val spacingPx = with(density) { 46.dp.roundToPx() }
+    val posterWidthPx = with(density) { 344.dp.roundToPx() }
+    val liveWidthPx = with(density) { 420.dp.roundToPx() }
+    fun itemOffsetPx(upto: Int): Int {
+        var total = 0
+        val limit = upto.coerceIn(0, data.cards.size)
+        for (idx in 0 until limit) {
+            total += (if (data.cards[idx].provider == LIVE_TV_CARD) liveWidthPx else posterWidthPx) + spacingPx
+        }
+        return total
+    }
+    LaunchedEffect(data.kind, index, data.cards.size) {
+        val target = itemOffsetPx((index - 1).coerceAtLeast(0))
+        val current = itemOffsetPx(list.firstVisibleItemIndex) + list.firstVisibleItemScrollOffset
         list.animateScrollBy((target - current).toFloat(), tween(180, easing = LinearOutSlowInEasing))
     }
     Text(data.title, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.SemiBold,
-        maxLines = 1, modifier = Modifier.at(130, y))
+        maxLines = 1, modifier = Modifier.at(64, y))
+    val allLive = data.cards.all { it.provider == LIVE_TV_CARD }
     LazyRow(
         state = list,
-        modifier = Modifier.at(0, y + 58).size(2576.dp, 548.dp),
-        contentPadding = PaddingValues(horizontal = 130.dp, vertical = 26.dp),
-        horizontalArrangement = Arrangement.spacedBy(50.dp)
+        modifier = Modifier.at(0, y + 54).size(2064.dp, if (allLive) 364.dp else 548.dp),
+        contentPadding = PaddingValues(horizontal = 64.dp, vertical = 26.dp),
+        horizontalArrangement = Arrangement.spacedBy(46.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         itemsIndexed(data.cards, key = { i, card -> "${data.kind.id}:$i:${card.title}:${card.year}" }) { i, card ->
             val on = focused && i == index
             val shape = RoundedCornerShape(22.dp)
-            val zoom = animateFloatAsState(if (on) 1.08f else 1f, tween(140), label = "zoom")
-            Box(
-                Modifier.size(344.dp, 492.dp)
-                    // Read inside the layer block so each frame redraws without recomposing.
-                    .graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }
-                    .clip(shape)
-                    .border(if (on) 6.dp else 2.dp, if (on) Cyan else Line, shape)
-                    .padding(2.dp)
-            ) {
-                val live = card.provider == LIVE_TV_CARD
-                if (live) {
-                    // Channel logos are wide and transparent, so fit them instead of cropping.
-                    Column(
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).background(Color(0xFF16161C))
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        ChannelLogoImage(card.image, card.title, Modifier.fillMaxWidth().height(220.dp))
-                        Spacer(Modifier.height(30.dp))
-                        Text(card.title, color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    Badge("LIVE", Modifier.align(Alignment.TopStart).padding(16.dp))
-                } else {
-                    Poster(card.image, 344, 492, Modifier.clip(RoundedCornerShape(18.dp)))
-                }
-                if (!live && card.image == null) {
-                    Text(card.title, color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.Center).padding(20.dp))
-                }
-                if (on) card.rating?.let {
-                    Badge("★ $it", Modifier.align(Alignment.TopEnd).padding(16.dp))
-                }
-                card.progress?.let { p ->
+            val zoom = animateFloatAsState(if (on) 1.06f else 1f, tween(140), label = "zoom")
+            val live = card.provider == LIVE_TV_CARD
+            if (live) {
+                // Match Live TV channel cards (1.75:1 landscape tile + channel name below).
+                Column(
+                    modifier = Modifier.width(420.dp)
+                        .graphicsLayer { scaleX = zoom.value; scaleY = zoom.value },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Box(
-                        Modifier.align(Alignment.BottomCenter).padding(start = 22.dp, end = 22.dp, bottom = 22.dp)
-                            .fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x66FFFFFF))
+                        Modifier.size(420.dp, 240.dp)
+                            .clip(shape)
+                            .background(if (on) Color(0xFF181C24) else Color(0xFF16161C))
+                            .border(if (on) 6.dp else 2.dp, if (on) Cyan else Color(0xFF262A34), shape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth((p / 100f).coerceIn(0f, 1f)).background(Color(0xFFE5E5E5)))
+                        if (!card.image.isNullOrBlank()) {
+                            ChannelLogoImage(
+                                logoUrl = card.image,
+                                contentDescription = card.title,
+                                modifier = Modifier.fillMaxSize().padding(34.dp),
+                                placeholderColor = Color.Transparent
+                            )
+                        } else {
+                            Icon(AppIcons.Tv, null, Modifier.size(72.dp), tint = Grey)
+                        }
+                        Badge("LIVE", Modifier.align(Alignment.TopEnd).padding(14.dp))
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        card.title,
+                        color = if (on) Color.White else Color(0xFFD1D5DB),
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else {
+                Box(
+                    Modifier.size(344.dp, 492.dp)
+                        // Read inside the layer block so each frame redraws without recomposing.
+                        .graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }
+                        .clip(shape)
+                        .border(if (on) 6.dp else 2.dp, if (on) Cyan else Line, shape)
+                        .padding(2.dp)
+                ) {
+                    Poster(card.image, 344, 492, Modifier.clip(RoundedCornerShape(18.dp)))
+                    if (card.image == null) {
+                        Text(card.title, color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.align(Alignment.Center).padding(20.dp))
+                    }
+                    if (on) card.rating?.let {
+                        Badge("★ $it", Modifier.align(Alignment.TopEnd).padding(16.dp))
+                    }
+                    card.progress?.let { p ->
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).padding(start = 22.dp, end = 22.dp, bottom = 22.dp)
+                                .fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x66FFFFFF))
+                        ) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth((p / 100f).coerceIn(0f, 1f)).background(Color(0xFFE5E5E5)))
+                        }
                     }
                 }
             }

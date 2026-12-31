@@ -131,7 +131,7 @@ class MainActivity : ComponentActivity() {
                     Intent(this, LiveTvActivity::class.java).putExtra(LiveTvActivity.EXTRA_FAVORITE_KEY, key)
                 )
             },
-            onOpenMenuDrawer = { dialogs.showMenu() },
+            onOpenMenuDrawer = { dialogs.showMenu(if (::nativeUi.isInitialized) nativeUi.focusedTitle() else null) },
             onPickPlayer = { player.pickPlayer(null) },
             onPickDownloadFolder = { dialogs.showDownloadFolderPicker() },
             onOpenAddonInstaller = { dialogs.showPhoneAddonInstaller() },
@@ -250,6 +250,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (!::nativeUi.isInitialized) return
         when (intent.getStringExtra("open")) {
+            "search" -> nativeUi.openSearch()
             "settings" -> nativeUi.openSettings()
             "favorites" -> nativeUi.openFavorites()
         }

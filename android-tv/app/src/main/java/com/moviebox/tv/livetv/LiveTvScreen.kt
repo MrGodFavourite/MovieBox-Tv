@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyColumn
-import com.moviebox.tv.nativeui.TopNavBar
+import com.moviebox.tv.nativeui.LeftNavSidebar
 import com.moviebox.tv.nativeui.RemoteHintPill
 import com.moviebox.tv.nativeui.RailFill
 import com.moviebox.tv.nativeui.Divide
@@ -175,6 +175,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
 
     val gridState = rememberLazyGridState()
     val selectedCategoryFocus = remember { FocusRequester() }
+    val leftNavFocus = remember { FocusRequester() }
     val searchFieldFocus = remember { FocusRequester() }
     val clearSearchFocus = remember { FocusRequester() }
     val errorRetryFocus = remember { FocusRequester() }
@@ -366,98 +367,100 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
 
     Box(Modifier.fillMaxSize().background(ObsidianDark)) {
         Column(Modifier.fillMaxSize()) {
-            TopNavBar(
-                active = 1,
-                tabModifier = Modifier.onPreviewKeyEvent { e ->
-                    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                        focusGrid(); true
-                    } else false
-                },
-                onTab = { tab ->
-                    when (tab) {
-                        0 -> onExit()
-                        2 -> onNavigate("favorites")
-                        3 -> onNavigate("settings")
-                        else -> focusGrid()
-                    }
-                }
-            ) {
-                var focused by remember { mutableStateOf(false) }
-                val pill = RoundedCornerShape(24.dp)
-                Row(
-                    Modifier.widthIn(max = 280.dp).fillMaxWidth().height(40.dp)
-                        .focusRequester(searchFieldFocus)
-                        .onFocusChanged { focused = it.isFocused }
-                        .clickable { showSearch = true }
-                        .clip(pill).background(Color(0xFF12141A))
-                        .border(1.dp, if (focused) CinematicRed else Color(0xFF2A2F3B), pill)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.Search, null, Modifier.size(16.dp), tint = TextSecondary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(searchQuery.ifEmpty { "Search channels..." }, color = TextSecondary, fontSize = 13.sp, maxLines = 1)
-                }
-            }
             Row(Modifier.weight(1f).fillMaxWidth()) {
-                Column(Modifier.width(180.dp).fillMaxHeight().background(RailFill).padding(8.dp)) {
-                    LazyColumn(Modifier.weight(1f)) {
-                        items(categories) { cat ->
-                            val selected = cat == selectedCategory
-                            var focused by remember { mutableStateOf(false) }
-                            val shape = RoundedCornerShape(10.dp)
-                            Row(
-                                Modifier.fillMaxWidth().height(42.dp)
-                                    .then(if (selected) Modifier.focusRequester(selectedCategoryFocus) else Modifier)
-                                    .onPreviewKeyEvent { e ->
-                                        if (e.type == KeyEventType.KeyDown &&
-                                            e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-                                        ) { focusGrid(); true } else false
-                                    }
-                                    .onFocusChanged { focused = it.isFocused }
-                                    .clickable {
-                                        selectedCategory = cat
-                                        lastFocusedChannelKey = null
-                                        lastFocusedIndex = 0
-                                        uiScope.launch { gridState.scrollToItem(0) }
-                                    }
-                                    .clip(shape)
-                                    .background(if (selected) Color(0xFF121720) else Color.Transparent)
-                                    .border(1.5.dp, if (focused) CinematicRed else Color.Transparent, shape),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(Modifier.size(3.dp, 22.dp).background(if (selected) CinematicRed else Color.Transparent))
-                                Spacer(Modifier.width(11.dp))
-                                Text(
-                                    if (cat == "All") "All \u2022 ${channels.size}" else cat,
-                                    fontSize = 13.sp, maxLines = 1,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) TextPrimary else TextSecondary
-                                )
+                LeftNavSidebar(
+                    active = 1,
+                    activeTabFocusRequester = leftNavFocus,
+                    itemModifier = Modifier.onPreviewKeyEvent { e ->
+                        if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            focusGrid(); true
+                        } else false
+                    },
+                    onSearch = { onNavigate("search") },
+                    onTab = { tab ->
+                        when (tab) {
+                            0 -> onExit()
+                            2 -> onNavigate("favorites")
+                            3 -> onNavigate("settings")
+                            else -> focusGrid()
+                        }
+                    },
+                    footer = {
+                        var focused by remember { mutableStateOf(false) }
+                        val pill = RoundedCornerShape(20.dp)
+                        Row(
+                            Modifier.onPreviewKeyEvent { e ->
+                                if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                    focusGrid(); true
+                                } else false
                             }
+                                .onFocusChanged { focused = it.isFocused }
+                                .clickable { showCountryDialog = true }
+                                .clip(pill).background(Color(0xFF12141A))
+                                .border(1.dp, if (focused) CinematicRed else Color(0xFF2A2F3B), pill)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(AppIcons.Public, "Country", Modifier.size(15.dp), tint = TextSecondary)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when (selectedCountryCode) { "IN_GEO" -> "IN (GEO)"; "AF" -> "AnyFilm TV"; else -> selectedCountryCode },
+                                color = TextPrimary, fontSize = 12.sp
+                            )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    var focused by remember { mutableStateOf(false) }
-                    val pill = RoundedCornerShape(20.dp)
+                )
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Divide))
+                Column(Modifier.weight(1f).fillMaxHeight()) {
                     Row(
-                        Modifier.onFocusChanged { focused = it.isFocused }
-                            .clickable { showCountryDialog = true }
-                            .clip(pill).background(Color(0xFF12141A))
-                            .border(1.dp, if (focused) CinematicRed else Color(0xFF2A2F3B), pill)
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 20.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(AppIcons.Public, "Country", Modifier.size(15.dp), tint = TextSecondary)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            when (selectedCountryCode) { "IN_GEO" -> "IN (GEO)"; "AF" -> "AnyFilm TV"; else -> selectedCountryCode },
-                            color = TextPrimary, fontSize = 12.sp
-                        )
+                        var focused by remember { mutableStateOf(false) }
+                        val pill = RoundedCornerShape(24.dp)
+                        Row(
+                            Modifier.widthIn(max = 320.dp).fillMaxWidth().height(38.dp)
+                                .focusRequester(searchFieldFocus)
+                                .onPreviewKeyEvent { e ->
+                                    if (e.type == KeyEventType.KeyDown) {
+                                        when (e.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> { focusGrid(); true }
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> { runCatching { leftNavFocus.requestFocus() }; true }
+                                            else -> false
+                                        }
+                                    } else false
+                                }
+                                .onFocusChanged { focused = it.isFocused }
+                                .clickable { showSearch = true }
+                                .clip(pill).background(Color(0xFF12141A))
+                                .border(if (focused) 1.5.dp else 1.dp, if (focused) CinematicRed else Color(0xFF2A2F3B), pill)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Search, null, Modifier.size(16.dp), tint = TextSecondary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(searchQuery.ifEmpty { "Search channels..." }, color = TextSecondary, fontSize = 13.sp, maxLines = 1)
+                        }
                     }
-                }
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Divide))
-                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Divide))
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        Column(Modifier.weight(1f).fillMaxHeight()) {
+                            Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp)) {
+                                Text(
+                                    "LIVE TV \u2022 $selectedCategory",
+                                    color = TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    "${filteredChannels.size} Channels",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (isLoading) {
                         CircularProgressIndicator(color = CinematicRed)
                     } else if (errorMessage != null) {
@@ -504,9 +507,9 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
                                     false
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(20.dp)
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             itemsIndexed(filteredChannels, key = { index, _ -> stableKeys[index] }) { index, channel ->
                                 ChannelItemCard(
@@ -539,7 +542,8 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
                                         .onPreviewKeyEvent { e ->
                                             val code = e.nativeKeyEvent.keyCode
                                             val target = when {
-                                                code == KeyEvent.KEYCODE_DPAD_LEFT && index % columnCount == 0 -> selectedCategoryFocus
+                                                code == KeyEvent.KEYCODE_DPAD_LEFT && index % columnCount == 0 -> leftNavFocus
+                                                code == KeyEvent.KEYCODE_DPAD_RIGHT && (index % columnCount == columnCount - 1 || index == filteredChannels.lastIndex) -> selectedCategoryFocus
                                                 code == KeyEvent.KEYCODE_DPAD_UP && index < columnCount -> searchFieldFocus
                                                 else -> null
                                             }
@@ -554,6 +558,55 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
                                     },
                                     onClick = { activePlayingChannel = channel }
                                 )
+                            }
+                        }
+                    }
+                            }
+                        }
+                        Box(Modifier.width(1.dp).fillMaxHeight().background(Divide))
+                        Column(Modifier.width(164.dp).fillMaxHeight().background(RailFill).padding(10.dp)) {
+                            Text(
+                                "Categories",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                            LazyColumn(Modifier.weight(1f)) {
+                                items(categories) { cat ->
+                                    val selected = cat == selectedCategory
+                                    var focused by remember { mutableStateOf(false) }
+                                    val shape = RoundedCornerShape(10.dp)
+                                    Row(
+                                        Modifier.fillMaxWidth().height(38.dp)
+                                            .then(if (selected) Modifier.focusRequester(selectedCategoryFocus) else Modifier)
+                                            .onPreviewKeyEvent { e ->
+                                                if (e.type == KeyEventType.KeyDown &&
+                                                    e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                                                ) { focusGrid(); true } else false
+                                            }
+                                            .onFocusChanged { focused = it.isFocused }
+                                            .clickable {
+                                                selectedCategory = cat
+                                                lastFocusedChannelKey = null
+                                                lastFocusedIndex = 0
+                                                uiScope.launch { gridState.scrollToItem(0) }
+                                            }
+                                            .clip(shape)
+                                            .background(if (selected) Color(0xFF142130) else Color.Transparent)
+                                            .border(1.5.dp, if (focused) CinematicRed else Color.Transparent, shape),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(Modifier.size(3.dp, 20.dp).background(if (selected) CinematicRed else Color.Transparent))
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            if (cat == "All") "All \u2022 ${channels.size}" else cat,
+                                            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) TextPrimary else TextSecondary
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

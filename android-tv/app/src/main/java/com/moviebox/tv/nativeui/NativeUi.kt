@@ -178,15 +178,22 @@ val KEY_ROWS: List<List<String>> = listOf(
 /** Marks Home cards that are Live TV channels; their id is the favourite key. */
 const val LIVE_TV_CARD = "LiveTV"
 
-fun homeRows(home: Home, showHistory: Boolean, live: List<Card> = emptyList()): List<HomeRow> = buildList {
+fun homeRows(
+    home: Home,
+    showHistory: Boolean,
+    showFavorites: Boolean = true,
+    showLiveFavoritesOnHome: Boolean = true,
+    live: List<Card> = emptyList()
+): List<HomeRow> = buildList {
     val favoritesView = home.query.equals("/favorites", ignoreCase = true)
     if (showHistory && home.query.isEmpty() && home.continueWatching.isNotEmpty()) {
         add(HomeRow(RowKind.CONTINUE, "Continue Watching", home.continueWatching))
     }
     if (!favoritesView && home.results.isNotEmpty()) add(HomeRow(RowKind.RESULTS, home.title, home.results))
     val favorites = if (favoritesView) home.results else home.favorites
-    val all = favorites + live
-    if ((home.query.isEmpty() || favoritesView) && all.isNotEmpty()) {
+    val liveCards = if (favoritesView || showLiveFavoritesOnHome) live else emptyList()
+    val all = favorites + liveCards
+    if ((favoritesView || (home.query.isEmpty() && showFavorites)) && all.isNotEmpty()) {
         add(HomeRow(RowKind.FAVORITES, "Favorites", all))
     }
 }
@@ -223,6 +230,8 @@ class NativeUi(
             visible = true,
             loading = true,
             showHistory = prefs.getBoolean("show_history", true),
+            showFavorites = prefs.getBoolean("show_favorites", true),
+            showLiveFavoritesOnHome = prefs.getBoolean("show_live_favorites_home", true),
             liveFavorites = liveFavoriteCards()
         )
     )
@@ -352,7 +361,7 @@ class NativeUi(
         clampHomeRow()
     }
 
-    private fun rowsFor(current: Home) = homeRows(current, state.showHistory, state.liveFavorites)
+    private fun rowsFor(current: Home) = homeRows(current, state.showHistory, state.showFavorites, state.showLiveFavoritesOnHome, state.liveFavorites)
 
     private fun clampHomeRow() {
         val rows = state.home?.let(::rowsFor) ?: return
@@ -902,6 +911,11 @@ class NativeUi(
         runSearch("/favorites")
     }
 
+    fun openSearch() {
+        closeSettings()
+        openMenu(MenuArea.KEYS)
+    }
+
     /** Player and folder pickers are dialogs; redraw their values when they close. */
     fun onWindowFocus() {
         settingsTick++
@@ -920,8 +934,6 @@ class NativeUi(
                     prefs.getString("download_dir", null) ?: cfg.downloadDir),
                 SettingRow("MovieBox Compatibility", if (cfg.movieboxExtendedCompat) "Extended" else "Classic",
                     value, "Switch between Extended and Classic resolver compatibility"),
-                SettingRow("Continue Watching Row", "", SettingKind.TOGGLE,
-                    "Show or hide your recently watched row on the Home screen", on = state.showHistory),
                 SettingRow("Active Download", if (state.download != null) "Cancel" else "Idle",
                     if (state.download != null) value else SettingKind.STATUS,
                     "Shows current download status or lets you cancel an active transfer", state.download),
@@ -935,7 +947,13 @@ class NativeUi(
                 SettingRow("Run Self-Test", "Run", pick, "Check that MovieBox playback is working")
             )
             2 -> listOf(
-                SettingRow("Theme", prefs.getString("ui_theme", cfg.theme) ?: "OLED", pick, "Choose OLED black or Catppuccin Mocha")
+                SettingRow("Theme", prefs.getString("ui_theme", cfg.theme) ?: "OLED", pick, "Choose OLED black or Catppuccin Mocha"),
+                SettingRow("Show Watch History on Home", "", SettingKind.TOGGLE,
+                    "Show or hide the Continue Watching row on the Home screen", on = state.showHistory),
+                SettingRow("Show Favorites on Home", "", SettingKind.TOGGLE,
+                    "Show or hide the Favorites row on the Home screen", on = state.showFavorites),
+                SettingRow("Show Live TV in Home Favorites", "", SettingKind.TOGGLE,
+                    "Include favorited Live TV channels in the Home Favorites row", on = state.showLiveFavoritesOnHome)
             )
             else -> listOf(
                 SettingRow("Check for Updates", "Check", pick, "Look for a newer version of the app"),
@@ -954,20 +972,25 @@ class NativeUi(
                 return true
             }
             KeyEvent.KEYCODE_DPAD_UP -> when {
-                c.header >= 0 -> c
+                c.header >= 0 -> c.copy(header = (c.header - 1).coerceAtLeast(0))
                 c.inRail && c.section > 0 -> c.copy(section = c.section - 1, row = 0)
                 !c.inRail && c.row > 0 -> c.copy(row = c.row - 1)
-                else -> c.copy(header = 3)
+                else -> c
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> when {
-                c.header >= 0 -> c.copy(header = -1)
+                c.header >= 0 -> c.copy(header = (c.header + 1).coerceAtMost(4))
                 c.inRail -> c.copy(section = (c.section + 1).coerceAtMost(SETTINGS_SECTIONS.lastIndex), row = 0)
                 else -> c.copy(row = (c.row + 1).coerceAtMost(last))
             }
-            KeyEvent.KEYCODE_DPAD_LEFT ->
-                if (c.header >= 0) c.copy(header = (c.header - 1).coerceAtLeast(0)) else c.copy(inRail = true)
-            KeyEvent.KEYCODE_DPAD_RIGHT ->
-                if (c.header >= 0) c.copy(header = (c.header + 1).coerceAtMost(3)) else c.copy(inRail = false)
+            KeyEvent.KEYCODE_DPAD_LEFT -> when {
+                c.header >= 0 -> c
+                c.inRail -> c.copy(header = 4)
+                else -> c.copy(inRail = true)
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> when {
+                c.header >= 0 -> c.copy(header = -1, inRail = true)
+                else -> c.copy(inRail = false)
+            }
             else -> return false
         }
         return true
@@ -977,9 +1000,11 @@ class NativeUi(
         val c = settings ?: return
         if (c.header >= 0) {
             when (c.header) {
-                0 -> closeSettings()
-                1 -> onLiveTv()
-                2 -> openFavorites()
+                0 -> openSearch()
+                1 -> closeSettings()
+                2 -> onLiveTv()
+                3 -> openFavorites()
+                else -> settings = c.copy(header = -1, inRail = true)
             }
             return
         }
@@ -992,14 +1017,8 @@ class NativeUi(
                 0 -> onPickPlayer()
                 1 -> onPickDownloadFolder()
                 2 -> runSettingsAction("toggle_compat")
-                3 -> {
-                    val show = !state.showHistory
-                    prefs.edit().putBoolean("show_history", show).apply()
-                    state = state.copy(showHistory = show)
-                    home = HomeCursor()
-                }
-                4 -> if (state.download != null) cancelDownload()
-                5 -> {
+                3 -> if (state.download != null) cancelDownload()
+                4 -> {
                     prefs.edit().putBoolean("start_live_tv", !prefs.getBoolean("start_live_tv", false)).apply()
                     settingsTick++
                 }
@@ -1010,7 +1029,27 @@ class NativeUi(
                 2 -> onLiveTv()
                 3 -> onRunSelfTest()
             }
-            2 -> openThemePopup()
+            2 -> when (c.row) {
+                0 -> openThemePopup()
+                1 -> {
+                    val show = !state.showHistory
+                    prefs.edit().putBoolean("show_history", show).apply()
+                    state = state.copy(showHistory = show)
+                    home = HomeCursor()
+                }
+                2 -> {
+                    val show = !state.showFavorites
+                    prefs.edit().putBoolean("show_favorites", show).apply()
+                    state = state.copy(showFavorites = show)
+                    home = HomeCursor()
+                }
+                3 -> {
+                    val show = !state.showLiveFavoritesOnHome
+                    prefs.edit().putBoolean("show_live_favorites_home", show).apply()
+                    state = state.copy(showLiveFavoritesOnHome = show)
+                    home = HomeCursor()
+                }
+            }
             else -> when (c.row) {
                 0 -> onCheckUpdates()
                 1 -> runSettingsAction("clear_cache")
@@ -1185,12 +1224,7 @@ class NativeUi(
                 okHeld = false
             } else if (repeatCount >= 6 && !okHeld && state.popup == null && menu == null && settings == null) {
                 okHeld = true
-                // Holding OK on a poster favourites it; elsewhere it opens the menu.
-                if (!state.onDetails && home.row >= 0 && focusedCard() != null) {
-                    toggleFavoriteCurrent()
-                } else {
-                    onOpenMenuDrawer()
-                }
+                onOpenMenuDrawer()
             }
             return true
         }
@@ -1422,29 +1456,42 @@ class NativeUi(
 
     private fun handleHomeMove(code: Int): Boolean {
         val rows = state.home?.let(::rowsFor).orEmpty()
+        val inSidebar = home.row < 0 || rows.isEmpty()
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> {
-                home = if (home.row > 0) home.copy(row = home.row - 1) else home.copy(row = -1)
+                home = if (inSidebar) {
+                    home.copy(row = -1, top = (home.top - 1).coerceAtLeast(0))
+                } else {
+                    home.copy(row = (home.row - 1).coerceAtLeast(0))
+                }
                 return true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (rows.isEmpty()) return true
-                home = if (home.row < 0) home.copy(row = 0) else home.copy(row = (home.row + 1).coerceAtMost(rows.size - 1))
+                home = if (inSidebar) {
+                    home.copy(row = -1, top = (home.top + 1).coerceAtMost(4))
+                } else {
+                    home.copy(row = (home.row + 1).coerceAtMost(rows.size - 1))
+                }
                 return true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (home.row < 0) {
-                    home = home.copy(top = (home.top - 1).coerceAtLeast(0))
+                if (inSidebar) {
+                    home = home.copy(row = -1)
                 } else {
                     val r = rows.getOrNull(home.row) ?: return true
                     val cur = (home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)
-                    home = home.copy(cols = home.cols + (r.kind to (cur - 1).coerceAtLeast(0)))
+                    if (cur == 0) {
+                        val isFavView = state.home?.query.equals("/favorites", ignoreCase = true)
+                        home = home.copy(row = -1, top = if (isFavView) 3 else 1)
+                    } else {
+                        home = home.copy(cols = home.cols + (r.kind to cur - 1))
+                    }
                 }
                 return true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (home.row < 0) {
-                    home = home.copy(top = (home.top + 1).coerceAtMost(4))
+                if (inSidebar) {
+                    if (rows.isNotEmpty()) home = home.copy(row = 0)
                 } else {
                     val r = rows.getOrNull(home.row) ?: return true
                     val cur = home.cols[r.kind] ?: 0
@@ -1613,6 +1660,12 @@ class NativeUi(
             }
             Zone.STREAMS -> activeStream?.let { requestPlayback(it.index) }
         }
+    }
+
+    fun focusedTitle(): String? = when {
+        state.onDetails -> state.details?.title
+        home.row >= 0 -> focusedCard()?.title
+        else -> null
     }
 
     private fun focusedCard(): Card? {

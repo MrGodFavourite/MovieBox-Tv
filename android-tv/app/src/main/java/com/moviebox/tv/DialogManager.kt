@@ -695,117 +695,127 @@ class DialogManager(
      * Suggestion 3: Floating Left Side-Drawer Quick Menu with vertical crimson accent bar,
      * crisp vector icons, and rounded crimson-red focus pills.
      */
-    fun showMenu() {
+    fun showMenu(focusedTitle: String? = null) {
         if (menuDialog?.isShowing == true) return
         val dp = palette::dp
+        val accent = 0xFF38BDF8.toInt()
+        val surfaceBg = 0xFF0B0E14.toInt()
+        val borderCol = 0xFF1C2029.toInt()
+        val focusFill = 0xFF142130.toInt()
+        val mutedText = 0xFF9CA3AF.toInt()
         val dlg = Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar)
 
         val drawer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(20), dp(18), dp(18))
-            background = rounded(palette.colDrawerBg, palette.colDrawerBorder, 1, 14)
+            setPadding(dp(16), dp(18), dp(16), dp(14))
+            background = rounded(surfaceBg, borderCol, 1, 16)
         }
 
-        // Brand Header: vertical crimson accent bar + bold white MOVIEBOX
+        // Brand header matching the left sidebar: QUICK MENU • + optional focused title
         val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), 0, dp(6), dp(12))
+        }
+        val brandRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), 0, dp(4), dp(14))
-        }
-        val accentBar = View(activity).apply {
-            background = rounded(palette.colCrimson, palette.colCrimson, 0, 2)
-            layoutParams = LinearLayout.LayoutParams(dp(4), dp(24)).apply { marginEnd = dp(12) }
         }
         val brandTv = TextView(activity).apply {
-            text = "MOVIEBOX"
-            textSize = 20f
-            letterSpacing = 0.06f
+            text = "QUICK MENU"
+            textSize = 15f
+            letterSpacing = 0.08f
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(Color.WHITE)
         }
-        header.addView(accentBar)
-        header.addView(brandTv)
+        val accentDot = View(activity).apply {
+            background = rounded(accent, accent, 0, 4)
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginStart = dp(8) }
+        }
+        brandRow.addView(brandTv)
+        brandRow.addView(accentDot)
+        header.addView(brandRow)
+
+        if (!focusedTitle.isNullOrBlank()) {
+            header.addView(
+                TextView(activity).apply {
+                    text = focusedTitle
+                    textSize = 12f
+                    setTextColor(mutedText)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(4), 0, 0)
+                }
+            )
+        }
         drawer.addView(header)
 
         // Hairline divider
         drawer.addView(
             View(activity).apply {
-                setBackgroundColor(palette.colDrawerBorder)
+                setBackgroundColor(borderCol)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     dp(1).coerceAtLeast(1)
-                ).apply { bottomMargin = dp(12) }
+                ).apply { bottomMargin = dp(10) }
             }
         )
 
-        val scroll = ScrollView(activity).apply { isVerticalScrollBarEnabled = false }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(list)
         drawer.addView(
-            scroll,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            list,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
 
         var firstRow: View? = null
 
-        fun addDivider(sectionLabel: String) {
+        fun addDivider() {
             list.addView(
                 View(activity).apply {
-                    setBackgroundColor(palette.colDrawerBorder)
+                    setBackgroundColor(borderCol)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         dp(1).coerceAtLeast(1)
                     ).apply {
-                        topMargin = dp(8)
+                        topMargin = dp(6)
                         bottomMargin = dp(8)
                     }
-                }
-            )
-            list.addView(
-                TextView(activity).apply {
-                    text = sectionLabel
-                    textSize = 11f
-                    letterSpacing = 0.08f
-                    setTypeface(Typeface.DEFAULT_BOLD)
-                    setTextColor(0xFF7A8294.toInt())
-                    setPadding(dp(12), dp(2), dp(12), dp(6))
                 }
             )
         }
 
         fun addAction(icon: MenuIcons.Kind, label: String, action: () -> Unit) {
-            val iconSize = dp(19)
-            val iconNormal = MenuIcons.create(icon, iconSize, palette.colIconMuted)
-            val iconFocused = MenuIcons.create(icon, iconSize, Color.WHITE)
+            val iconSize = dp(18)
+            val iconNormal = MenuIcons.create(icon, iconSize, mutedText)
+            val iconFocused = MenuIcons.create(icon, iconSize, accent)
 
             val iconView = ImageView(activity).apply {
                 setImageDrawable(iconNormal)
                 layoutParams = LinearLayout.LayoutParams(iconSize, iconSize).apply {
-                    marginEnd = dp(14)
+                    marginEnd = dp(12)
                 }
             }
             val labelView = TextView(activity).apply {
                 text = label
-                textSize = 15f
-                setTextColor(palette.colTextDim)
+                textSize = 14f
+                setTextColor(mutedText)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(11), dp(14), dp(11))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
                 isFocusable = true
                 isFocusableInTouchMode = false
                 isClickable = true
                 background = StateListDrawable().apply {
                     addState(
                         intArrayOf(android.R.attr.state_focused),
-                        rounded(palette.colCrimson, palette.colCrimson, 0, 10)
+                        rounded(focusFill, accent, 2, 10)
                     )
                     addState(
                         intArrayOf(android.R.attr.state_pressed),
-                        rounded(palette.colCrimson, palette.colCrimson, 0, 10)
+                        rounded(focusFill, accent, 2, 10)
                     )
                     addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
                 }
@@ -816,7 +826,7 @@ class DialogManager(
 
                 setOnFocusChangeListener { _, hasFocus ->
                     iconView.setImageDrawable(if (hasFocus) iconFocused else iconNormal)
-                    labelView.setTextColor(if (hasFocus) Color.WHITE else palette.colTextDim)
+                    labelView.setTextColor(if (hasFocus) Color.WHITE else mutedText)
                     labelView.typeface = if (hasFocus) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 }
                 setOnClickListener {
@@ -830,35 +840,16 @@ class DialogManager(
             list.addView(row)
         }
 
-        fun sendShortcut(key: String) {
-            send(key)
-        }
-
-        // Primary items matching Suggestion 3 order
-        addAction(MenuIcons.Kind.SEARCH, "Search") { showTypeDialog() }
-        addAction(MenuIcons.Kind.BROWSE, "Browse") { send("/browse\r") }
-        addAction(MenuIcons.Kind.FAVORITE, "Favorite / Unfavorite") { sendShortcut("f") }
-        addAction(MenuIcons.Kind.DOWNLOAD, "Download") { sendShortcut("d") }
+        // Focused item actions first, followed by concise app shortcuts
+        addAction(MenuIcons.Kind.FAVORITE, "Favorite / Unfavorite") { send("f") }
+        addAction(MenuIcons.Kind.DOWNLOAD, "Download") { send("d") }
+        addDivider()
+        addAction(MenuIcons.Kind.BROWSE, "Browse Categories") { send("/browse\r") }
         addAction(MenuIcons.Kind.HISTORY, "Watch History") { send("/history\r") }
-        addAction(MenuIcons.Kind.LIVE_TV, "IPTV") { onOpenIptv() }
         addAction(MenuIcons.Kind.LIVE_TV, "AnyFilm TV") { onOpenAnyFilm() }
-        addAction(MenuIcons.Kind.ADDONS, "Addons & Sources") { send("/config\r") }
+        addDivider()
         addAction(MenuIcons.Kind.SETTINGS, "Settings") { send("/settings\r") }
-
-        addDivider("TOOLS")
-        addAction(MenuIcons.Kind.FAVORITE, "Favorites") { send("/favorites\r") }
-        addAction(MenuIcons.Kind.FILTER, "Cycle stream badge filter") { sendShortcut("b") }
-        addAction(MenuIcons.Kind.PHONE, "Addons from phone (Web)") { showPhoneAddonWebDialog() }
-        addAction(MenuIcons.Kind.BROWSE, "Movies & Shows (Streaming Mode)") { send("/stream\r") }
-
-        addDivider("APP")
-        addAction(MenuIcons.Kind.PLAYER, "Default video player") { onPickPlayer() }
-        addAction(MenuIcons.Kind.FOLDER, "Download folder") { pickDownloadFolder() }
-        addAction(MenuIcons.Kind.DIAGNOSTICS, "MovieBox self-test") { onRunSelfTest() }
-        addAction(MenuIcons.Kind.DIAGNOSTICS, "Export diagnostics") { onExportDiagnostics() }
-        addAction(MenuIcons.Kind.UPDATE, "Check for updates") { onCheckUpdates() }
-        addAction(MenuIcons.Kind.HELP, "Help") { send("/help\r") }
-        addAction(MenuIcons.Kind.EXIT, "Exit app") { onExitApp() }
+        addAction(MenuIcons.Kind.EXIT, "Exit App") { onExitApp() }
 
         dlg.setContentView(drawer)
         dlg.setCancelable(true)
@@ -871,14 +862,14 @@ class DialogManager(
         dlg.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setDimAmount(0.68f)
+            setDimAmount(0.72f)
             setGravity(Gravity.START or Gravity.CENTER_VERTICAL)
             attributes = attributes.apply {
                 x = dp(24)
             }
             setLayout(
-                minOf(dp(300), (dm.widthPixels * 0.42f).toInt().coerceAtLeast(dp(240))),
-                minOf((dm.heightPixels * 0.86f).toInt(), dp(540))
+                minOf(dp(286), (dm.widthPixels * 0.40f).toInt().coerceAtLeast(dp(240))),
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
         dlg.show()

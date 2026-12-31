@@ -81,6 +81,10 @@ impl log::Log for FileLogger {
                 && writer.write_all(line.as_bytes()).is_ok()
             {
                 state.size += line.len() as u64;
+                // Android can kill the process without warning, so buffered lines would be lost.
+                if record.level() <= log::Level::Info {
+                    let _ = writer.flush();
+                }
             }
         }
     }
@@ -347,6 +351,32 @@ mod tests {
         );
         assert_eq!(std::fs::read(&current).expect("current exists").len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_info_and_above_reach_disk_without_flush() {
+        use log::Log as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("t_rCURRENT.log");
+        let logger = FileLogger {
+            level: log::LevelFilter::Info,
+            state: Mutex::new(LogState {
+                writer: Some(std::io::BufWriter::new(
+                    std::fs::File::create(&path).expect("create log"),
+                )),
+                size: 0,
+                dir: dir.path().to_path_buf(),
+                basename: "t".to_string(),
+            }),
+        };
+        logger.log(
+            &log::Record::builder()
+                .level(log::Level::Warn)
+                .args(format_args!("boom"))
+                .build(),
+        );
+        let text = std::fs::read_to_string(&path).expect("read log");
+        assert!(text.contains("WARN") && text.contains("boom"), "{text}");
     }
 
     #[test]

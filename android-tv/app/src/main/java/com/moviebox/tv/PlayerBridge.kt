@@ -124,10 +124,18 @@ class PlayerBridge(
         }
     }
 
-    /** Stops KeepAliveService once the user genuinely returns from an external player. */
+    private fun stopNativePlaybackAsync() {
+        if (!ioExecutor.isShutdown) {
+            ioExecutor.execute { NativeBridge.stopPlayback() }
+        }
+    }
+
+    /** Stops KeepAliveService and pauses proxy/torrent once the user genuinely returns from an external player. */
     fun onActivityResumed() {
         if (keepAliveActive && System.currentTimeMillis() - lastLaunchAtMs > 1500L) {
             stopKeepAlive()
+            activePlayback = null
+            stopNativePlaybackAsync()
         }
     }
 
@@ -147,12 +155,18 @@ class PlayerBridge(
     fun onActivityResult(requestCode: Int, data: Intent?) {
         if (requestCode != REQ_PLAY) return
         val elapsed = System.currentTimeMillis() - lastLaunchAtMs
-        if (data != null || elapsed > 1500L) {
+        val genuinelyReturned = data != null || elapsed > 1500L
+        if (genuinelyReturned) {
             stopKeepAlive()
         }
         val meta = activePlayback
-        activePlayback = null
-        if (data == null || meta == null) return
+        if (genuinelyReturned) {
+            activePlayback = null
+        }
+        if (data == null || meta == null) {
+            if (genuinelyReturned) stopNativePlaybackAsync()
+            return
+        }
 
         fun num(vararg keys: String): Long {
             for (k in keys) {
@@ -163,7 +177,10 @@ class PlayerBridge(
         }
         val pos = num("position", "extra_position")
         val dur = num("duration", "extra_duration")
-        if (pos < 0) return
+        if (pos < 0) {
+            if (genuinelyReturned) stopNativePlaybackAsync()
+            return
+        }
         val done = data.getStringExtra("end_by") == "playback_completion" ||
             (dur > 0 && pos >= dur * 0.9)
 
@@ -182,6 +199,7 @@ class PlayerBridge(
                     durationSecs = if (dur > 0) dur / 1000L else 0L,
                     completed = done
                 )
+                if (genuinelyReturned) NativeBridge.stopPlayback()
                 onHistoryUpdated()
             }
         }
@@ -209,6 +227,10 @@ class PlayerBridge(
         val apps = activity.packageManager.queryIntentActivities(probe, 0)
             .distinctBy { it.activityInfo.packageName }
         if (apps.isEmpty()) {
+            if (url != null) {
+                activePlayback = null
+                stopNativePlaybackAsync()
+            }
             Toast.makeText(activity, "No video player found. Install MPV, VLC or Nova.", Toast.LENGTH_LONG).show()
             return
         }
@@ -236,7 +258,18 @@ class PlayerBridge(
                     }
                 }
                 .setNeutralButton(if (url == null) "Ask every time" else "Cancel") { _, _ ->
-                    if (url == null) prefs.edit().remove("player_pkg").apply()
+                    if (url == null) {
+                        prefs.edit().remove("player_pkg").apply()
+                    } else {
+                        activePlayback = null
+                        stopNativePlaybackAsync()
+                    }
+                }
+                .setOnCancelListener {
+                    if (url != null) {
+                        activePlayback = null
+                        stopNativePlaybackAsync()
+                    }
                 }
         )
     }

@@ -506,6 +506,22 @@ object NativeBridge {
         }
     }
 
+    fun stopPlayback() {
+        if (!initialized) return
+        try {
+            nativeStopPlayback()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun shutdown() {
+        if (!initialized) return
+        try {
+            nativeShutdown()
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun parseDetailsResponse(json: String): NativeDetailsResponse {
         val d = JSONObject(json)
         if (!d.optBoolean("ok", false)) {
@@ -689,4 +705,10 @@ object NativeBridge {
 
     @JvmStatic
     private external fun nativeProviders(): String
+
+    @JvmStatic
+    private external fun nativeStopPlayback()
+
+    @JvmStatic
+    private external fun nativeShutdown()
 }

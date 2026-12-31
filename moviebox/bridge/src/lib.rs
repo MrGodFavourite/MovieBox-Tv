@@ -853,7 +853,10 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
         sub_opt,
     )) {
         Ok(s) => s,
-        Err(err) => return error_json(err),
+        Err(err) => {
+            stop_active_torrent_if_idle(bridge);
+            return error_json(err);
+        }
     };
 
     let needs_proxy = !source.headers.is_empty()
@@ -1316,6 +1319,62 @@ fn execute_settings_action_json(action: &str, value: &str) -> String {
     }
 }
 
+fn has_running_download(bridge: &BridgeRuntime) -> bool {
+    let Ok(guard) = bridge.active_download.lock() else {
+        return false;
+    };
+    let Some(dl) = guard.as_ref() else {
+        return false;
+    };
+    dl.state
+        .lock()
+        .is_ok_and(|st| matches!(*st, DownloadStateKind::Running))
+}
+
+fn stop_active_torrent_if_idle(bridge: &BridgeRuntime) {
+    moviebox_tui::torrent_engine::end_session();
+    if !has_running_download(bridge) {
+        let _guard = bridge.runtime.enter();
+        moviebox_tui::torrent_engine::pause_all_background();
+    }
+}
+
+fn execute_stop_playback() {
+    let Some(Ok(bridge)) = BRIDGE.get() else {
+        return;
+    };
+    if let Ok(mut guard) = bridge.active_proxy.lock()
+        && let Some(handle) = guard.take()
+    {
+        handle.abort();
+    }
+    stop_active_torrent_if_idle(bridge);
+}
+
+fn execute_shutdown() {
+    let Some(Ok(bridge)) = BRIDGE.get() else {
+        moviebox_tui::torrent_engine::end_session();
+        moviebox_tui::torrent_engine::cleanup();
+        return;
+    };
+    if let Ok(mut guard) = bridge.active_proxy.lock()
+        && let Some(handle) = guard.take()
+    {
+        handle.abort();
+    }
+    if let Ok(mut guard) = bridge.active_download.lock()
+        && let Some(dl) = guard.take()
+    {
+        dl.cancel.store(true, Ordering::Relaxed);
+    }
+    moviebox_tui::torrent_engine::end_session();
+    {
+        let _guard = bridge.runtime.enter();
+        moviebox_tui::torrent_engine::pause_all_background();
+    }
+    moviebox_tui::torrent_engine::cleanup();
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_moviebox_tv_nativeui_NativeBridge_nativeInit<'local>(
     mut env: JNIEnv<'local>,
@@ -1602,6 +1661,22 @@ pub extern "system" fn Java_com_moviebox_tv_nativeui_NativeBridge_nativeProvider
     let payload = panic::catch_unwind(AssertUnwindSafe(providers_json))
         .unwrap_or_else(|_| r#"["MovieBox"]"#.to_string());
     into_jstring(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_moviebox_tv_nativeui_NativeBridge_nativeStopPlayback<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    let _ = panic::catch_unwind(AssertUnwindSafe(execute_stop_playback));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_moviebox_tv_nativeui_NativeBridge_nativeShutdown<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    let _ = panic::catch_unwind(AssertUnwindSafe(execute_shutdown));
 }
 
 #[cfg(test)]

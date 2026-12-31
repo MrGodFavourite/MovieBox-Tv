@@ -518,10 +518,25 @@ class NativeUi(
     }
 
     private fun resolveAndPlay(streamIndex: Int, subtitleIndex: Int) {
+        if (state.resolving) return
+        val seq = reqSeq.incrementAndGet()
         state = state.copy(resolving = true, message = "Resolving stream\u2026")
         io.execute {
             val res = NativeBridge.resolvePlayback(streamIndex, subtitleIndex)
             handler.post {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    if (res.ok && !io.isShutdown) {
+                        io.execute { NativeBridge.stopPlayback() }
+                    }
+                    return@post
+                }
+                if (seq != reqSeq.get()) {
+                    if (state.resolving) state = state.copy(resolving = false)
+                    if (res.ok && !io.isShutdown) {
+                        io.execute { NativeBridge.stopPlayback() }
+                    }
+                    return@post
+                }
                 state = state.copy(resolving = false, message = res.error)
                 onPlay(res)
             }
@@ -807,12 +822,18 @@ class NativeUi(
             return handleMenuKey(code, m)
         }
         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+            if (state.resolving) {
+                reqSeq.incrementAndGet()
+                state = state.copy(resolving = false, message = null)
+                if (!io.isShutdown) io.execute { NativeBridge.stopPlayback() }
+                return true
+            }
             if (state.onDetails) {
                 if (details.openFilter != null) {
                     details = details.copy(openFilter = null)
                 } else {
                     reqSeq.incrementAndGet()
-                    state = state.copy(onDetails = false, loading = false, details = null, message = null)
+                    state = state.copy(onDetails = false, loading = false, resolving = false, details = null, message = null)
                     if (homeDirty) {
                         homeDirty = false
                         loadHome(state.provider)

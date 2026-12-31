@@ -265,6 +265,9 @@ class MainActivity : ComponentActivity() {
         if (::dialogs.isInitialized) dialogs.dismissAll()
         if (::nativeUi.isInitialized) nativeUi.destroy()
         if (::player.isInitialized) player.stopKeepAlive()
+        if (isFinishing && !ioExecutor.isShutdown) {
+            ioExecutor.execute { NativeBridge.shutdown() }
+        }
         ioExecutor.shutdown()
         uiExecutor.shutdown()
         netExecutor.shutdown()

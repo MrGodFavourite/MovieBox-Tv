@@ -2,6 +2,7 @@ package com.moviebox.tv
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
@@ -69,6 +70,8 @@ class PlayerBridge(
                             putExtra("subs", subs)
                             putExtra("subs.enable", subs)
                             if (subUri.scheme == "content") {
+                                // The read grant covers clipData, not URIs passed only in extras.
+                                clipData = ClipData.newRawUri("subtitle", subUri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                         }

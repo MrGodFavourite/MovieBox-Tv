@@ -514,7 +514,8 @@ pub async fn start_in_process_proxy(
     let proxied_url = format!("http://127.0.0.1:{port}/{token}{proxy_path}");
 
     let handle = tokio::spawn(async move {
-        const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+        // A paused player holds no connection, so use the same 6 hours as the watchdog.
+        const IDLE_TIMEOUT: Duration = Duration::from_secs(WATCHDOG_IDLE_SECS);
         let active_connections = Arc::new(AtomicUsize::new(0));
         let last_activity = Arc::new(Mutex::new(Instant::now()));
         let mut idle_tick = tokio::time::interval(Duration::from_secs(30));

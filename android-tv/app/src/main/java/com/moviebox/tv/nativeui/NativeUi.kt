@@ -179,7 +179,7 @@ fun homeRows(home: Home): List<HomeRow> = buildList {
 }
 
 private enum class PopupMode {
-    NONE, BROWSE, PROVIDER, SETTINGS, SOURCES, ADDONS, THEME, SUBTITLES, HELP, OVERVIEW
+    NONE, BROWSE, PROVIDER, SETTINGS, SOURCES, ADDONS, THEME, SUBTITLES, DOWNLOAD_SUBTITLES, HELP, OVERVIEW
 }
 
 /**
@@ -214,6 +214,13 @@ class NativeUi(
     var popupScroll by mutableStateOf(0)
 
     private val reqSeq = AtomicLong(0)
+    private val playSeq = AtomicLong(0)
+    // Paging state for the results row; listEpoch changes whenever the list is replaced.
+    private var listEpoch = 0L
+    private var homeTab = "2"
+    private var pageNum = 1
+    private var noMore = true
+    private var loadingMore = false
     private var readySignaled = false
     private var homeDirty = false
     private var popupMode = PopupMode.NONE
@@ -264,6 +271,11 @@ class NativeUi(
 
     fun loadHome(provider: String = state.provider, tabId: String = "2") {
         val seq = reqSeq.incrementAndGet()
+        listEpoch++
+        homeTab = tabId
+        pageNum = 1
+        noMore = true
+        loadingMore = false
         homeDirty = false
         popupMode = PopupMode.NONE
         state = state.copy(
@@ -289,6 +301,7 @@ class NativeUi(
                     message = res.error
                 )
                 home = HomeCursor()
+                noMore = res.provider.equals("Addons", ignoreCase = true)
                 if (!readySignaled) {
                     readySignaled = true
                     onReady()
@@ -300,9 +313,81 @@ class NativeUi(
     fun refreshHome() {
         if (!state.onDetails) {
             homeDirty = false
-            loadHome(state.provider)
+            refreshLibrary()
         } else {
             homeDirty = true
+        }
+    }
+
+    /** Updates history and favorites without replacing search or browse results. */
+    private fun refreshLibrary() {
+        val epoch = listEpoch
+        val provider = state.provider
+        val query = state.home?.query.orEmpty()
+        io.execute {
+            val continuing = NativeBridge.search(provider, "/continue").items.map { it.card }
+            val favorites = NativeBridge.search(provider, "/favorites").items.map { it.card }
+            val history = if (query.equals("/history", ignoreCase = true)) {
+                NativeBridge.search(provider, "/history").items.map { it.card }
+            } else {
+                null
+            }
+            handler.post {
+                if (epoch != listEpoch) return@post
+                val current = state.home ?: return@post
+                val results = when {
+                    query.equals("/favorites", ignoreCase = true) -> favorites
+                    history != null -> history
+                    else -> current.results
+                }
+                state = state.copy(
+                    home = current.copy(
+                        continueWatching = continuing,
+                        favorites = favorites,
+                        results = results
+                    )
+                )
+            }
+        }
+    }
+
+    private fun loadMore() {
+        val current = state.home ?: return
+        if (loadingMore || noMore || state.loading) return
+        loadingMore = true
+        val epoch = listEpoch
+        val provider = state.provider
+        val tab = homeTab
+        val next = pageNum + 1
+        val query = current.query
+        io.execute {
+            val cards: List<Card>
+            val last: Boolean
+            val error: String?
+            if (query.isEmpty()) {
+                val res = NativeBridge.home(provider, tab, next)
+                cards = res.home.results
+                last = false
+                error = res.error
+            } else {
+                val res = NativeBridge.search(provider, query, next)
+                cards = res.items.map { it.card }
+                last = res.exhausted
+                error = res.error
+            }
+            handler.post {
+                if (epoch != listEpoch) return@post
+                loadingMore = false
+                if (error != null) return@post
+                val shown = state.home ?: return@post
+                val seen = shown.results.mapTo(HashSet()) { "${it.provider}/${it.id}" }
+                val fresh = cards.filter { seen.add("${it.provider}/${it.id}") }
+                if (last || fresh.isEmpty()) noMore = true
+                if (fresh.isNotEmpty()) {
+                    pageNum = next
+                    state = state.copy(home = shown.copy(results = shown.results + fresh))
+                }
+            }
         }
     }
 
@@ -346,6 +431,10 @@ class NativeUi(
             return
         }
         val seq = reqSeq.incrementAndGet()
+        listEpoch++
+        pageNum = 1
+        noMore = true
+        loadingMore = false
         popupMode = PopupMode.NONE
         val provider = state.provider
         val title = when {
@@ -381,6 +470,7 @@ class NativeUi(
                     message = res.error ?: if (cards.isNotEmpty()) "Found ${cards.size} results." else null
                 )
                 home = HomeCursor()
+                noMore = res.exhausted
             }
         }
     }
@@ -501,6 +591,7 @@ class NativeUi(
 
     private fun requestPlayback(streamIndex: Int) {
         val d = state.details ?: return
+        if (d.fetching) return
         if (d.subtitles.size > 1) {
             pendingSubtitleStreamIndex = streamIndex
             popupMode = PopupMode.SUBTITLES
@@ -520,6 +611,7 @@ class NativeUi(
     private fun resolveAndPlay(streamIndex: Int, subtitleIndex: Int) {
         if (state.resolving) return
         val seq = reqSeq.incrementAndGet()
+        val play = playSeq.incrementAndGet()
         state = state.copy(resolving = true, message = "Resolving stream\u2026")
         io.execute {
             val res = NativeBridge.resolvePlayback(streamIndex, subtitleIndex)
@@ -531,6 +623,8 @@ class NativeUi(
                     return@post
                 }
                 if (seq != reqSeq.get()) {
+                    // A newer play owns the resolving flag and the native player session.
+                    if (play != playSeq.get()) return@post
                     if (state.resolving) state = state.copy(resolving = false)
                     if (res.ok && !io.isShutdown) {
                         io.execute { NativeBridge.stopPlayback() }
@@ -543,11 +637,31 @@ class NativeUi(
         }
     }
 
-    private fun startDownload(streamIndex: Int) {
+    private fun requestDownload(streamIndex: Int) {
+        val d = state.details ?: return
+        if (d.fetching) return
+        if (d.subtitles.size > 1) {
+            pendingSubtitleStreamIndex = streamIndex
+            popupMode = PopupMode.DOWNLOAD_SUBTITLES
+            popupScroll = 0
+            val rows = buildList {
+                add(PopupRow("Auto / Best English", ""))
+                d.subtitles.forEach { add(PopupRow(it, "")) }
+                add(PopupRow("No subtitles", ""))
+            }
+            state = state.copy(
+                popup = Popup("Download subtitles", false, rows, emptyList(), 0, emptyList(), 0)
+            )
+            return
+        }
+        startDownload(streamIndex, -1)
+    }
+
+    private fun startDownload(streamIndex: Int, subtitleIndex: Int) {
         val customDir = prefs.getString("download_dir", null).orEmpty()
         state = state.copy(message = "Starting download\u2026")
         io.execute {
-            val res = NativeBridge.startDownload(streamIndex, customDir)
+            val res = NativeBridge.startDownload(streamIndex, subtitleIndex, customDir)
             handler.post {
                 if (res.ok) {
                     state = state.copy(message = res.message)
@@ -606,7 +720,7 @@ class NativeUi(
                     state = state.copy(
                         message = if (fav) "Added to Favorites" else "Removed from Favorites"
                     )
-                    loadHome(state.provider)
+                    refreshLibrary()
                 }
             }
         }
@@ -618,7 +732,7 @@ class NativeUi(
             val stream = filteredStreams(d, details.filter).getOrNull(details.stream)
                 ?: d.streams.firstOrNull()
             if (stream != null) {
-                startDownload(stream.index)
+                requestDownload(stream.index)
             } else {
                 state = state.copy(message = "No playable stream to download.")
             }
@@ -796,6 +910,12 @@ class NativeUi(
     fun onKey(event: KeyEvent): Boolean {
         val code = event.keyCode
         val action = event.action
+        // Ignore navigation until native init finishes; Back and volume keys still work.
+        if (!NativeBridge.isReady) {
+            return code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_SEARCH ||
+                code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
+                code == KeyEvent.KEYCODE_NUMPAD_ENTER
+        }
         if (code == KeyEvent.KEYCODE_MENU) {
             if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 onOpenMenuDrawer()
@@ -836,7 +956,7 @@ class NativeUi(
                     state = state.copy(onDetails = false, loading = false, resolving = false, details = null, message = null)
                     if (homeDirty) {
                         homeDirty = false
-                        loadHome(state.provider)
+                        refreshLibrary()
                     }
                 }
             } else if (!state.home?.query.isNullOrEmpty()) {
@@ -949,6 +1069,18 @@ class NativeUi(
                 closePopup()
                 if (streamIdx >= 0) {
                     resolveAndPlay(streamIdx, if (idx == 0) -1 else idx - 1)
+                }
+            }
+            PopupMode.DOWNLOAD_SUBTITLES -> {
+                val streamIdx = pendingSubtitleStreamIndex
+                closePopup()
+                if (streamIdx >= 0) {
+                    val choice = when (idx) {
+                        0 -> -1
+                        popup.rows.lastIndex -> -2
+                        else -> idx - 1
+                    }
+                    startDownload(streamIdx, choice)
                 }
             }
             PopupMode.SETTINGS -> {
@@ -1113,6 +1245,7 @@ class NativeUi(
                     val r = rows.getOrNull(home.row) ?: return true
                     val cur = home.cols[r.kind] ?: 0
                     home = home.copy(cols = home.cols + (r.kind to (cur + 1).coerceAtMost(r.cards.size - 1)))
+                    if (r.kind == RowKind.RESULTS && cur + 5 >= r.cards.size) loadMore()
                 }
                 return true
             }
@@ -1221,7 +1354,7 @@ class NativeUi(
             Zone.BUTTONS -> when (details.index) {
                 0 -> activeStream?.let { requestPlayback(it.index) }
                 1 -> toggleFavoriteCurrent()
-                2 -> activeStream?.let { startDownload(it.index) }
+                2 -> activeStream?.let { requestDownload(it.index) }
                 else -> {
                     if (visibleStreams.isNotEmpty()) {
                         details = details.copy(zone = Zone.STREAMS, openFilter = null)
@@ -1314,7 +1447,7 @@ class NativeUi(
                         if (state.onDetails) {
                             state.details?.let { d ->
                                 filteredStreams(d, details.filter).getOrNull(details.stream)
-                            }?.let { startDownload(it.index) }
+                            }?.let { requestDownload(it.index) }
                         } else {
                             focusedCard()?.let(::openCard)
                         }

@@ -57,6 +57,11 @@ struct BridgeRuntime {
     active_proxy: Mutex<Option<tokio::task::JoinHandle<()>>>,
     last_details: Mutex<Option<CachedDetailsSession>>,
     active_download: Mutex<Option<ActiveDownload>>,
+    /// Only the newest details request may replace `last_details`.
+    details_seq: AtomicU64,
+    /// Bumped by every play and stop, so a late resolve cannot touch a newer one.
+    play_seq: AtomicU64,
+    last_stop: AtomicU64,
 }
 
 static BRIDGE: OnceLock<Result<BridgeRuntime, String>> = OnceLock::new();
@@ -211,9 +216,20 @@ fn get_or_init_bridge(
             active_proxy: Mutex::new(None),
             last_details: Mutex::new(None),
             active_download: Mutex::new(None),
+            details_seq: AtomicU64::new(0),
+            play_seq: AtomicU64::new(0),
+            last_stop: AtomicU64::new(0),
         })
     });
     result.as_ref().map_err(Clone::clone)
+}
+
+/// The initialized bridge. Only `nativeInit` may create it, because only it has the app folders.
+fn bridge() -> Result<&'static BridgeRuntime, String> {
+    match BRIDGE.get() {
+        Some(result) => result.as_ref().map_err(Clone::clone),
+        None => Err("MovieBox is still starting.".to_string()),
+    }
 }
 
 fn read_jstring(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, String> {
@@ -267,31 +283,72 @@ fn providers_json() -> String {
     serde_json::to_string(&labels).unwrap_or_else(|_| r#"["MovieBox"]"#.to_string())
 }
 
+fn history_card(item: &WatchHistoryItem) -> BridgeCard {
+    let provider = ProviderKind::parse(&item.provider).unwrap_or(ProviderKind::MovieBox);
+    BridgeCard {
+        id: item.subject_id.clone(),
+        provider: provider.label().to_string(),
+        title: item.title.clone(),
+        year: item.release_year.clone(),
+        series: item.stype == 2,
+        image: item.cover_url.clone(),
+        progress: item.progress_percentage(),
+        rating: None,
+        duration: None,
+        genres: None,
+        season: item.season,
+        episode: item.episode.max(1),
+    }
+}
+
 fn history_cards() -> Vec<BridgeCard> {
     let history = HistoryManager::new();
-    history
-        .recent
-        .iter()
-        .rev()
-        .take(30)
-        .map(|item| {
-            let provider = ProviderKind::parse(&item.provider).unwrap_or(ProviderKind::MovieBox);
-            BridgeCard {
-                id: item.subject_id.clone(),
-                provider: provider.label().to_string(),
-                title: item.title.clone(),
-                year: item.release_year.clone(),
-                series: item.stype == 2,
-                image: item.cover_url.clone(),
-                progress: item.progress_percentage(),
-                rating: None,
-                duration: None,
-                genres: None,
-                season: item.season,
-                episode: item.episode.max(1),
-            }
+    history.recent.iter().rev().take(30).map(history_card).collect()
+}
+
+fn is_finished(item: &WatchHistoryItem) -> bool {
+    item.completed
+        || item.duration_seconds.is_some_and(|d| {
+            d > 0 && item.progress_seconds >= (d as f64 * 0.90) as u64
         })
-        .collect()
+}
+
+fn next_episode(details: &MediaDetails, season: usize, episode: usize) -> Option<(usize, usize)> {
+    details
+        .seasons
+        .iter()
+        .flat_map(|s| s.episodes.iter().map(move |e| (s.number, e.number)))
+        .filter(|&pair| pair > (season, episode))
+        .min()
+}
+
+/// Continue Watching: finished movies drop out, finished episodes move on to the next one.
+fn continue_card(item: &WatchHistoryItem) -> Option<BridgeCard> {
+    let mut card = history_card(item);
+    if !is_finished(item) {
+        return Some(card);
+    }
+    if item.stype != 2 {
+        return None;
+    }
+    card.progress = None;
+    let provider = ProviderKind::parse(&item.provider).unwrap_or(ProviderKind::MovieBox);
+    // Without cached details the card keeps its episode; opening it advances.
+    if let Some(details) =
+        moviebox_tui::cache::get_provider_details_cache_stale(provider, &item.subject_id)
+    {
+        let (season, episode) = next_episode(&details, item.season, item.episode)?;
+        card.season = season;
+        card.episode = episode;
+    }
+    Some(card)
+}
+
+fn continue_cards() -> Vec<BridgeCard> {
+    let history = HistoryManager::new();
+    let mut items: Vec<&WatchHistoryItem> = history.recent.iter().collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.timestamp));
+    items.into_iter().filter_map(continue_card).take(30).collect()
 }
 
 fn favorite_cards() -> Vec<BridgeCard> {
@@ -321,7 +378,7 @@ fn favorite_cards() -> Vec<BridgeCard> {
 }
 
 fn execute_home_json(provider: &str, tab_id: &str, page: usize) -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(err) => return error_json(err),
     };
@@ -329,7 +386,7 @@ fn execute_home_json(provider: &str, tab_id: &str, page: usize) -> String {
     let page_num = page.max(1);
     let tab = if tab_id.trim().is_empty() { "2" } else { tab_id.trim() };
 
-    let cw = history_cards();
+    let cw = continue_cards();
     let favs = favorite_cards();
     let cfg = moviebox_tui::config::load();
     let providers: Vec<&'static str> = enabled_providers_from_config(&cfg)
@@ -493,7 +550,7 @@ fn execute_home_json(provider: &str, tab_id: &str, page: usize) -> String {
 }
 
 fn execute_search_json(provider: &str, query: &str, page: usize, force_refresh: bool) -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(err) => return error_json(err),
     };
@@ -517,6 +574,18 @@ fn execute_search_json(provider: &str, query: &str, page: usize, force_refresh: 
             "page": 1,
             "exhausted": true,
             "results": history_cards(),
+        })
+        .to_string();
+    }
+
+    if trimmed.eq_ignore_ascii_case("/continue") {
+        return json!({
+            "ok": true,
+            "provider": provider,
+            "query": "/continue",
+            "page": 1,
+            "exhausted": true,
+            "results": continue_cards(),
         })
         .to_string();
     }
@@ -639,6 +708,153 @@ fn serialize_details_session(session: &CachedDetailsSession, stream_error: Optio
     .to_string()
 }
 
+/// Loads another audio version of a title, keeping the metadata the dub page lacks.
+fn load_variant(
+    bridge: &BridgeRuntime,
+    provider: ProviderKind,
+    base: &MediaDetails,
+    subject_id: &str,
+    force_refresh: bool,
+) -> Result<MediaDetails, String> {
+    let mut details = bridge.runtime.block_on(moviebox_tui::details::fetch_details(
+        &bridge.service,
+        provider,
+        subject_id,
+        force_refresh,
+    ))?;
+    if details.dubs.is_empty() {
+        details.dubs = base.dubs.clone();
+    }
+    if details.seasons.is_empty() {
+        details.seasons = base.seasons.clone();
+    }
+    details.title = base.title.clone();
+    details.description = base.description.clone().or(details.description);
+    details.poster_url = base.poster_url.clone().or(details.poster_url);
+    Ok(details)
+}
+
+/// The audio version to open: one already watched or favorited, else original, else English.
+fn preferred_subject(
+    history: &HistoryManager,
+    provider: ProviderKind,
+    details: &MediaDetails,
+    subject_id: &str,
+) -> String {
+    let same_provider =
+        |p: &str| ProviderKind::parse(p).unwrap_or(ProviderKind::MovieBox) == provider;
+    let watched = |id: &str| {
+        history
+            .recent
+            .iter()
+            .any(|i| i.subject_id == id && same_provider(&i.provider))
+    };
+    if watched(subject_id) {
+        return subject_id.to_string();
+    }
+    let siblings = details.sibling_ids();
+    if let Some(item) = history
+        .recent
+        .iter()
+        .filter(|i| siblings.contains(&i.subject_id) && same_provider(&i.provider))
+        .max_by_key(|i| i.timestamp)
+    {
+        return item.subject_id.clone();
+    }
+    if FavoritesManager::new()
+        .items
+        .iter()
+        .any(|i| i.subject_id == subject_id && same_provider(&i.provider))
+    {
+        return subject_id.to_string();
+    }
+    // Whole words only, so "Bengali" does not count as "eng".
+    let find = |wanted: [&str; 2]| {
+        details.dubs.iter().find(|dub| {
+            format!("{} {}", dub.language, dub.label)
+                .to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| wanted.contains(&word))
+        })
+    };
+    find(["original", "orig"])
+        .or_else(|| find(["english", "eng"]))
+        .map(|dub| dub.subject_id.clone())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| subject_id.to_string())
+}
+
+/// Picks the episode to show. A season of 0 means "resume from history".
+fn resume_point(
+    history: &HistoryManager,
+    provider: ProviderKind,
+    subject_id: &str,
+    details: &MediaDetails,
+    season: usize,
+    episode: usize,
+) -> (usize, usize) {
+    let mut probe = WatchHistoryItem::from_details(provider.cache_key(), details, 0, 0);
+    probe.subject_id = subject_id.to_string();
+    let Some(item) = history
+        .recent
+        .iter()
+        .find(|i| HistoryManager::is_same_show(i, &probe))
+    else {
+        return (season, episode);
+    };
+    let requested_last = season == item.season && episode == item.episode;
+    if item.season == 0 || !(season == 0 || requested_last) {
+        return (season, episode);
+    }
+    if is_finished(item)
+        && let Some(next) = next_episode(details, item.season, item.episode)
+    {
+        return next;
+    }
+    (item.season, item.episode.max(1))
+}
+
+/// Fetches streams and saves the session, unless a newer request has started since `ticket`.
+fn load_session(
+    bridge: &BridgeRuntime,
+    ticket: u64,
+    provider: ProviderKind,
+    subject_id: String,
+    details: MediaDetails,
+    season: usize,
+    episode: usize,
+) -> String {
+    let (streams, subtitles, stream_err) = match bridge.runtime.block_on(
+        moviebox_tui::details::fetch_streams(
+            &bridge.service,
+            &details,
+            &subject_id,
+            season,
+            episode,
+        ),
+    ) {
+        Ok((s, subs)) => (s, subs, None),
+        Err(err) => (Vec::new(), Vec::new(), Some(err)),
+    };
+
+    let session = CachedDetailsSession {
+        provider,
+        subject_id,
+        details,
+        season,
+        episode,
+        streams,
+        subtitles,
+    };
+    let out = serialize_details_session(&session, stream_err);
+    if let Ok(mut guard) = bridge.last_details.lock()
+        && bridge.details_seq.load(Ordering::SeqCst) == ticket
+    {
+        *guard = Some(session);
+    }
+    out
+}
+
 fn execute_details_json(
     provider: &str,
     subject_id: &str,
@@ -646,12 +862,13 @@ fn execute_details_json(
     episode: usize,
     force_refresh: bool,
 ) -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(err) => return error_json(err),
     };
+    let ticket = bridge.details_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let provider_kind = ProviderKind::parse(provider).unwrap_or(ProviderKind::MovieBox);
-    let details = match bridge.runtime.block_on(moviebox_tui::details::fetch_details(
+    let mut details = match bridge.runtime.block_on(moviebox_tui::details::fetch_details(
         &bridge.service,
         provider_kind,
         subject_id,
@@ -661,61 +878,65 @@ fn execute_details_json(
         Err(err) => return error_json(err),
     };
 
+    let history = HistoryManager::new();
+    let mut target_id = subject_id.to_string();
+    let preferred = preferred_subject(&history, details.id.provider, &details, subject_id);
+    if preferred != target_id
+        && let Ok(variant) = load_variant(
+            bridge,
+            details.id.provider,
+            &details,
+            &preferred,
+            force_refresh,
+        )
+    {
+        details = variant;
+        target_id = preferred;
+    }
+
     let (eff_season, eff_episode) = if details.is_series() {
+        // A card for another audio version has no usable episode of its own.
+        let (season, episode) = if target_id == subject_id {
+            (season, episode)
+        } else {
+            (0, 0)
+        };
+        let (season, episode) = resume_point(
+            &history,
+            details.id.provider,
+            &target_id,
+            &details,
+            season,
+            episode,
+        );
         let s = if season > 0 {
             season
         } else {
             details.seasons.first().map(|x| x.number).unwrap_or(1)
         };
-        let e = if episode > 0 {
-            episode
-        } else {
-            details
-                .seasons
-                .iter()
-                .find(|x| x.number == s)
-                .and_then(|x| x.episodes.first().map(|ep| ep.number))
-                .unwrap_or(1)
-        };
+        let first = details
+            .seasons
+            .iter()
+            .find(|x| x.number == s)
+            .and_then(|x| x.episodes.first().map(|ep| ep.number))
+            .unwrap_or(1);
+        // Search results carry episode 1 with no season, which is not a real choice.
+        let e = if season > 0 && episode > 0 { episode } else { first };
         (s, e)
     } else {
         (0, 0)
     };
 
-    let (streams, subtitles, stream_err) = match bridge.runtime.block_on(
-        moviebox_tui::details::fetch_streams(
-            &bridge.service,
-            &details,
-            subject_id,
-            eff_season,
-            eff_episode,
-        ),
-    ) {
-        Ok((s, subs)) => (s, subs, None),
-        Err(err) => (Vec::new(), Vec::new(), Some(err)),
-    };
-
-    let session = CachedDetailsSession {
-        provider: details.id.provider,
-        subject_id: subject_id.to_string(),
-        details,
-        season: eff_season,
-        episode: eff_episode,
-        streams,
-        subtitles,
-    };
-    let out = serialize_details_session(&session, stream_err);
-    if let Ok(mut guard) = bridge.last_details.lock() {
-        *guard = Some(session);
-    }
-    out
+    let provider = details.id.provider;
+    load_session(bridge, ticket, provider, target_id, details, eff_season, eff_episode)
 }
 
 fn execute_switch_episode_json(season: usize, episode: usize) -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(err) => return error_json(err),
     };
+    let ticket = bridge.details_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let (provider, subject_id, details) = {
         let guard = match bridge.last_details.lock() {
             Ok(g) => g,
@@ -738,41 +959,16 @@ fn execute_switch_episode_json(season: usize, episode: usize) -> String {
             .unwrap_or(1)
     };
 
-    let (streams, subtitles, stream_err) = match bridge.runtime.block_on(
-        moviebox_tui::details::fetch_streams(
-            &bridge.service,
-            &details,
-            &subject_id,
-            season,
-            eff_episode,
-        ),
-    ) {
-        Ok((s, subs)) => (s, subs, None),
-        Err(err) => (Vec::new(), Vec::new(), Some(err)),
-    };
-
-    let session = CachedDetailsSession {
-        provider,
-        subject_id,
-        details,
-        season,
-        episode: eff_episode,
-        streams,
-        subtitles,
-    };
-    let out = serialize_details_session(&session, stream_err);
-    if let Ok(mut guard) = bridge.last_details.lock() {
-        *guard = Some(session);
-    }
-    out
+    load_session(bridge, ticket, provider, subject_id, details, season, eff_episode)
 }
 
 fn execute_switch_language_json(language_index: usize) -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(err) => return error_json(err),
     };
-    let (provider_label, target_id, season, episode) = {
+    let ticket = bridge.details_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let (provider, base, target_id, season, episode) = {
         let guard = match bridge.last_details.lock() {
             Ok(g) => g,
             Err(_) => return error_json("Details lock poisoned"),
@@ -784,20 +980,35 @@ fn execute_switch_language_json(language_index: usize) -> String {
             return error_json("Invalid language selection.");
         };
         (
-            sess.provider.label().to_string(),
+            sess.provider,
+            sess.details.clone(),
             dub.subject_id.clone(),
             sess.season,
             sess.episode,
         )
     };
-    execute_details_json(&provider_label, &target_id, season, episode, false)
+    match load_variant(bridge, provider, &base, &target_id, false) {
+        Ok(details) => {
+            load_session(bridge, ticket, provider, target_id, details, season, episode)
+        }
+        Err(err) => error_json(err),
+    }
+}
+
+/// A resolve that was cancelled or replaced: clean up only if nothing newer is playing.
+fn abandoned_playback(bridge: &BridgeRuntime) -> String {
+    if bridge.last_stop.load(Ordering::SeqCst) == bridge.play_seq.load(Ordering::SeqCst) {
+        stop_active_torrent_if_idle(bridge);
+    }
+    error_json("Playback was cancelled.")
 }
 
 fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(err) => return error_json(err),
     };
+    let ticket = bridge.play_seq.fetch_add(1, Ordering::SeqCst) + 1;
 
     let (provider, subject_id, details, season, episode, release, subtitles) = {
         let guard = match bridge.last_details.lock() {
@@ -854,10 +1065,16 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
     )) {
         Ok(s) => s,
         Err(err) => {
+            if bridge.play_seq.load(Ordering::SeqCst) != ticket {
+                return abandoned_playback(bridge);
+            }
             stop_active_torrent_if_idle(bridge);
             return error_json(err);
         }
     };
+    if bridge.play_seq.load(Ordering::SeqCst) != ticket {
+        return abandoned_playback(bridge);
+    }
 
     let needs_proxy = !source.headers.is_empty()
         || moviebox_tui::player::is_dash_url(&source.url);
@@ -876,10 +1093,15 @@ fn execute_resolve_playback_json(stream_index: usize, subtitle_index: i32) -> St
             source.max_height,
         )) {
             Ok((proxied_url, handle)) => {
-                if let Ok(mut guard) = bridge.active_proxy.lock()
-                    && let Some(prev) = guard.replace(handle)
-                {
-                    prev.abort();
+                if let Ok(mut guard) = bridge.active_proxy.lock() {
+                    if bridge.play_seq.load(Ordering::SeqCst) != ticket {
+                        handle.abort();
+                        drop(guard);
+                        return abandoned_playback(bridge);
+                    }
+                    if let Some(prev) = guard.replace(handle) {
+                        prev.abort();
+                    }
                 }
                 (proxied_url, Vec::new())
             }
@@ -985,13 +1207,17 @@ fn execute_toggle_favorite(
     favs.toggle(item)
 }
 
-fn execute_start_download_json(stream_index: usize, custom_dir: &str) -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+fn execute_start_download_json(
+    stream_index: usize,
+    subtitle_index: i32,
+    custom_dir: &str,
+) -> String {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(err) => return error_json(err),
     };
 
-    let (details, season, episode, release) = {
+    let (details, season, episode, release, subtitles) = {
         let guard = match bridge.last_details.lock() {
             Ok(g) => g,
             Err(_) => return error_json("Details lock poisoned"),
@@ -1002,7 +1228,13 @@ fn execute_start_download_json(stream_index: usize, custom_dir: &str) -> String 
         let Some(rel) = sess.streams.get(stream_index).cloned() else {
             return error_json("Selected stream is no longer available.");
         };
-        (sess.details.clone(), sess.season, sess.episode, rel)
+        (
+            sess.details.clone(),
+            sess.season,
+            sess.episode,
+            rel,
+            sess.subtitles.clone(),
+        )
     };
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1033,6 +1265,8 @@ fn execute_start_download_json(stream_index: usize, custom_dir: &str) -> String 
             season,
             episode,
             custom_path.as_deref(),
+            &subtitles,
+            subtitle_index,
             Arc::clone(&cancel),
             move |p| {
                 let pct = match p.total {
@@ -1063,7 +1297,7 @@ fn execute_start_download_json(stream_index: usize, custom_dir: &str) -> String 
 }
 
 fn execute_download_status_json() -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(_) => return json!({ "active": false }).to_string(),
     };
@@ -1115,7 +1349,7 @@ fn execute_download_status_json() -> String {
 }
 
 fn execute_cancel_download() -> bool {
-    let Ok(bridge) = get_or_init_bridge(None, None, None, None, None, None) else {
+    let Ok(bridge) = bridge() else {
         return false;
     };
     if let Ok(guard) = bridge.active_download.lock()
@@ -1192,7 +1426,7 @@ fn execute_settings_get_json() -> String {
 }
 
 fn execute_settings_action_json(action: &str, value: &str) -> String {
-    let bridge = match get_or_init_bridge(None, None, None, None, None, None) {
+    let bridge = match bridge() {
         Ok(b) => b,
         Err(err) => return error_json(err),
     };
@@ -1343,6 +1577,8 @@ fn execute_stop_playback() {
     let Some(Ok(bridge)) = BRIDGE.get() else {
         return;
     };
+    let stopped = bridge.play_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    bridge.last_stop.store(stopped, Ordering::SeqCst);
     if let Ok(mut guard) = bridge.active_proxy.lock()
         && let Some(handle) = guard.take()
     {
@@ -1599,11 +1835,16 @@ pub extern "system" fn Java_com_moviebox_tv_nativeui_NativeBridge_nativeStartDow
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     stream_index: jint,
+    subtitle_index: jint,
     custom_dir: JString<'local>,
 ) -> jstring {
     let idx = stream_index.max(0) as usize;
     let dir = read_jstring(&mut env, &custom_dir).unwrap_or_default();
-    let payload = panic::catch_unwind(AssertUnwindSafe(|| execute_start_download_json(idx, &dir)))
+    let payload = panic::catch_unwind(AssertUnwindSafe(|| execute_start_download_json(
+        idx,
+        subtitle_index,
+        &dir,
+    )))
         .unwrap_or_else(|_| error_json("Native bridge panicked starting download"));
     into_jstring(&mut env, &payload)
 }

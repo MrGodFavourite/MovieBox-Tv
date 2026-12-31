@@ -282,6 +282,41 @@ fn direct_playback_source(release: &Release) -> Result<PlaybackSource, String> {
     })
 }
 
+/// The user's chosen folder, or an error. Never falls back to another drive silently.
+fn require_download_dir(dir: &Path) -> Result<PathBuf, String> {
+    let probe = dir.join(format!(".mb_probe_{}", std::process::id()));
+    if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&probe, b"ok").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return Ok(crate::service::ensure_moviebox_subdir(dir));
+    }
+    Err("Download folder is disconnected or unwritable. Reconnect the drive or pick another folder.".to_string())
+}
+
+/// Saves a subtitle beside the video. Failure does not fail the download.
+async fn save_subtitle(
+    service: &MovieBoxService,
+    url: &str,
+    name: Option<&str>,
+    headers: &[(String, String)],
+    video: &Path,
+) {
+    let Ok(cached) = service.download_subtitle_file(url, headers, None).await else {
+        log::warn!("subtitle download failed");
+        return;
+    };
+    let ext = crate::service::subtitle_extension_from_url(url);
+    let suffix = match name.and_then(crate::providers::moviebox::title::language_to_code) {
+        Some(code) => format!("{code}.{ext}"),
+        None => ext.to_string(),
+    };
+    if tokio::fs::copy(cached, video.with_extension(suffix))
+        .await
+        .is_err()
+    {
+        log::warn!("subtitle save failed");
+    }
+}
+
 /// Downloads a resolved media stream to `custom_dir` (or the default download folder)
 /// with progress reporting and cancellation support.
 #[allow(clippy::too_many_arguments)]
@@ -292,6 +327,8 @@ pub async fn download_media<F>(
     season: usize,
     episode: usize,
     custom_dir: Option<&Path>,
+    subtitles: &[SubtitleOption],
+    subtitle_index: i32,
     cancel: Arc<AtomicBool>,
     mut on_progress: F,
 ) -> Result<PathBuf, String>
@@ -310,7 +347,10 @@ where
         );
     }
 
-    let base_dir = crate::service::resolve_download_dir(custom_dir);
+    let base_dir = match custom_dir {
+        Some(dir) => require_download_dir(dir)?,
+        None => crate::service::resolve_download_dir_checked(None)?,
+    };
     let safe_title = crate::download::safe_file_stem(&details.title);
     let (target_dir, file_stem) = crate::download::resolve_media_target(
         &base_dir,
@@ -343,24 +383,29 @@ where
     let ext = guess_extension(&source.url, &release.filename);
     let destination = target_dir.join(format!("{file_stem}.{ext}"));
 
-    let dl_client = if source.headers.is_empty() {
-        service.http_client.clone()
-    } else {
-        let mut hmap = reqwest::header::HeaderMap::new();
-        for (k, v) in &source.headers {
+    // No whole-request timeout here: a large file takes far longer than an API call.
+    let headers = source.headers.clone();
+    let user_agent = service.client.user_agent().to_string();
+    let dl_client = crate::net::build_http_client(move || {
+        let mut map = reqwest::header::HeaderMap::new();
+        for (k, v) in &headers {
             if let (Ok(name), Ok(val)) = (
                 reqwest::header::HeaderName::from_bytes(k.as_bytes()),
                 reqwest::header::HeaderValue::from_str(v),
             ) {
-                hmap.insert(name, val);
+                map.insert(name, val);
             }
         }
-        reqwest::Client::builder()
-            .dns_resolver(Arc::new(crate::net::FallbackResolver::new()))
-            .default_headers(hmap)
-            .build()
-            .unwrap_or_else(|_| service.http_client.clone())
-    };
+        if !map.contains_key(reqwest::header::USER_AGENT)
+            && let Ok(val) = reqwest::header::HeaderValue::from_str(&user_agent)
+        {
+            map.insert(reqwest::header::USER_AGENT, val);
+        }
+        crate::net::http_client_builder_base()
+            .no_gzip()
+            .no_brotli()
+            .default_headers(map)
+    });
 
     let outcome = crate::download::download(
         &dl_client,
@@ -373,7 +418,34 @@ where
     .map_err(|e| e.user_message())?;
 
     match outcome {
-        DownloadOutcome::Completed { .. } => Ok(destination),
+        DownloadOutcome::Completed { .. } => {
+            // -1 picks English or the first track; -2 means no subtitles.
+            if subtitle_index != -2 {
+                let chosen = match usize::try_from(subtitle_index) {
+                    Ok(index) => subtitles.get(index),
+                    Err(_) => subtitles
+                        .iter()
+                        .find(|s| {
+                            let lower = s.name.to_ascii_lowercase();
+                            lower.contains("english") || lower == "en" || lower.starts_with("en ")
+                        })
+                        .or_else(|| subtitles.first()),
+                };
+                if let Some(url) = source.subtitle.as_deref() {
+                    save_subtitle(service, url, None, &source.headers, &destination).await;
+                } else if let Some(sub) = chosen {
+                    save_subtitle(
+                        service,
+                        &sub.url,
+                        Some(&sub.name),
+                        &source.headers,
+                        &destination,
+                    )
+                    .await;
+                }
+            }
+            Ok(destination)
+        }
         DownloadOutcome::Paused { .. } => Err("Download cancelled.".to_string()),
     }
 }

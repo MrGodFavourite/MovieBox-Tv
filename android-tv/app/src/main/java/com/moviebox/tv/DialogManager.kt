@@ -826,8 +826,6 @@ class DialogManager(
         addAction(MenuIcons.Kind.PHONE, "Addons from phone (Web)") { showPhoneAddonWebDialog() }
         addAction(MenuIcons.Kind.BROWSE, "Movies & Shows (Streaming Mode)") { send("/stream\r") }
         addAction(MenuIcons.Kind.LIVE_TV, "Live TV (IPTV / M3U)") { send("/list\r") }
-        addAction(MenuIcons.Kind.ADDONS, "IPTV sources") { send("/list sources\r") }
-        addAction(MenuIcons.Kind.REFRESH, "Refresh IPTV channels") { send("/list refresh\r") }
 
         addDivider("APP")
         addAction(MenuIcons.Kind.PLAYER, "Default video player") { onPickPlayer() }

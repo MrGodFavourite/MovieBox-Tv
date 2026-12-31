@@ -160,7 +160,7 @@ class MainActivity : ComponentActivity() {
             File(filesDir, "posters.tsv").delete()
 
             backup.restoreSync()
-            val ok = NativeBridge.init(this, prefs.getString("download_dir", null))
+            val ok = NativeBridge.init(this)
             handler.post {
                 if (isFinishing || isDestroyed) return@post
                 if (!ok) {

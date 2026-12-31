@@ -129,7 +129,11 @@ object NativeBridge {
         }
     }
 
-    fun init(context: Context, downloadDirOverride: String? = null): Boolean {
+    /** False until the native side has its folders; input is ignored until then. */
+    val isReady: Boolean
+        get() = initialized
+
+    fun init(context: Context): Boolean {
         if (initialized) return true
         if (!ensureLoaded()) return false
         return synchronized(this) {
@@ -141,8 +145,8 @@ object NativeBridge {
             val cacheDir = File(appCtx.cacheDir, "moviebox").apply { mkdirs() }
             val appDl = (appCtx.getExternalFilesDir("Download") ?: File(filesDir, "Download"))
                 .apply { mkdirs() }
-            val dlDir = downloadDirOverride?.takeIf { it.isNotBlank() }
-                ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            // Only the default folder. A user-picked folder is passed with each download.
+            val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                     ?.takeIf { it.canWrite() }?.absolutePath
                 ?: appDl.absolutePath
 
@@ -377,10 +381,10 @@ object NativeBridge {
         }
     }
 
-    fun startDownload(streamIndex: Int, customDir: String = ""): NativeActionResponse {
+    fun startDownload(streamIndex: Int, subtitleIndex: Int, customDir: String = ""): NativeActionResponse {
         if (!ensureLoaded()) return NativeActionResponse(ok = false, error = "Native bridge unavailable.")
         return try {
-            val root = JSONObject(nativeStartDownload(streamIndex, customDir))
+            val root = JSONObject(nativeStartDownload(streamIndex, subtitleIndex, customDir))
             if (root.optBoolean("ok", false)) {
                 NativeActionResponse(ok = true, message = "Downloading ${root.optString("title")}")
             } else {
@@ -689,7 +693,11 @@ object NativeBridge {
     ): Boolean
 
     @JvmStatic
-    private external fun nativeStartDownload(streamIndex: Int, customDir: String): String
+    private external fun nativeStartDownload(
+        streamIndex: Int,
+        subtitleIndex: Int,
+        customDir: String
+    ): String
 
     @JvmStatic
     private external fun nativeDownloadStatus(): String

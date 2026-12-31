@@ -12,6 +12,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -149,6 +151,9 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var selectedCategory by remember { mutableStateOf("All") }
     var searchQuery by remember { mutableStateOf("") }
+    var favoriteKeys by remember {
+        mutableStateOf(prefs.getStringSet("favorite_channels", emptySet()).orEmpty().toSet())
+    }
     var showCountryDialog by remember { mutableStateOf(false) }
 
     // Active streaming channel state & D-pad focus restoration state
@@ -236,8 +241,17 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
         }
     }
 
-    val categories = remember(channels) {
+    val hasFavorites = remember(channels, favoriteKeys) {
+        channels.any { channelIdentityKey(it) in favoriteKeys }
+    }
+    // Don't leave the user on an empty tab after removing the last favourite.
+    LaunchedEffect(hasFavorites) {
+        if (!hasFavorites && selectedCategory == "Favorites") selectedCategory = "All"
+    }
+
+    val categories = remember(channels, hasFavorites) {
         val list = mutableListOf("All")
+        if (hasFavorites) list.add("Favorites")
         val parsedCategories = channels.map { it.category }
             .filter { it.isNotBlank() && !it.equals("general", ignoreCase = true) }
             .distinct()
@@ -250,10 +264,11 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
         list
     }
 
-    val filteredChannels = remember(channels, selectedCategory, searchQuery) {
+    val filteredChannels = remember(channels, selectedCategory, searchQuery, favoriteKeys) {
         channels.filter { ch ->
             val matchesCategory = when (selectedCategory) {
                 "All" -> true
+                "Favorites" -> channelIdentityKey(ch) in favoriteKeys
                 "Kids" -> ch.category.equals("Kids", ignoreCase = true) ||
                     ch.name.contains("cartoon", ignoreCase = true) ||
                     ch.name.contains("pogo", ignoreCase = true) ||
@@ -652,6 +667,27 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
                             val isTopRow = index < columnCount
                         ChannelItemCard(
                             channel = channel,
+                            isFavorite = channelIdentityKey(channel) in favoriteKeys,
+                            onLongClick = {
+                                val key = channelIdentityKey(channel)
+                                val added = key !in favoriteKeys
+                                favoriteKeys = if (added) favoriteKeys + key else favoriteKeys - key
+                                prefs.edit().putStringSet("favorite_channels", favoriteKeys).apply()
+                                lastFocusedIndex = index
+                                lastFocusedChannelKey = key
+                                if (!added && selectedCategory == "Favorites") {
+                                    lastFocusedIndex = (index - 1).coerceAtLeast(0)
+                                    lastFocusedChannelKey = filteredChannels
+                                        .getOrNull(if (index > 0) index - 1 else 1)
+                                        ?.let { channelIdentityKey(it) }
+                                    focusRestoreNonce++
+                                }
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (added) "Added to Favorites" else "Removed from Favorites",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             modifier = Modifier
                                 .then(if (isTargetCard) Modifier.focusRequester(targetCardFocus) else Modifier)
                                 .then(
@@ -726,14 +762,19 @@ fun LiveTvScreen(onExit: () -> Unit = {}) {
     }
 }
 
+@kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChannelItemCard(
     channel: UnifiedChannel,
     modifier: Modifier = Modifier,
     onFocused: () -> Unit = {},
+    isFavorite: Boolean = false,
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    var okPressed by remember { mutableStateOf(false) }
+    var okHeld by remember { mutableStateOf(false) }
     val zoom by animateFloatAsState(if (isFocused) 1.06f else 1f, tween(120), label = "zoom")
     Card(
         modifier = modifier
@@ -752,7 +793,29 @@ fun ChannelItemCard(
                 color = if (isFocused) CinematicRed else Color.Transparent,
                 shape = RoundedCornerShape(12.dp)
             )
-            .clickable { onClick() },
+            // Remote OK: short press plays, hold toggles favourite.
+            .onPreviewKeyEvent { event ->
+                val code = event.nativeKeyEvent.keyCode
+                if (code != KeyEvent.KEYCODE_DPAD_CENTER && code != KeyEvent.KEYCODE_ENTER &&
+                    code != KeyEvent.KEYCODE_NUMPAD_ENTER
+                ) return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyDown) {
+                    val repeat = event.nativeKeyEvent.repeatCount
+                    if (repeat == 0) {
+                        okPressed = true
+                        okHeld = false
+                    } else if (repeat >= 6 && okPressed && !okHeld) {
+                        okHeld = true
+                        onLongClick()
+                    }
+                } else if (event.type == KeyEventType.KeyUp && okPressed) {
+                    okPressed = false
+                    if (!okHeld) onClick()
+                }
+                true
+            }
+            // Touch screens.
+            .combinedClickable(onLongClick = onLongClick, onClick = onClick),
         colors = CardDefaults.cardColors(
             containerColor = if (isFocused) Color(0xFF252530) else ObsidianCard
         ),
@@ -795,7 +858,7 @@ fun ChannelItemCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = channel.name,
+                text = if (isFavorite) "★ ${channel.name}" else channel.name,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = TextPrimary,

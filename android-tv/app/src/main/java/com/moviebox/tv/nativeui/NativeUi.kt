@@ -350,6 +350,9 @@ class NativeUi(
                         results = results
                     )
                 )
+                // Un-favouriting can remove the last row; keep focus on a real one.
+                val rows = state.home?.let { homeRows(it, state.showHistory) }.orEmpty()
+                if (home.row >= rows.size) home = home.copy(row = rows.size - 1)
             }
         }
     }
@@ -1036,7 +1039,12 @@ class NativeUi(
                 okHeld = false
             } else if (repeatCount >= 6 && !okHeld && state.popup == null && menu == null) {
                 okHeld = true
-                onOpenMenuDrawer()
+                // Holding OK on a poster favourites it; elsewhere it opens the menu.
+                if (!state.onDetails && home.row >= 0 && focusedCard() != null) {
+                    toggleFavoriteCurrent()
+                } else {
+                    onOpenMenuDrawer()
+                }
             }
             return true
         }

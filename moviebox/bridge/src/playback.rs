@@ -81,8 +81,12 @@ pub(super) fn execute_resolve_playback_json(stream_index: usize, subtitle_index:
         return abandoned_playback(bridge);
     }
 
-    let needs_proxy = !source.headers.is_empty()
-        || moviebox_tui::player::is_dash_url(&source.url);
+    let plays_direct = matches!(
+        release.provider,
+        moviebox_tui::providers::models::ProviderKind::MxPlayer
+    );
+    let needs_proxy = moviebox_tui::player::is_dash_url(&source.url)
+        || (!source.headers.is_empty() && !plays_direct);
 
     let proxy_sub = source
         .subtitle

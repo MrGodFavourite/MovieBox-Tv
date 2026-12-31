@@ -2,127 +2,79 @@ package com.moviebox.tv
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
-import android.os.FileObserver
-import android.os.Handler
 import android.widget.Toast
-import org.json.JSONObject
+import androidx.core.content.FileProvider
+import com.moviebox.tv.nativeui.NativeBridge
+import com.moviebox.tv.nativeui.NativePlaybackResponse
 import java.io.File
 import java.util.concurrent.ExecutorService
 
-/** Bridges Rust playback requests to external Android video players and syncs resume progress. */
+/** Launches external Android video players directly from native playback resolution and syncs resume progress. */
 class PlayerBridge(
     private val activity: Activity,
-    private val filesDir: File,
     private val prefs: SharedPreferences,
     private val palette: ThemePalette,
-    private val handler: Handler,
     private val ioExecutor: ExecutorService,
-    private val sendToTerminal: (String) -> Unit
+    private val onHistoryUpdated: () -> Unit
 ) {
     companion object {
         const val REQ_PLAY = 4242
     }
 
-    private val playFile = File(filesDir, "play-request.txt")
-    private var playObserver: FileObserver? = null
     @Volatile
-    private var activePlaybackStatePath: String? = null
+    private var activePlayback: NativePlaybackResponse? = null
+
     @Volatile
     private var keepAliveActive = false
+
     @Volatile
     private var lastLaunchAtMs = 0L
 
-    fun writeOpenScript() {
-        val script = File(filesDir, "open.sh")
-        script.writeText(
-            "#!/system/bin/sh\n" +
-                "for a; do U=\"\$a\"; done\n" +
-                "printf '%s\\n%s\\n' \"\$U\" \"\${MOVIEBOX_PLAYBACK_STATE_FILE:-}\" > \"\$MOVIEBOX_FILES/play-request.tmp\"\n" +
-                "if [ -n \"\${MOVIEBOX_PLAYBACK_HEADERS:-}\" ]; then\n" +
-                "  printf '%s\\n' \"\$MOVIEBOX_PLAYBACK_HEADERS\" >> \"\$MOVIEBOX_FILES/play-request.tmp\"\n" +
-                "fi\n" +
-                "mv \"\$MOVIEBOX_FILES/play-request.tmp\" \"\$MOVIEBOX_FILES/play-request.txt\"\n"
-        )
-        script.setExecutable(true, false)
-    }
-
-    @Suppress("DEPRECATION")
-    fun startObserver() {
-        playObserver?.stopWatching()
-        val mask = FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE
-        val observer = if (Build.VERSION.SDK_INT >= 29) {
-            object : FileObserver(filesDir, mask) {
-                override fun onEvent(event: Int, path: String?) {
-                    if (path == playFile.name) consumePlayRequest()
-                }
-            }
-        } else {
-            object : FileObserver(filesDir.absolutePath, mask) {
-                override fun onEvent(event: Int, path: String?) {
-                    if (path == playFile.name) consumePlayRequest()
-                }
+    fun play(playback: NativePlaybackResponse) {
+        if (!playback.ok || playback.url.isBlank()) {
+            Toast.makeText(activity, playback.error ?: "Unable to play stream.", Toast.LENGTH_LONG).show()
+            return
+        }
+        activePlayback = playback
+        val headers = buildList {
+            addAll(playback.headers)
+            if (!playback.subtitleUrl.isNullOrBlank()) {
+                add("X-Subtitle-Url" to playback.subtitleUrl)
             }
         }
-        observer.startWatching()
-        playObserver = observer
-    }
-
-    fun stopObserver() {
-        playObserver?.stopWatching()
-        playObserver = null
-    }
-
-    fun consumePlayRequest() {
-        if (ioExecutor.isShutdown) return
-        ioExecutor.execute {
-            try {
-                if (!playFile.exists()) return@execute
-                val lines = playFile.readLines()
-                playFile.delete()
-                val url = lines.getOrNull(0)?.trim().orEmpty()
-                val statePath = lines.getOrNull(1)?.trim().orEmpty()
-                val headers = lines.drop(2).mapNotNull { raw ->
-                    val idx = raw.indexOf(':')
-                    if (idx <= 0) null
-                    else {
-                        val k = raw.substring(0, idx).trim()
-                        val v = raw.substring(idx + 1).trim()
-                        if (k.isNotEmpty() && v.isNotEmpty()) k to v else null
-                    }
-                }
-                if (url.isNotEmpty()) {
-                    activePlaybackStatePath = statePath.ifEmpty { null }
-                    handler.post {
-                        if (!activity.isFinishing && !activity.isDestroyed) {
-                            openVideo(url, headers)
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
+        openVideo(playback.url, headers, playback.title.ifBlank { "MovieBox" })
     }
 
     private fun videoIntent(
         url: String,
-        headers: List<Pair<String, String>> = emptyList()
+        headers: List<Pair<String, String>> = emptyList(),
+        title: String = "MovieBox"
     ): Intent =
         Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse(url), "video/*")
             putExtra("return_result", true)
-            putExtra("title", "MovieBox")
+            putExtra("title", title)
             if (headers.isNotEmpty()) {
                 val flatPairs = ArrayList<String>(headers.size * 2)
                 val colonLines = ArrayList<String>(headers.size)
                 for ((k, v) in headers) {
                     if (k.equals("X-Subtitle-Url", ignoreCase = true)) {
-                        val subs = arrayOf<android.os.Parcelable>(Uri.parse(v))
-                        putExtra("subs", subs)
-                        putExtra("subs.enable", subs)
+                        val subUri = resolveSubtitleUri(v)
+                        if (subUri != null) {
+                            val subs = arrayOf<android.os.Parcelable>(subUri)
+                            putExtra("subs", subs)
+                            putExtra("subs.enable", subs)
+                            if (subUri.scheme == "content") {
+                                // The read grant covers clipData, not URIs passed only in extras.
+                                clipData = ClipData.newRawUri("subtitle", subUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        }
                         continue
                     }
                     flatPairs.add(k)
@@ -134,11 +86,28 @@ class PlayerBridge(
                         putExtra("referer", v)
                     }
                 }
-                // Standard MX Player / Nova / VLC / mpv-android header extras
                 putExtra("headers", flatPairs.toTypedArray())
                 putExtra("http_headers", colonLines.toTypedArray())
             }
         }
+
+    private fun resolveSubtitleUri(raw: String): Uri? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true)
+        ) {
+            return Uri.parse(trimmed)
+        }
+        val file = File(trimmed)
+        if (!file.isFile) return null
+        return try {
+            FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+        } catch (_: IllegalArgumentException) {
+            Uri.fromFile(file)
+        }
+    }
 
     private fun startKeepAlive() {
         keepAliveActive = true
@@ -158,10 +127,18 @@ class PlayerBridge(
         }
     }
 
-    /** Stops KeepAliveService once the user genuinely returns from an external player. */
+    private fun stopNativePlaybackAsync() {
+        if (!ioExecutor.isShutdown) {
+            ioExecutor.execute { NativeBridge.stopPlayback() }
+        }
+    }
+
+    /** Stops KeepAliveService and pauses proxy/torrent once the user genuinely returns from an external player. */
     fun onActivityResumed() {
         if (keepAliveActive && System.currentTimeMillis() - lastLaunchAtMs > 1500L) {
             stopKeepAlive()
+            activePlayback = null
+            stopNativePlaybackAsync()
         }
     }
 
@@ -181,14 +158,19 @@ class PlayerBridge(
     fun onActivityResult(requestCode: Int, data: Intent?) {
         if (requestCode != REQ_PLAY) return
         val elapsed = System.currentTimeMillis() - lastLaunchAtMs
-        // SingleTask players often fire an immediate empty RESULT_CANCELED while launching;
-        // keep KeepAliveService running until MainActivity.onResume() when the user returns.
-        if (data != null || elapsed > 1500L) {
+        val genuinelyReturned = data != null || elapsed > 1500L
+        if (genuinelyReturned) {
             stopKeepAlive()
         }
-        val statePath = activePlaybackStatePath
-        activePlaybackStatePath = null
-        if (data == null || statePath.isNullOrEmpty()) return
+        val meta = activePlayback
+        if (genuinelyReturned) {
+            activePlayback = null
+        }
+        if (data == null || meta == null) {
+            if (genuinelyReturned) stopNativePlaybackAsync()
+            return
+        }
+
         fun num(vararg keys: String): Long {
             for (k in keys) {
                 val v = data.extras?.get(k)
@@ -198,48 +180,60 @@ class PlayerBridge(
         }
         val pos = num("position", "extra_position")
         val dur = num("duration", "extra_duration")
-        if (pos < 0) return
+        if (pos < 0) {
+            if (genuinelyReturned) stopNativePlaybackAsync()
+            return
+        }
         val done = data.getStringExtra("end_by") == "playback_completion" ||
             (dur > 0 && pos >= dur * 0.9)
-        syncProgress(statePath, pos, dur, done)
-    }
 
-    private fun syncProgress(explicitPath: String, posMs: Long, durMs: Long, completed: Boolean) {
-        if (ioExecutor.isShutdown) return
-        ioExecutor.execute {
-            try {
-                val target = File(explicitPath).takeIf { it.isFile } ?: return@execute
-                val obj = JSONObject(target.readText())
-                obj.put("progress_seconds", posMs / 1000L)
-                if (durMs > 0) obj.put("duration_seconds", durMs / 1000L)
-                obj.put("timestamp", System.currentTimeMillis() / 1000L)
-                obj.put("completed", completed)
-                val tmp = File(target.parentFile, target.name + ".tmp")
-                tmp.writeText(obj.toString())
-                if (!tmp.renameTo(target)) {
-                    target.writeText(obj.toString())
-                    tmp.delete()
-                }
-                handler.post { sendToTerminal("\u001b[I") }
-            } catch (_: Exception) {
+        if (!ioExecutor.isShutdown) {
+            ioExecutor.execute {
+                NativeBridge.recordProgress(
+                    provider = meta.provider,
+                    subjectId = meta.subjectId,
+                    title = meta.title,
+                    year = meta.year,
+                    series = meta.series,
+                    season = meta.season,
+                    episode = meta.episode,
+                    coverUrl = meta.coverUrl,
+                    progressSecs = pos / 1000L,
+                    durationSecs = if (dur > 0) dur / 1000L else 0L,
+                    completed = done
+                )
+                if (genuinelyReturned) NativeBridge.stopPlayback()
+                onHistoryUpdated()
             }
         }
     }
 
-    private fun openVideo(url: String, headers: List<Pair<String, String>> = emptyList()) {
+    private fun openVideo(
+        url: String,
+        headers: List<Pair<String, String>> = emptyList(),
+        title: String = "MovieBox"
+    ) {
         val saved = prefs.getString("player_pkg", null)
         if (saved != null) {
-            if (launchPlayer(videoIntent(url, headers).setPackage(saved))) return
+            if (launchPlayer(videoIntent(url, headers, title).setPackage(saved))) return
             prefs.edit().remove("player_pkg").apply()
         }
-        pickPlayer(url, headers)
+        pickPlayer(url, headers, title)
     }
 
-    fun pickPlayer(url: String?, headers: List<Pair<String, String>> = emptyList()) {
-        val probe = videoIntent(url ?: "http://example.com/video.mp4", headers)
+    fun pickPlayer(
+        url: String?,
+        headers: List<Pair<String, String>> = emptyList(),
+        title: String = "MovieBox"
+    ) {
+        val probe = videoIntent(url ?: "http://example.com/video.mp4", headers, title)
         val apps = activity.packageManager.queryIntentActivities(probe, 0)
             .distinctBy { it.activityInfo.packageName }
         if (apps.isEmpty()) {
+            if (url != null) {
+                activePlayback = null
+                stopNativePlaybackAsync()
+            }
             Toast.makeText(activity, "No video player found. Install MPV, VLC or Nova.", Toast.LENGTH_LONG).show()
             return
         }
@@ -258,16 +252,27 @@ class PlayerBridge(
                                 .setTitle("Use " + labels[i] + " every time?")
                                 .setPositiveButton("Always") { _, _ ->
                                     prefs.edit().putString("player_pkg", pkg).apply()
-                                    launchPlayer(videoIntent(url, headers).setPackage(pkg))
+                                    launchPlayer(videoIntent(url, headers, title).setPackage(pkg))
                                 }
                                 .setNegativeButton("Just once") { _, _ ->
-                                    launchPlayer(videoIntent(url, headers).setPackage(pkg))
+                                    launchPlayer(videoIntent(url, headers, title).setPackage(pkg))
                                 }
                         )
                     }
                 }
                 .setNeutralButton(if (url == null) "Ask every time" else "Cancel") { _, _ ->
-                    if (url == null) prefs.edit().remove("player_pkg").apply()
+                    if (url == null) {
+                        prefs.edit().remove("player_pkg").apply()
+                    } else {
+                        activePlayback = null
+                        stopNativePlaybackAsync()
+                    }
+                }
+                .setOnCancelListener {
+                    if (url != null) {
+                        activePlayback = null
+                        stopNativePlaybackAsync()
+                    }
                 }
         )
     }

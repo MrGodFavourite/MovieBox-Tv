@@ -253,9 +253,10 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
 
         // TV BFF fallback (/wefeed-tv-bff/subject/play-info/v2) when mobile + H5 web
         // returned no full-length stream or only a 5-15 minute preview.
-        let has_full_recovered = recovered_direct
-            .iter()
-            .any(|(rel, dur)| !rel.mirrors.is_empty() && dur.is_none_or(|d| d > 960));
+        let has_full_recovered = !detector_releases.is_empty()
+            || recovered_direct
+                .iter()
+                .any(|(rel, dur)| !rel.mirrors.is_empty() && dur.is_none_or(|d| d > 960));
         let mobile_has_preview_url = play_info_releases.iter().any(|rel| {
             rel.direct_url()
                 .is_some_and(|u| adapt::is_preview_stream_url(u) || adapt::is_low_tier_stream_url(u))

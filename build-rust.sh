@@ -36,13 +36,13 @@ for abi in "${ABIS[@]}"; do
 done
 
 rustup target add "${TARGETS[@]}"
-cargo build --release "${CARGO_FLAGS[@]}"
+cargo build --release -p moviebox-bridge "${CARGO_FLAGS[@]}"
 
 J=../android-tv/app/src/main/jniLibs
 for i in "${!ABIS[@]}"; do
   abi="${ABIS[$i]}"
   tgt="${TARGETS[$i]}"
-  file "target/$tgt/release/moviebox-tui"
+  file "target/$tgt/release/libmoviebox_bridge.so"
   mkdir -p "$J/$abi"
-  cp "target/$tgt/release/moviebox-tui" "$J/$abi/libmoviebox.so"
+  cp "target/$tgt/release/libmoviebox_bridge.so" "$J/$abi/libmoviebox_bridge.so"
 done

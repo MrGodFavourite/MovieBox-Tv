@@ -19,7 +19,6 @@ class ThemePalette(private val activity: Activity) {
     var colAccent: Int = 0xFF38BDF8.toInt()
         private set
 
-    // Unified native TV surfaces & accents (Suggestions 2, 3, 4)
     val colDrawerBg: Int = 0xFF141418.toInt()
     val colDrawerBorder: Int = 0xFF26262E.toInt()
     val colCardBg: Int = 0xFF1A1A22.toInt()
@@ -31,7 +30,7 @@ class ThemePalette(private val activity: Activity) {
 
     fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
 
-    fun apply(themeName: String, rootLayout: View?, terminalView: View?) {
+    fun apply(themeName: String, rootLayout: View? = null) {
         val isOled = themeName.equals("OLED", ignoreCase = true)
         if (isOled) {
             colBase = 0xFF000000.toInt()
@@ -50,7 +49,6 @@ class ThemePalette(private val activity: Activity) {
         activity.window.statusBarColor = colBase
         activity.window.navigationBarColor = colMantle
         rootLayout?.setBackgroundColor(colBase)
-        terminalView?.setBackgroundColor(colBase)
     }
 
     fun styleDialogWindow(dlg: AlertDialog) {

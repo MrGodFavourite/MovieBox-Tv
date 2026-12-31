@@ -124,8 +124,8 @@ jobs:
       - name: Run Rust tests and clippy
         working-directory: moviebox
         run: |
-          cargo test
-          cargo clippy --all-targets
+          cargo test --workspace
+          cargo clippy --workspace --all-targets
 
   rust-build:
     needs: prepare
@@ -162,7 +162,7 @@ jobs:
       - name: Build Rust (${{ matrix.abi }})
         run: |
           bash build-rust.sh ${{ matrix.abi }}
-          ls -lh android-tv/app/src/main/jniLibs/${{ matrix.abi }}/libmoviebox.so
+          ls -lh android-tv/app/src/main/jniLibs/${{ matrix.abi }}/libmoviebox_bridge.so
 
       - uses: actions/upload-artifact@v4
         with:
@@ -204,7 +204,7 @@ jobs:
           merge-multiple: true
 
       - name: Verify Rust libraries
-        run: ls -lh android-tv/app/src/main/jniLibs/*/libmoviebox.so
+        run: ls -lh android-tv/app/src/main/jniLibs/*/libmoviebox_bridge.so
 
       - uses: actions/setup-java@v4
         with:

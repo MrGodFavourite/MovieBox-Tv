@@ -73,9 +73,11 @@ impl log::Log for FileLogger {
             record.target(),
             record.args()
         );
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut guard) = self.state.lock() {
+            // Reborrow once so `writer` and `size` can be borrowed separately.
+            let state = &mut *guard;
             if state.size > 0 && state.size + line.len() as u64 > MAX_LOG_BYTES {
-                self.rotate(&mut state);
+                self.rotate(state);
             }
             if let Some(writer) = state.writer.as_mut()
                 && writer.write_all(line.as_bytes()).is_ok()

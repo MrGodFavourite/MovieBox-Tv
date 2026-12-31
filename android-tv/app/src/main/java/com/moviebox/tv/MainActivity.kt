@@ -23,6 +23,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.ComposeView
 import coil.Coil
 import coil.ImageLoader
+import okhttp3.Dispatcher
 import coil.memory.MemoryCache
 import com.moviebox.tv.livetv.AppDohDns
 import com.moviebox.tv.livetv.clearMemoryCaches
@@ -187,7 +188,12 @@ class MainActivity : ComponentActivity() {
         val app = applicationContext
         Coil.setImageLoader(
             ImageLoader.Builder(app)
-                .okHttpClient { AppDohDns.sharedHttpClient }
+                .okHttpClient {
+                    // OkHttp allows 5 requests per host by default; a poster grid needs more.
+                    AppDohDns.sharedHttpClient.newBuilder()
+                        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 10 })
+                        .build()
+                }
                 .memoryCache { MemoryCache.Builder(app).maxSizePercent(0.15).build() }
                 .allowRgb565(true)
                 .respectCacheHeaders(false)

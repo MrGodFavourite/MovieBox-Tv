@@ -168,8 +168,8 @@ val KEY_ROWS: List<List<String>> = listOf(
     listOf("5", "6", "7", "8", "9", "0", "Space", "DEL", "Clear", "GO")
 )
 
-fun homeRows(home: Home): List<HomeRow> = buildList {
-    if (home.query.isEmpty() && home.continueWatching.isNotEmpty()) {
+fun homeRows(home: Home, showHistory: Boolean): List<HomeRow> = buildList {
+    if (showHistory && home.query.isEmpty() && home.continueWatching.isNotEmpty()) {
         add(HomeRow(RowKind.CONTINUE, "Continue Watching", home.continueWatching))
     }
     if (home.results.isNotEmpty()) add(HomeRow(RowKind.RESULTS, home.title, home.results))
@@ -203,7 +203,9 @@ class NativeUi(
     private val onThemeChanged: (String) -> Unit,
     private val onExit: () -> Unit
 ) {
-    var state by mutableStateOf(UiState(visible = true, loading = true))
+    var state by mutableStateOf(
+        UiState(visible = true, loading = true, showHistory = prefs.getBoolean("show_history", true))
+    )
         private set
     var home by mutableStateOf(HomeCursor())
         private set
@@ -803,7 +805,8 @@ class NativeUi(
                 PopupRow("Default Media Player", prefs.getString("player_pkg", null)?.substringAfterLast('.') ?: "Ask"),
                 PopupRow("Download Folder", prefs.getString("download_dir", null) ?: cfg.downloadDir),
                 PopupRow("MovieBox Compatibility", if (cfg.movieboxExtendedCompat) "Extended" else "Classic"),
-                PopupRow("Cancel Active Download", if (state.download != null) "Cancel" else "Idle")
+                PopupRow("Cancel Active Download", if (state.download != null) "Cancel" else "Idle"),
+                PopupRow("Continue Watching Row", if (state.showHistory) "Shown" else "Hidden")
             )
             1 -> listOf(
                 PopupRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active"),
@@ -1091,6 +1094,13 @@ class NativeUi(
                         1 -> { closePopup(); onPickDownloadFolder() }
                         2 -> runSettingsActionAndRefresh("toggle_compat", "", tab, idx)
                         3 -> { closePopup(); cancelDownload() }
+                        4 -> {
+                            val show = !state.showHistory
+                            prefs.edit().putBoolean("show_history", show).apply()
+                            state = state.copy(showHistory = show)
+                            home = HomeCursor()
+                            cachedSettings?.let { showSettingsTab(it, tab, idx) }
+                        }
                     }
                     1 -> when (idx) {
                         0 -> openSourcesPopup()
@@ -1217,7 +1227,7 @@ class NativeUi(
     }
 
     private fun handleHomeMove(code: Int): Boolean {
-        val rows = state.home?.let(::homeRows).orEmpty()
+        val rows = state.home?.let { homeRows(it, state.showHistory) }.orEmpty()
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> {
                 home = if (home.row > 0) home.copy(row = home.row - 1) else home.copy(row = -1)
@@ -1259,9 +1269,9 @@ class NativeUi(
         if (open != null) {
             val options = filterOptions(d, open, details.filter)
             when (code) {
-                KeyEvent.KEYCODE_DPAD_UP -> details = details.copy(optionIndex = (details.optionIndex - 1).coerceAtLeast(0))
-                KeyEvent.KEYCODE_DPAD_DOWN -> details = details.copy(optionIndex = (details.optionIndex + 1).coerceAtMost((options.size - 1).coerceAtLeast(0)))
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> details = details.copy(openFilter = null)
+                KeyEvent.KEYCODE_DPAD_LEFT -> details = details.copy(optionIndex = (details.optionIndex - 1).coerceAtLeast(0))
+                KeyEvent.KEYCODE_DPAD_RIGHT -> details = details.copy(optionIndex = (details.optionIndex + 1).coerceAtMost((options.size - 1).coerceAtLeast(0)))
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> details = details.copy(openFilter = null)
             }
             return true
         }
@@ -1330,7 +1340,7 @@ class NativeUi(
     }
 
     private fun selectHome() {
-        val rows = homeRows(state.home ?: return)
+        val rows = homeRows(state.home ?: return, state.showHistory)
         if (home.row >= 0 && rows.isNotEmpty()) {
             val r = rows[home.row.coerceAtMost(rows.size - 1)]
             val col = (home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)
@@ -1410,7 +1420,7 @@ class NativeUi(
     }
 
     private fun focusedCard(): Card? {
-        val rows = homeRows(state.home ?: return null)
+        val rows = homeRows(state.home ?: return null, state.showHistory)
         val r = rows.getOrNull(home.row) ?: return null
         val col = (home.cols[r.kind] ?: 0).coerceAtMost(r.cards.size - 1)
         return r.cards.getOrNull(col)

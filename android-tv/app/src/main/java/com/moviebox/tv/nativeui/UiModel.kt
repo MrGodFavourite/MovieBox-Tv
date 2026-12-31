@@ -90,6 +90,7 @@ data class Popup(
 @Immutable
 data class UiState(
     val visible: Boolean = true,
+    val showHistory: Boolean = true,
     val onDetails: Boolean = false,
     val provider: String = "MovieBox",
     val providers: List<String> = listOf("MovieBox"),

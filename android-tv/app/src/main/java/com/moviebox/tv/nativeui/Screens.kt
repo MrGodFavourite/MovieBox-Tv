@@ -217,7 +217,7 @@ private fun Poster(source: String?, width: Int, height: Int, modifier: Modifier 
 @Composable
 private fun HomeScreen(ui: NativeUi, state: UiState) {
     val home = state.home ?: return
-    val rows = remember(home) { homeRows(home) }
+    val rows = remember(home, state.showHistory) { homeRows(home, state.showHistory) }
     val cursor = ui.home
     val row = cursor.row.coerceAtMost(rows.size - 1)
 
@@ -261,7 +261,7 @@ private fun HomeScreen(ui: NativeUi, state: UiState) {
             color = Grey, fontSize = 34.sp, modifier = Modifier.at(130, 300)
         )
     }
-    val first = (row - 1).coerceAtLeast(0)
+    val first = row.coerceAtLeast(0)
     // Keyed by row kind so each row keeps its own scroll position when rows shift.
     rows.getOrNull(first)?.let { key(it.kind) { CardRow(it, 279, cursor.cols[it.kind] ?: 0, row == first) } }
     rows.getOrNull(first + 1)?.let { key(it.kind) { CardRow(it, 925, cursor.cols[it.kind] ?: 0, row == first + 1) } }
@@ -703,7 +703,11 @@ private fun MenuScreen(state: UiState, m: MenuCursor) {
     }
 
     Box(Modifier.at(1033, 258).size(1207.dp, 98.dp), contentAlignment = Alignment.TopCenter) {
-        LazyRow(Modifier.panel(49, Color(0xFF17171B)).padding(10.dp)) {
+        val tabs = rememberLazyListState()
+        LaunchedEffect(m.tab, state.providers.size) {
+            if (state.providers.isNotEmpty()) tabs.animateScrollToItem((m.tab - 3).coerceAtLeast(0))
+        }
+        LazyRow(Modifier.panel(49, Color(0xFF17171B)).padding(10.dp), state = tabs) {
             itemsIndexed(state.providers, key = { _, provider -> provider }) { i, provider ->
                 val focused = m.area == MenuArea.TABS && m.tab == i
                 val active = provider == state.provider
@@ -712,7 +716,7 @@ private fun MenuScreen(state: UiState, m: MenuCursor) {
                     modifier = Modifier
                         .panel(39, if (active) Red else Color.Transparent,
                             if (focused) Color.White else Color.Transparent, 4)
-                        .padding(horizontal = 36.dp, vertical = 15.dp))
+                        .padding(horizontal = 26.dp, vertical = 15.dp))
             }
         }
     }

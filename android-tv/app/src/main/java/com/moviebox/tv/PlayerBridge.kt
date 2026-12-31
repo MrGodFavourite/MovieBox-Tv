@@ -95,7 +95,7 @@ class PlayerBridge(
         }
 
     /**
-     * ExoPlayer-based players treat an explicit unknown type such as "video/*" as a plain
+     * ExoPlayer-based players treat an explicit unknown type such as a video wildcard as a plain
      * file, so HLS and DASH manifests must be named or they fail with
      * ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED.
      */

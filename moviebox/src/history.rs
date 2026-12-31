@@ -542,6 +542,27 @@ impl HistoryManager {
         self.save();
     }
 
+    pub fn remove_subject(&mut self, provider: &str, subject_id: &str) -> bool {
+        let before = self.recent.len();
+        let removed_keys: Vec<String> = self
+            .recent
+            .iter()
+            .filter(|i| Self::same_provider(&i.provider, provider) && i.subject_id == subject_id)
+            .map(|i| Self::key(&i.provider, &i.subject_id, i.season, i.episode))
+            .collect();
+        for key in removed_keys {
+            self.watched.remove(&key);
+        }
+        self.recent.retain(|i| {
+            !(Self::same_provider(&i.provider, provider) && i.subject_id == subject_id)
+        });
+        let changed = self.recent.len() < before;
+        if changed {
+            self.save();
+        }
+        changed
+    }
+
     pub fn clear(&mut self) {
         self.watched.clear();
         self.recent.clear();

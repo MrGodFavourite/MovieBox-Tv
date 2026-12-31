@@ -126,6 +126,29 @@ pub(super) fn execute_settings_action_json(action: &str, value: &str) -> String 
             history.clear();
             json!({ "ok": true, "message": "Watch history cleared." }).to_string()
         }
+        "remove_history_item" => {
+            let parsed: Value = match serde_json::from_str(value) {
+                Ok(v) => v,
+                Err(_) => return error_json("Invalid history item payload."),
+            };
+            let provider = parsed.get("provider").and_then(Value::as_str).unwrap_or("");
+            let subject_id = parsed
+                .get("subject_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if subject_id.is_empty() {
+                return error_json("Missing history item id.");
+            }
+            let season = parsed.get("season").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let episode = parsed.get("episode").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let mut history = HistoryManager::new();
+            let before = history.recent.len();
+            history.remove(provider, subject_id, season, episode);
+            if history.recent.len() == before {
+                history.remove_subject(provider, subject_id);
+            }
+            json!({ "ok": true, "message": "Removed from Watch History." }).to_string()
+        }
         "toggle_addon" => {
             let mut addons = moviebox_tui::config::load_addons();
             if let Some(addon) = addons.iter_mut().find(|a| a.manifest_url == value) {

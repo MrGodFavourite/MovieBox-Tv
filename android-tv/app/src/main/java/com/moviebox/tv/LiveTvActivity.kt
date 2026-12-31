@@ -7,13 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import com.moviebox.tv.livetv.CinematicRed
+import androidx.compose.ui.graphics.toArgb
 import com.moviebox.tv.livetv.LiveTvFavoritePlayer
 import com.moviebox.tv.livetv.LiveTvScreen
-import com.moviebox.tv.livetv.ObsidianCard
-import com.moviebox.tv.livetv.ObsidianDark
-import com.moviebox.tv.livetv.TextPrimary
-import com.moviebox.tv.livetv.TextSecondary
 
 /** Hosts the native Jetpack Compose + Media3 ExoPlayer Live TV experience. */
 class LiveTvActivity : ComponentActivity() {
@@ -46,27 +42,33 @@ class LiveTvActivity : ComponentActivity() {
         edit.apply()
     }
 
+    private fun syncTheme() {
+        val mainPrefs = getSharedPreferences("moviebox", MODE_PRIVATE)
+        val spec = AppTheme.select(mainPrefs.getString("ui_theme", "OLED"))
+        window.decorView.setBackgroundColor(spec.base.toArgb())
+        window.statusBarColor = spec.base.toArgb()
+        window.navigationBarColor = spec.mantle.toArgb()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = android.graphics.Color.BLACK
-        window.navigationBarColor = android.graphics.Color.BLACK
-
-        val colorScheme = darkColorScheme(
-            primary = CinematicRed,
-            background = ObsidianDark,
-            surface = ObsidianCard,
-            onPrimary = TextPrimary,
-            onBackground = TextPrimary,
-            onSurface = TextPrimary,
-            onSurfaceVariant = TextSecondary
-        )
-
+        syncTheme()
         selectSection(intent.getStringExtra(EXTRA_SECTION))
 
         val favoriteKey = intent.getStringExtra(EXTRA_FAVORITE_KEY)
 
         setContent {
+            val t = AppTheme.current
+            val colorScheme = darkColorScheme(
+                primary = t.accent,
+                background = t.base,
+                surface = t.card,
+                onPrimary = t.onAccent,
+                onBackground = t.text,
+                onSurface = t.text,
+                onSurfaceVariant = t.textDim
+            )
             MaterialTheme(colorScheme = colorScheme) {
                 if (favoriteKey != null) {
                     LiveTvFavoritePlayer(favoriteKey, onExit = { finish() })
@@ -81,5 +83,10 @@ class LiveTvActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncTheme()
     }
 }

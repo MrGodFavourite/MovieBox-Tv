@@ -8,6 +8,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import com.moviebox.tv.AppTheme
+import com.moviebox.tv.nativeui.LeftBezelEdgePill
 import com.moviebox.tv.nativeui.LeftNavSidebar
 import com.moviebox.tv.nativeui.RemoteHintPill
 import com.moviebox.tv.nativeui.RailFill
@@ -17,8 +22,6 @@ import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -52,7 +55,6 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -365,53 +367,14 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
     val columnCount = if (isTv) 4 else 3
     val pageJump = columnCount * 3
 
+    var navOpen by remember { mutableStateOf(false) }
+    val navProgress by animateFloatAsState(if (navOpen) 1f else 0f, tween(160), label = "liveNav")
+
     Box(Modifier.fillMaxSize().background(ObsidianDark)) {
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                LeftNavSidebar(
-                    active = 1,
-                    activeTabFocusRequester = leftNavFocus,
-                    itemModifier = Modifier.onPreviewKeyEvent { e ->
-                        if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                            focusGrid(); true
-                        } else false
-                    },
-                    onSearch = { onNavigate("search") },
-                    onTab = { tab ->
-                        when (tab) {
-                            0 -> onExit()
-                            2 -> onNavigate("favorites")
-                            3 -> onNavigate("settings")
-                            else -> focusGrid()
-                        }
-                    },
-                    footer = {
-                        var focused by remember { mutableStateOf(false) }
-                        val pill = RoundedCornerShape(20.dp)
-                        Row(
-                            Modifier.onPreviewKeyEvent { e ->
-                                if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                                    focusGrid(); true
-                                } else false
-                            }
-                                .onFocusChanged { focused = it.isFocused }
-                                .clickable { showCountryDialog = true }
-                                .clip(pill).background(Color(0xFF12141A))
-                                .border(1.dp, if (focused) CinematicRed else Color(0xFF2A2F3B), pill)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(AppIcons.Public, "Country", Modifier.size(15.dp), tint = TextSecondary)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                when (selectedCountryCode) { "IN_GEO" -> "IN (GEO)"; "AF" -> "AnyFilm TV"; else -> selectedCountryCode },
-                                color = TextPrimary, fontSize = 12.sp
-                            )
-                        }
-                    }
-                )
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Divide))
-                Column(Modifier.weight(1f).fillMaxHeight()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                Row(Modifier.fillMaxSize()) {
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
                     Row(
                         Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 20.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -432,8 +395,8 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
                                 }
                                 .onFocusChanged { focused = it.isFocused }
                                 .clickable { showSearch = true }
-                                .clip(pill).background(Color(0xFF12141A))
-                                .border(if (focused) 1.5.dp else 1.dp, if (focused) CinematicRed else Color(0xFF2A2F3B), pill)
+                                .clip(pill).background(AppTheme.current.panel)
+                                .border(if (focused) 1.5.dp else 1.dp, if (focused) CinematicRed else AppTheme.current.border, pill)
                                 .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -593,7 +556,7 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
                                                 uiScope.launch { gridState.scrollToItem(0) }
                                             }
                                             .clip(shape)
-                                            .background(if (selected) Color(0xFF142130) else Color.Transparent)
+                                            .background(if (selected) AppTheme.current.accentSoft else Color.Transparent)
                                             .border(1.5.dp, if (focused) CinematicRed else Color.Transparent, shape),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -610,6 +573,64 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
                             }
                         }
                     }
+                }
+                            }
+
+                if (!navOpen) {
+                    LeftBezelEdgePill(Modifier.align(Alignment.CenterStart).padding(start = 3.dp))
+                }
+                if (navProgress > 0.01f) {
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f * navProgress)))
+                }
+                Row(
+                    Modifier
+                        .fillMaxHeight()
+                        .onFocusChanged { navOpen = it.hasFocus }
+                        .graphicsLayer { translationX = -(1f - navProgress) * 196.dp.toPx() }
+                ) {
+                    LeftNavSidebar(
+                    active = 1,
+                    activeTabFocusRequester = leftNavFocus,
+                    itemModifier = Modifier.onPreviewKeyEvent { e ->
+                        if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            focusGrid(); true
+                        } else false
+                    },
+                    onSearch = { onNavigate("search") },
+                    onTab = { tab ->
+                        when (tab) {
+                            0 -> onExit()
+                            2 -> onNavigate("favorites")
+                            3 -> onNavigate("settings")
+                            else -> focusGrid()
+                        }
+                    },
+                    footer = {
+                        var focused by remember { mutableStateOf(false) }
+                        val pill = RoundedCornerShape(20.dp)
+                        Row(
+                            Modifier.onPreviewKeyEvent { e ->
+                                if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                    focusGrid(); true
+                                } else false
+                            }
+                                .onFocusChanged { focused = it.isFocused }
+                                .clickable { showCountryDialog = true }
+                                .clip(pill).background(AppTheme.current.panel)
+                                .border(1.dp, if (focused) CinematicRed else AppTheme.current.border, pill)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(AppIcons.Public, "Country", Modifier.size(15.dp), tint = TextSecondary)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when (selectedCountryCode) { "IN_GEO" -> "IN (GEO)"; "AF" -> "AnyFilm TV"; else -> selectedCountryCode },
+                                color = TextPrimary, fontSize = 12.sp
+                            )
+                        }
+                    }
+                )
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(AppTheme.current.border))
                 }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Divide))
@@ -757,8 +778,8 @@ fun ChannelItemCard(
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1.75f).clip(shape)
-                .background(if (isFocused) Color(0xFF181C24) else ObsidianCard)
-                .border(if (isFocused) 2.dp else 1.dp, if (isFocused) CinematicRed else Color(0xFF262A34), shape),
+                .background(if (isFocused) AppTheme.current.cardFocus else ObsidianCard)
+                .border(if (isFocused) 2.dp else 1.dp, if (isFocused) CinematicRed else AppTheme.current.border, shape),
             contentAlignment = Alignment.Center
         ) {
             if (!channel.logo.isNullOrBlank()) {
@@ -771,7 +792,7 @@ fun ChannelItemCard(
                 Text(it, color = Color(0xFFE5E7EB), fontSize = 10.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
                         .background(Color(0xA6000000), RoundedCornerShape(4.dp))
-                        .border(1.dp, Color(0xFF3B4252), RoundedCornerShape(4.dp))
+                        .border(1.dp, AppTheme.current.border, RoundedCornerShape(4.dp))
                         .padding(horizontal = 5.dp, vertical = 1.dp))
             }
         }

@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
             hasStorage = ::hasStorage,
             send = { line -> if (::nativeUi.isInitialized) nativeUi.handleCommandLine(line) },
             onPickPlayer = { player.pickPlayer(null) },
+            onRemoveFromHistory = { if (::nativeUi.isInitialized) nativeUi.removeFocusedHistoryItem() },
             onDownloadDirChanged = { dir ->
                 ioExecutor.execute { NativeBridge.settingsAction("set_download_dir", dir.orEmpty()) }
             },
@@ -131,7 +132,14 @@ class MainActivity : ComponentActivity() {
                     Intent(this, LiveTvActivity::class.java).putExtra(LiveTvActivity.EXTRA_FAVORITE_KEY, key)
                 )
             },
-            onOpenMenuDrawer = { dialogs.showMenu(if (::nativeUi.isInitialized) nativeUi.focusedTitle() else null) },
+            onOpenMenuDrawer = {
+                val title = if (::nativeUi.isInitialized) nativeUi.focusedTitle() else null
+                val canDelete = if (::nativeUi.isInitialized) nativeUi.canRemoveFocusedFromHistory() else false
+                val playerLabel = prefs.getString("player_pkg", null)
+                    ?.substringAfterLast('.')
+                    ?.takeIf { it.isNotBlank() } ?: "Ask"
+                dialogs.showMenu(title, canDelete, playerLabel)
+            },
             onPickPlayer = { player.pickPlayer(null) },
             onPickDownloadFolder = { dialogs.showDownloadFolderPicker() },
             onOpenAddonInstaller = { dialogs.showPhoneAddonInstaller() },
@@ -145,8 +153,8 @@ class MainActivity : ComponentActivity() {
             text = "MOVIEBOX\n\nStarting\u2026"
             gravity = Gravity.CENTER
             textSize = 24f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.BLACK)
+            setTextColor(palette.colText)
+            setBackgroundColor(palette.colBase)
             visibility = View.VISIBLE
         }
         rootFrame.addView(

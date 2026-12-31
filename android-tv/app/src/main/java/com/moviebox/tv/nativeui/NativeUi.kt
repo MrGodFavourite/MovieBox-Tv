@@ -12,7 +12,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import com.moviebox.tv.APP_THEMES
+import com.moviebox.tv.AppTheme
 import com.moviebox.tv.livetv.liveFavorites
+import org.json.JSONObject
 import com.moviebox.tv.livetv.removeLiveFavorite
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -947,7 +950,7 @@ class NativeUi(
                 SettingRow("Run Self-Test", "Run", pick, "Check that MovieBox playback is working")
             )
             2 -> listOf(
-                SettingRow("Theme", prefs.getString("ui_theme", cfg.theme) ?: "OLED", pick, "Choose OLED black or Catppuccin Mocha"),
+                SettingRow("Theme", AppTheme.find(prefs.getString("ui_theme", cfg.theme)).id, pick, "Choose from 12 zero-overhead themes applied everywhere in the app"),
                 SettingRow("Show Watch History on Home", "", SettingKind.TOGGLE,
                     "Show or hide the Continue Watching row on the Home screen", on = state.showHistory),
                 SettingRow("Show Favorites on Home", "", SettingKind.TOGGLE,
@@ -1086,10 +1089,36 @@ class NativeUi(
     }
 
     private fun openThemePopup() {
-        val rows = listOf(PopupRow("OLED", "Pure black"), PopupRow("Mocha", "Catppuccin"))
+        val currentId = AppTheme.find(prefs.getString("ui_theme", null)).id
+        val rows = APP_THEMES.map { PopupRow(it.id, it.subtitle) }
+        val selectedIdx = APP_THEMES.indexOfFirst { it.id.equals(currentId, ignoreCase = true) }.coerceAtLeast(0)
         popupMode = PopupMode.THEME
         popupScroll = 0
-        state = state.copy(popup = Popup("Theme", false, rows, emptyList(), 0, emptyList(), 0))
+        state = state.copy(popup = Popup("Select Theme", false, rows, emptyList(), selectedIdx, emptyList(), 0))
+    }
+
+    private fun openProviderPopup() {
+        fun show(list: List<String>) {
+            val providers = list.ifEmpty { listOf("MovieBox") }
+            val currentIdx = providers.indexOfFirst { it.equals(state.provider, ignoreCase = true) }.coerceAtLeast(0)
+            val rows = providers.map { p ->
+                PopupRow(p, if (p.equals(state.provider, ignoreCase = true)) "Active" else "")
+            }
+            popupMode = PopupMode.PROVIDER
+            popupScroll = 0
+            state = state.copy(
+                providers = providers,
+                popup = Popup("Select Source", false, rows, emptyList(), currentIdx, emptyList(), 0)
+            )
+        }
+        if (state.providers.size > 1) {
+            show(state.providers)
+        } else {
+            io.execute {
+                val fresh = NativeBridge.providers()
+                handler.post { show(fresh) }
+            }
+        }
     }
 
     private fun openHelpPopup() {
@@ -1202,6 +1231,8 @@ class NativeUi(
                         refreshLibrary()
                     }
                 }
+            } else if (home.row < 0 && state.home?.let(::rowsFor).orEmpty().isNotEmpty()) {
+                home = home.copy(row = 0)
             } else if (!state.home?.query.isNullOrEmpty()) {
                 loadHome(state.provider)
             } else {
@@ -1289,6 +1320,7 @@ class NativeUi(
             PopupMode.PROVIDER -> {
                 val chosen = popup.rows.getOrNull(idx)?.label ?: return
                 closePopup()
+                home = home.copy(row = 0)
                 loadHome(chosen)
             }
             PopupMode.SUBTITLES -> {
@@ -1592,7 +1624,7 @@ class NativeUi(
         }
         when (home.top) {
             0 -> openMenu(MenuArea.KEYS)
-            1 -> openMenu(MenuArea.TABS)
+            1 -> openProviderPopup()
             2 -> onLiveTv()
             3 -> runSearch("/favorites")
             else -> openSettings()
@@ -1666,6 +1698,36 @@ class NativeUi(
         state.onDetails -> state.details?.title
         home.row >= 0 -> focusedCard()?.title
         else -> null
+    }
+
+    fun canRemoveFocusedFromHistory(): Boolean {
+        if (state.onDetails || home.row < 0) return false
+        val h = state.home ?: return false
+        val rows = rowsFor(h)
+        val r = rows.getOrNull(home.row) ?: return false
+        val inHistory = r.kind == RowKind.CONTINUE || h.query.equals("/history", ignoreCase = true)
+        if (!inHistory) return false
+        val card = focusedCard() ?: return false
+        return card.provider != LIVE_TV_CARD
+    }
+
+    fun removeFocusedHistoryItem() {
+        if (!canRemoveFocusedFromHistory()) return
+        val card = focusedCard() ?: return
+        val payload = JSONObject().apply {
+            put("provider", card.provider.ifBlank { state.provider })
+            put("subject_id", card.id)
+            put("season", card.season)
+            put("episode", card.episode)
+        }.toString()
+        io.execute {
+            val res = NativeBridge.settingsAction("remove_history_item", payload)
+            handler.post {
+                val msg = if (res.ok) "Removed ${card.title} from history" else (res.error ?: "Could not remove item.")
+                state = state.copy(message = msg)
+                if (res.ok) refreshLibrary()
+            }
+        }
     }
 
     private fun focusedCard(): Card? {

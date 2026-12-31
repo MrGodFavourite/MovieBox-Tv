@@ -42,7 +42,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.toArgb
+import com.moviebox.tv.APP_THEMES
+import com.moviebox.tv.AppTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
@@ -87,12 +92,12 @@ private const val DESIGN_WIDTH = 2576f
 private val HOURS_REGEX = Regex("(\\d+)\\s*h")
 private val MINUTES_REGEX = Regex("(\\d+)\\s*m")
 
-private val Cyan = Color(0xFF22D3EE)
-private val Red = Color(0xFFCC001F)
-private val Panel = Color(0xFF141418)
-private val Line = Color(0xFF2A2A31)
-private val Grey = Color(0xFF9A9AA3)
-private val Dim = Color(0xFF6E6E78)
+private val Cyan: Color get() = AppTheme.current.accent
+private val Red: Color get() = AppTheme.current.accent
+private val Panel: Color get() = AppTheme.current.panel
+private val Line: Color get() = AppTheme.current.border
+private val Grey: Color get() = AppTheme.current.textDim
+private val Dim: Color get() = AppTheme.current.textMuted
 
 @Composable
 fun NativeRoot(ui: NativeUi) {
@@ -106,7 +111,7 @@ fun NativeRoot(ui: NativeUi) {
         CompositionLocalProvider(LocalDensity provides Density(widthPx / canvas, 1f)) { SettingsScreen(ui, settings) }
     }
     CompositionLocalProvider(LocalDensity provides Density(widthPx / DESIGN_WIDTH, 1f)) {
-        Box(Modifier.fillMaxSize().background(if (settings != null) Color.Transparent else Color.Black)) {
+        Box(Modifier.fillMaxSize().background(if (settings != null) Color.Transparent else AppTheme.current.base)) {
             val menu = ui.menu
             when {
                 menu != null -> MenuScreen(ui, state, menu)
@@ -127,32 +132,38 @@ private fun BoxScope.Banner(state: UiState) {
         state.download != null -> state.download
         else -> state.message
     } ?: return
+    val t = AppTheme.current
     Text(
         text,
-        color = Color.White,
+        color = t.text,
         fontSize = 28.sp,
         maxLines = 2,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .padding(top = 24.dp)
-            .clip(RoundedCornerShape(40.dp))
-            .background(Color(0xF01C1C21))
+            .panel(40, t.panel.copy(alpha = 0.96f), t.accent, 2)
             .padding(horizontal = 36.dp, vertical = 16.dp)
     )
 }
 
 @Composable
 private fun PopupScreen(ui: NativeUi, popup: Popup) {
-    Box(Modifier.fillMaxSize().background(Color(0xE6000000)), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(1400.dp).panel(30).padding(40.dp)) {
-            Text(popup.title, color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(24.dp))
+    val t = AppTheme.current
+    Box(Modifier.fillMaxSize().background(Color(0xD9000000)), contentAlignment = Alignment.Center) {
+        Column(Modifier.width(1420.dp).panel(32, t.rail, t.border, 3).padding(42.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp, 46.dp).clip(RoundedCornerShape(5.dp)).background(t.accent))
+                Spacer(Modifier.width(22.dp))
+                Text(popup.title, color = t.text, fontSize = 44.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(26.dp))
             if (popup.tabs.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     popup.tabs.forEachIndexed { i, tab ->
-                        Text(tab, color = if (i == popup.tab) Color.Black else Color.White, fontSize = 28.sp,
-                            modifier = Modifier.panel(30, if (i == popup.tab) Color.White else Color(0xFF1C1C21))
+                        Text(tab, color = if (i == popup.tab) t.onAccent else t.text, fontSize = 28.sp,
+                            fontWeight = if (i == popup.tab) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.panel(30, if (i == popup.tab) t.accent else t.card, t.border, 2)
                                 .padding(horizontal = 28.dp, vertical = 10.dp))
                     }
                 }
@@ -165,26 +176,38 @@ private fun PopupScreen(ui: NativeUi, popup: Popup) {
 
 @Composable
 private fun PopupList(popup: Popup) {
+    val t = AppTheme.current
+    val isThemePicker = popup.title.contains("Theme", ignoreCase = true)
     val selected = popup.selected.coerceIn(0, (popup.rows.size - 1).coerceAtLeast(0))
     val list = rememberLazyListState()
     LaunchedEffect(selected, popup.rows.size) {
         if (popup.rows.isNotEmpty()) list.scrollToItem((selected - 3).coerceAtLeast(0))
     }
-    LazyColumn(state = list, modifier = Modifier.heightIn(max = 800.dp)) {
+    LazyColumn(state = list, modifier = Modifier.heightIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         itemsIndexed(popup.rows, key = { i, item -> "$i:${item.label}" }) { i, item ->
             val on = i == selected
+            val themeSwatch = if (isThemePicker) APP_THEMES.firstOrNull { it.id.equals(item.label, ignoreCase = true) } else null
             Row(
                 Modifier.fillMaxWidth()
-                    .panel(18, if (on) Color(0xFF0E3A46) else Color.Transparent,
-                        if (on) Cyan else Color.Transparent, 5)
+                    .panel(18, if (on) t.accentSoft else Color.Transparent,
+                        if (on) t.accent else Color.Transparent, 4)
                     .padding(horizontal = 30.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(item.label, color = Color.White, fontSize = 34.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (themeSwatch != null) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape)
+                            .background(themeSwatch.base)
+                            .border(4.dp, themeSwatch.accent, CircleShape)
+                    )
+                    Spacer(Modifier.width(22.dp))
+                }
+                Text(item.label, color = t.text, fontSize = 34.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (item.value.isNotEmpty()) {
                     Spacer(Modifier.width(30.dp))
-                    Text(item.value, color = if (on) Cyan else Grey, fontSize = 31.sp, maxLines = 1,
+                    Text(item.value, color = if (on) t.accent else t.textDim, fontSize = 30.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 700.dp))
                 }
             }
@@ -223,7 +246,7 @@ private fun Modifier.panel(radius: Int, fill: Color = Panel, stroke: Color = Lin
 private fun Poster(source: String?, width: Int, height: Int, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
-    Box(modifier.size(width.dp, height.dp).background(Color(0xFF121216))) {
+    Box(modifier.size(width.dp, height.dp).background(AppTheme.current.card)) {
         if (source != null) {
             val request = remember(source, width, height, density) {
                 ImageRequest.Builder(context)
@@ -242,6 +265,7 @@ private fun Poster(source: String?, width: Int, height: Int, modifier: Modifier 
 @Composable
 private fun HomeScreen(ui: NativeUi, state: UiState) {
     val home = state.home ?: return
+    val t = AppTheme.current
     val rows = remember(home, state.showHistory, state.showFavorites, state.showLiveFavoritesOnHome, state.liveFavorites) {
         homeRows(home, state.showHistory, state.showFavorites, state.showLiveFavoritesOnHome, state.liveFavorites)
     }
@@ -250,92 +274,14 @@ private fun HomeScreen(ui: NativeUi, state: UiState) {
     val inSidebar = row < 0 || rows.isEmpty()
     val favoritesView = home.query.equals("/favorites", ignoreCase = true)
     val activeNav = if (favoritesView) 2 else 0
+    val railProgress by animateFloatAsState(if (inSidebar) 1f else 0f, tween(160), label = "homeRail")
 
-    // Left navigation sidebar (matches Live TV / Settings rail).
-    Column(Modifier.at(0, 0).size(510.dp, 1328.dp).background(RailFill)) {
-        Row(
-            Modifier.fillMaxWidth().height(160.dp).padding(horizontal = 48.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "MOVIEBOX",
-                color = Color.White,
-                fontSize = 44.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 1.sp
-            )
-            Spacer(Modifier.width(18.dp))
-            Box(Modifier.size(16.dp).clip(RoundedCornerShape(8.dp)).background(Accent))
-        }
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Divide))
-        Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp)) {
-            val searchFocused = inSidebar && cursor.top == 0
-            Row(
-                Modifier.fillMaxWidth().height(102.dp)
-                    .panel(51, Color(0xFF12141A), if (searchFocused) Cyan else Color(0xFF2A2F3B), if (searchFocused) 5 else 2)
-                    .padding(horizontal = 32.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Outlined.Search, null, tint = if (searchFocused) Color.White else Grey, modifier = Modifier.size(40.dp))
-                Spacer(Modifier.width(20.dp))
-                Text(
-                    home.query.takeUnless { it.isEmpty() || favoritesView } ?: "Search",
-                    color = if (searchFocused) Color.White else Grey,
-                    fontSize = 33.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.height(36.dp))
-            val navItems = listOf(
-                state.provider to AppIcons.Movie,
-                "Live TV" to AppIcons.Tv,
-                "Favorites" to AppIcons.StarOutline,
-                "Settings" to Icons.Outlined.Settings
-            )
-            navItems.forEachIndexed { i, (label, navIcon) ->
-                val selected = i == activeNav
-                val focused = inSidebar && cursor.top == i + 1
-                val itemShape = RoundedCornerShape(26.dp)
-                Row(
-                    Modifier.padding(bottom = 16.dp).fillMaxWidth().height(110.dp)
-                        .clip(itemShape)
-                        .background(if (selected) Color(0xFF142130) else if (focused) Color(0xFF121720) else Color.Transparent)
-                        .border(4.dp, if (focused) Cyan else Color.Transparent, itemShape),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier.size(8.dp, 58.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (selected) Accent else Color.Transparent)
-                    )
-                    Spacer(Modifier.width(26.dp))
-                    Icon(
-                        navIcon,
-                        null,
-                        tint = if (selected) Accent else if (focused) Color.White else Grey,
-                        modifier = Modifier.size(46.dp)
-                    )
-                    Spacer(Modifier.width(26.dp))
-                    Text(
-                        label,
-                        color = if (selected || focused) Color.White else Grey,
-                        fontSize = 34.sp,
-                        fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-    Box(Modifier.at(510, 0).size(2.dp, 1328.dp).background(Divide))
-
-    Box(Modifier.at(512, 0).size(2064.dp, 1328.dp).clipToBounds()) {
+    // Full-width widescreen poster canvas (2576dp — fits 6 posters across cleanly).
+    Box(Modifier.at(0, 0).size(2576.dp, 1326.dp).background(t.base).clipToBounds()) {
         if (rows.isEmpty()) {
             Text(
                 home.error ?: if (state.loading) "Loading…" else "Search for a movie or series to start.",
-                color = Grey, fontSize = 34.sp, modifier = Modifier.at(64, 180)
+                color = t.textDim, fontSize = 34.sp, modifier = Modifier.at(560, 180)
             )
         }
         val first = row.coerceAtLeast(0)
@@ -350,17 +296,118 @@ private fun HomeScreen(ui: NativeUi, state: UiState) {
             rows.getOrNull(first)?.let { key(it.kind) { CardRow(it, 54, cursor.cols[it.kind] ?: 0, !inSidebar && row == first) } }
             rows.getOrNull(first + 1)?.let { key(it.kind) { CardRow(it, 682, cursor.cols[it.kind] ?: 0, !inSidebar && row == first + 1) } }
         }
+
+        // Subtle glowing edge indicator when the left bezel is auto-hidden
+        if (!inSidebar) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp)
+                    .size(10.dp, 148.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(t.accent.copy(alpha = 0.72f))
+            )
+        }
+
+        // Auto-hiding Left Navigation Bezel overlay (GPU translation only — zero relayout cost)
+        if (railProgress > 0.01f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f * railProgress)))
+            Row(
+                Modifier
+                    .size(514.dp, 1326.dp)
+                    .graphicsLayer { translationX = -(1f - railProgress) * 520.dp.toPx() }
+            ) {
+                Column(Modifier.size(510.dp, 1326.dp).background(t.rail)) {
+                    Row(
+                        Modifier.fillMaxWidth().height(160.dp).padding(horizontal = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "MOVIEBOX",
+                            color = t.text,
+                            fontSize = 44.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp
+                        )
+                        Spacer(Modifier.width(18.dp))
+                        Box(Modifier.size(16.dp).clip(CircleShape).background(t.accent))
+                    }
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(t.divide))
+                    Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp)) {
+                        val searchFocused = inSidebar && cursor.top == 0
+                        Row(
+                            Modifier.fillMaxWidth().height(102.dp)
+                                .panel(51, if (searchFocused) t.cardFocus else t.card, if (searchFocused) t.accent else t.border, if (searchFocused) 5 else 2)
+                                .padding(horizontal = 32.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Search, null, tint = if (searchFocused) t.text else t.textDim, modifier = Modifier.size(40.dp))
+                            Spacer(Modifier.width(20.dp))
+                            Text(
+                                home.query.takeUnless { it.isEmpty() || favoritesView } ?: "Search",
+                                color = if (searchFocused) t.text else t.textDim,
+                                fontSize = 33.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(36.dp))
+                        val navItems = listOf(
+                            "${state.provider} ▾" to AppIcons.Movie,
+                            "Live TV" to AppIcons.Tv,
+                            "Favorites" to AppIcons.StarOutline,
+                            "Settings" to Icons.Outlined.Settings
+                        )
+                        navItems.forEachIndexed { i, (label, navIcon) ->
+                            val selected = i == activeNav
+                            val focused = inSidebar && cursor.top == i + 1
+                            val itemShape = RoundedCornerShape(26.dp)
+                            Row(
+                                Modifier.padding(bottom = 16.dp).fillMaxWidth().height(110.dp)
+                                    .clip(itemShape)
+                                    .background(if (selected) t.accentSoft else if (focused) t.cardFocus else Color.Transparent)
+                                    .border(4.dp, if (focused) t.accent else Color.Transparent, itemShape),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier.size(8.dp, 58.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (selected) t.accent else Color.Transparent)
+                                )
+                                Spacer(Modifier.width(26.dp))
+                                Icon(
+                                    navIcon,
+                                    null,
+                                    tint = if (selected) t.accent else if (focused) t.text else t.textDim,
+                                    modifier = Modifier.size(46.dp)
+                                )
+                                Spacer(Modifier.width(26.dp))
+                                Text(
+                                    label,
+                                    color = if (selected || focused) t.text else t.textDim,
+                                    fontSize = 34.sp,
+                                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                Box(Modifier.size(4.dp, 1326.dp).background(t.border))
+            }
+        }
     }
 
     val active = if (inSidebar) null else rows.getOrNull(row)
     val card = active?.cards?.getOrNull((cursor.cols[active.kind] ?: 0).coerceAtMost(active.cards.size - 1))
-    Box(Modifier.at(0, 1326).size(2576.dp, 2.dp).background(Divide))
+    Box(Modifier.at(0, 1326).size(2576.dp, 2.dp).background(t.divide))
     Row(
-        Modifier.at(0, 1328).size(2576.dp, 121.dp).background(Color(0xFF121216)).padding(start = 68.dp, end = 68.dp),
+        Modifier.at(0, 1328).size(2576.dp, 121.dp).background(t.mantle).padding(start = 68.dp, end = 68.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (card != null) {
-            Text(card.title.uppercase(), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold,
+            Text(card.title.uppercase(), color = t.text, fontSize = 32.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             val meta = listOfNotNull(
                 card.year.ifEmpty { null },
@@ -368,25 +415,26 @@ private fun HomeScreen(ui: NativeUi, state: UiState) {
                 card.genres?.ifEmpty { null },
                 if (card.provider == LIVE_TV_CARD) "Live TV" else if (card.series && card.season > 0) "S${card.season} E${card.episode}" else if (card.series) "Series" else "Movie"
             )
-            meta.forEach { Text("   •   $it", color = Grey, fontSize = 29.sp, maxLines = 1) }
+            meta.forEach { Text("   •   $it", color = t.textDim, fontSize = 29.sp, maxLines = 1) }
         }
         Spacer(Modifier.weight(1f))
         Hint("OK", "Play")
-        Spacer(Modifier.width(30.dp))
-        Hint("MENU", "Quick Menu")
+        Spacer(Modifier.width(24.dp))
+        Hint("HOLD OK", "Quick Menu")
     }
 }
 
 @Composable
 private fun Hint(key: String, label: String) {
+    val t = AppTheme.current
     Row(
-        Modifier.height(66.dp).panel(33, Color(0xFF1A1A1F)).padding(horizontal = 30.dp),
+        Modifier.height(66.dp).panel(33, t.panel, t.border, 2).padding(horizontal = 28.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(key, color = Grey, fontSize = 22.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.border(2.dp, Dim, RoundedCornerShape(6.dp)).padding(horizontal = 9.dp, vertical = 2.dp))
+        Text(key, color = t.accent, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.border(2.dp, t.border, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 2.dp))
         Spacer(Modifier.width(16.dp))
-        Text(label, color = Color.White, fontSize = 29.sp)
+        Text(label, color = t.text, fontSize = 28.sp)
     }
 }
 
@@ -411,12 +459,12 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
         val current = itemOffsetPx(list.firstVisibleItemIndex) + list.firstVisibleItemScrollOffset
         list.animateScrollBy((target - current).toFloat(), tween(180, easing = LinearOutSlowInEasing))
     }
-    Text(data.title, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.SemiBold,
+    Text(data.title, color = AppTheme.current.text, fontSize = 40.sp, fontWeight = FontWeight.SemiBold,
         maxLines = 1, modifier = Modifier.at(64, y))
     val allLive = data.cards.all { it.provider == LIVE_TV_CARD }
     LazyRow(
         state = list,
-        modifier = Modifier.at(0, y + 54).size(2064.dp, if (allLive) 364.dp else 548.dp),
+        modifier = Modifier.at(0, y + 54).size(2576.dp, if (allLive) 364.dp else 548.dp),
         contentPadding = PaddingValues(horizontal = 64.dp, vertical = 26.dp),
         horizontalArrangement = Arrangement.spacedBy(46.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -436,8 +484,8 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
                     Box(
                         Modifier.size(420.dp, 240.dp)
                             .clip(shape)
-                            .background(if (on) Color(0xFF181C24) else Color(0xFF16161C))
-                            .border(if (on) 6.dp else 2.dp, if (on) Cyan else Color(0xFF262A34), shape),
+                            .background(if (on) AppTheme.current.cardFocus else AppTheme.current.card)
+                            .border(if (on) 6.dp else 2.dp, if (on) Cyan else Line, shape),
                         contentAlignment = Alignment.Center
                     ) {
                         if (!card.image.isNullOrBlank()) {
@@ -455,7 +503,7 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
                     Spacer(Modifier.height(16.dp))
                     Text(
                         card.title,
-                        color = if (on) Color.White else Color(0xFFD1D5DB),
+                        color = if (on) AppTheme.current.text else AppTheme.current.textDim,
                         fontSize = 30.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
@@ -484,9 +532,9 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
                     card.progress?.let { p ->
                         Box(
                             Modifier.align(Alignment.BottomCenter).padding(start = 22.dp, end = 22.dp, bottom = 22.dp)
-                                .fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x66FFFFFF))
+                                .fillMaxWidth().height(9.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xAA000000))
                         ) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth((p / 100f).coerceIn(0f, 1f)).background(Color(0xFFE5E5E5)))
+                            Box(Modifier.fillMaxHeight().fillMaxWidth((p / 100f).coerceIn(0f, 1f)).background(AppTheme.current.accent))
                         }
                     }
                 }
@@ -506,7 +554,7 @@ private fun Badge(text: String, modifier: Modifier) {
 @Composable
 private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
     val cursor = ui.details
-    Box(Modifier.fillMaxWidth().height(420.dp).background(Brush.verticalGradient(listOf(Color(0xFF0D0D22), Color.Black))))
+    Box(Modifier.fillMaxWidth().height(420.dp).background(Brush.verticalGradient(listOf(AppTheme.current.heroTint, AppTheme.current.base))))
     Text("MOVIEBOX", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold, modifier = Modifier.at(1986, 113))
     Text(remember(state) { SimpleDateFormat("h:mm a", Locale.US).format(Date()) },
         color = Grey, fontSize = 31.sp, modifier = Modifier.at(2270, 120))
@@ -537,11 +585,11 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
         buttons.forEachIndexed { i, (label, icon) ->
             val on = cursor.zone == Zone.BUTTONS && cursor.index == i
             Row(
-                Modifier.height(94.dp).panel(47, if (on) Color.White else Color(0xFF1C1C21), Color.Transparent)
+                Modifier.height(94.dp).panel(47, if (on) AppTheme.current.accent else AppTheme.current.card, if (on) AppTheme.current.accent else AppTheme.current.border, 2)
                     .padding(horizontal = 46.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val tint = if (on) Color.Black else Color.White
+                val tint = if (on) AppTheme.current.onAccent else AppTheme.current.text
                 icon?.let {
                     Icon(it, null, tint = tint, modifier = Modifier.size(40.dp))
                     Spacer(Modifier.width(14.dp))
@@ -580,9 +628,9 @@ private fun Picker(labels: List<String>, current: Int, cursor: DetailsCursor, zo
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         itemsIndexed(labels, key = { i, label -> "${zone.name}:$i:$label" }) { i, label ->
-            Text(label, color = if (i == current) Color.Black else Color.White, fontSize = 28.sp,
+            Text(label, color = if (i == current) AppTheme.current.onAccent else AppTheme.current.text, fontSize = 28.sp,
                 modifier = Modifier
-                    .panel(30, if (i == current) Color.White else Color(0xFF1C1C21),
+                    .panel(30, if (i == current) AppTheme.current.accent else AppTheme.current.card,
                         if (on && i == cursor.index) Cyan else Color.Transparent, 5)
                     .padding(horizontal = 28.dp, vertical = 10.dp))
         }
@@ -599,7 +647,7 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
             list.animateScrollToItem((selected - 1).coerceAtLeast(0))
         }
     }
-    Column(Modifier.at(752, y).size(1716.dp, (1340 - y).dp).panel(30, Color(0xFF101014), Color(0xFF222228))
+    Column(Modifier.at(752, y).size(1716.dp, (1340 - y).dp).panel(30, AppTheme.current.panel, AppTheme.current.border)
         .padding(horizontal = 34.dp, vertical = 22.dp)) {
         val header = when {
             d.streams.isNotEmpty() && cursor.filter.active ->
@@ -630,7 +678,7 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
                     val focused = on && cursor.zone == Zone.STREAMS
                     Row(
                         Modifier.fillMaxWidth().height(84.dp)
-                            .panel(18, if (on) Color(0xFF0C1A20) else Color.Transparent,
+                            .panel(18, if (on) AppTheme.current.accentSoft else Color.Transparent,
                                 if (on) Cyan else Color.Transparent, if (focused) 6 else 3)
                             .padding(horizontal = 26.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -701,11 +749,11 @@ private fun StreamFilterBar(d: Details, cursor: DetailsCursor) {
                     val active = (opt.value == null && currentVal == null) ||
                         (opt.value != null && currentVal != null && opt.value.equals(currentVal, ignoreCase = true))
                     val fill = when {
-                        active -> Color.White
-                        focused -> Color(0xFF0E3A46)
-                        else -> Color(0xFF1C1C21)
+                        active -> AppTheme.current.accent
+                        focused -> AppTheme.current.accentSoft
+                        else -> AppTheme.current.card
                     }
-                    val textColor = if (active) Color.Black else Color.White
+                    val textColor = if (active) AppTheme.current.onAccent else AppTheme.current.text
                     val stroke = if (focused) Cyan else Line
                     Text(
                         "${opt.label} (${opt.count})",
@@ -738,16 +786,16 @@ private fun StreamFilterBar(d: Details, cursor: DetailsCursor) {
             val focused = cursor.zone == Zone.FILTERS && cursor.index == i
             val isReset = label == "Reset"
             val fill = when {
-                isReset && focused -> Red
-                isReset -> Color(0xFF2B181E)
-                isActive -> Color(0xFF0E3A46)
-                focused -> Color(0xFF24242C)
-                else -> Color(0xFF1A1A20)
+                isReset && focused -> AppTheme.current.danger
+                isReset -> AppTheme.current.dangerSoft
+                isActive -> AppTheme.current.accentSoft
+                focused -> AppTheme.current.cardFocus
+                else -> AppTheme.current.card
             }
             val stroke = when {
                 focused -> Cyan
-                isReset -> Red
-                isActive -> Color(0xFF1F6E80)
+                isReset -> AppTheme.current.danger
+                isActive -> Cyan
                 else -> Line
             }
             val text = if (isReset) "Reset" else "$label: $value ▾"
@@ -816,29 +864,34 @@ private fun MenuBackdrop(home: Home?) {
     images.forEachIndexed { i, image ->
         Poster(image, 257, 390, Modifier.at(109 + (i % 8) * 300, 350))
     }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.85f)))
+    Box(Modifier.fillMaxSize().background(AppTheme.current.base.copy(alpha = 0.86f)))
 }
 
 @Composable
 private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
+    val t = AppTheme.current
     MenuBackdrop(state.home)
 
     Column(Modifier.at(109, 210).size(596.dp, 1042.dp).panel(30).padding(horizontal = 46.dp)) {
         Row(Modifier.height(176.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(11.dp, 68.dp).background(Red))
+            Box(Modifier.size(11.dp, 68.dp).clip(RoundedCornerShape(6.dp)).background(t.accent))
             Spacer(Modifier.width(30.dp))
-            Text("MOVIEBOX", color = Color.White, fontSize = 50.sp, fontWeight = FontWeight.Bold)
+            Text("MOVIEBOX", color = t.text, fontSize = 50.sp, fontWeight = FontWeight.Bold)
         }
         Box(Modifier.fillMaxWidth().height(2.dp).background(Line))
         Spacer(Modifier.height(32.dp))
         MenuItem.entries.forEachIndexed { i, item ->
             val on = m.side == i
             val fill = when {
-                on && m.area == MenuArea.SIDE -> Red
-                on -> Color(0xFF26262D)
+                on && m.area == MenuArea.SIDE -> t.accent
+                on -> t.cardFocus
                 else -> Color.Transparent
             }
-            val tint = if (on) Color.White else Grey
+            val tint = when {
+                on && m.area == MenuArea.SIDE -> t.onAccent
+                on -> t.text
+                else -> t.textDim
+            }
             Row(
                 Modifier.padding(bottom = 9.dp).fillMaxWidth().height(90.dp)
                     .clip(RoundedCornerShape(18.dp)).background(fill).padding(start = 29.dp),
@@ -857,15 +910,15 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
         LaunchedEffect(m.tab, state.providers.size) {
             if (state.providers.isNotEmpty()) tabs.animateScrollToItem((m.tab - 3).coerceAtLeast(0))
         }
-        LazyRow(Modifier.panel(49, Color(0xFF17171B)).padding(10.dp), state = tabs) {
+        LazyRow(Modifier.panel(49, t.panel, t.border, 2).padding(10.dp), state = tabs) {
             itemsIndexed(state.providers, key = { _, provider -> provider }) { i, provider ->
                 val focused = m.area == MenuArea.TABS && m.tab == i
                 val active = provider == state.provider
-                Text(provider, color = if (active || focused) Color.White else Grey, fontSize = 35.sp,
+                Text(provider, color = when { active -> t.onAccent; focused -> t.text; else -> t.textDim }, fontSize = 35.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
-                        .panel(39, if (active) Red else Color.Transparent,
-                            if (focused) Color.White else Color.Transparent, 4)
+                        .panel(39, if (active) t.accent else if (focused) t.cardFocus else Color.Transparent,
+                            if (focused) t.accent else Color.Transparent, 4)
                         .padding(horizontal = 26.dp, vertical = 15.dp))
             }
         }
@@ -873,7 +926,7 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
 
     val searchTextSizePx = with(LocalDensity.current) { 43.sp.toPx() }
     Row(
-        Modifier.at(1033, 425).size(1207.dp, 126.dp).panel(63, Color(0xFF1A1A20), Color(0xFF34343E), 6)
+        Modifier.at(1033, 425).size(1207.dp, 126.dp).panel(63, t.card, if (m.area != MenuArea.SIDE) t.accent else t.border, 4)
             .padding(start = 44.dp, end = 44.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -884,8 +937,8 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
             factory = { ctx ->
                 EditText(ctx).apply {
                     hint = "Search movies, shows, genres..."
-                    setHintTextColor(0xFF6E6E78.toInt())
-                    setTextColor(android.graphics.Color.WHITE)
+                    setHintTextColor(t.textMuted.toArgb())
+                    setTextColor(t.text.toArgb())
                     setTextSize(TypedValue.COMPLEX_UNIT_PX, searchTextSizePx)
                     background = null
                     setSingleLine(true)
@@ -924,6 +977,8 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
                 }
             },
             update = { edit ->
+                edit.setTextColor(t.text.toArgb())
+                edit.setHintTextColor(t.textMuted.toArgb())
                 edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, searchTextSizePx)
                 val current = edit.text?.toString().orEmpty()
                 if (current != m.text) {
@@ -947,14 +1002,15 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
             val on = m.area == MenuArea.KEYS && m.row == r && m.col == c
             Box(
                 Modifier.at(1079 + (c * 113.5f).toInt(), 641 + r * 116).size(93.dp, 96.dp)
-                    .panel(16, if (on) Red else Color(0xFF1C1C22), if (on) Color.White else Color(0xFF32323A)),
+                    .panel(16, if (on) t.accent else t.card, if (on) t.text else t.border, if (on) 3 else 2),
                 contentAlignment = Alignment.Center
             ) {
+                val keyTint = if (on) t.onAccent else t.text
                 when (key) {
-                    "DEL" -> Icon(AppIcons.Backspace, null, tint = Color.White, modifier = Modifier.size(46.dp))
-                    "GO" -> Icon(Icons.Outlined.Search, null, tint = Color.White, modifier = Modifier.size(46.dp))
-                    "Space", "Clear" -> Text(key, color = Grey, fontSize = 25.sp)
-                    else -> Text(key, color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Medium)
+                    "DEL" -> Icon(AppIcons.Backspace, null, tint = keyTint, modifier = Modifier.size(46.dp))
+                    "GO" -> Icon(Icons.Outlined.Search, null, tint = keyTint, modifier = Modifier.size(46.dp))
+                    "Space", "Clear" -> Text(key, color = if (on) t.onAccent else t.textDim, fontSize = 25.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+                    else -> Text(key, color = keyTint, fontSize = 46.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }

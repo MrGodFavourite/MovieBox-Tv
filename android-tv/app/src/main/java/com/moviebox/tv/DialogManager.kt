@@ -51,6 +51,7 @@ class DialogManager(
     private val hasStorage: () -> Boolean,
     private val send: (String) -> Unit,
     private val onPickPlayer: () -> Unit,
+    private val onRemoveFromHistory: () -> Unit,
     private val onDownloadDirChanged: (String?) -> Unit,
     private val onOpenIptv: () -> Unit,
     private val onOpenAnyFilm: () -> Unit,
@@ -100,7 +101,7 @@ class DialogManager(
             imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             textSize = 17f
             setTextColor(palette.colText)
-            setHintTextColor(0xFF8B92A5.toInt())
+            setHintTextColor(palette.colIconMuted)
             background = null
             setPadding(dp(10), dp(12), dp(10), dp(12))
             if (isTvDevice) {
@@ -145,7 +146,7 @@ class DialogManager(
                 btn.setTextColor(
                     ColorStateList(
                         arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                        intArrayOf(Color.WHITE, if (isActive) Color.WHITE else palette.colTextDim)
+                        intArrayOf(palette.colOnAccent, if (isActive) palette.colOnAccent else palette.colTextDim)
                     )
                 )
                 btn.typeface = if (isActive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
@@ -213,7 +214,7 @@ class DialogManager(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(18), dp(2), dp(14), dp(2))
-            background = rounded(palette.colCardBg, 0xFF3A3A48.toInt(), 1, 26)
+            background = rounded(palette.colCardBg, palette.colCardBorder, 1, 26)
         }
         val searchIcon = ImageView(activity).apply {
             setImageDrawable(MenuIcons.create(MenuIcons.Kind.SEARCH, dp(20), palette.colIconMuted))
@@ -227,7 +228,7 @@ class DialogManager(
         input.setOnFocusChangeListener { _, hasFocus ->
             searchBox.background = rounded(
                 palette.colCardBg,
-                if (hasFocus) palette.colCrimson else 0xFF3A3A48.toInt(),
+                if (hasFocus) palette.colAccent else palette.colCardBorder,
                 if (hasFocus) 2 else 1,
                 26
             )
@@ -281,8 +282,8 @@ class DialogManager(
                 addState(
                     intArrayOf(),
                     rounded(
-                        if (isGo) 0xFF231619.toInt() else palette.colCardBg,
-                        if (isGo) palette.colCrimson else palette.colCardBorder,
+                        if (isGo) palette.colAccentSoft else palette.colCardBg,
+                        if (isGo) palette.colAccent else palette.colCardBorder,
                         1,
                         8
                     )
@@ -316,8 +317,8 @@ class DialogManager(
                             ColorStateList(
                                 arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
                                 intArrayOf(
-                                    Color.WHITE,
-                                    if (isSpecial && !isGo) palette.colTextDim else Color.WHITE
+                                    palette.colOnAccent,
+                                    if (isSpecial && !isGo) palette.colTextDim else palette.colText
                                 )
                             )
                         )
@@ -367,7 +368,7 @@ class DialogManager(
                 TextView(activity).apply {
                     text = "Trending: Sci-Fi, Action, Thriller, New Releases"
                     textSize = 12f
-                    setTextColor(0xFF7A8294.toInt())
+                    setTextColor(palette.colIconMuted)
                     gravity = Gravity.CENTER
                 }
             )
@@ -471,7 +472,7 @@ class DialogManager(
         setTextColor(
             ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                intArrayOf(Color.WHITE, palette.colText)
+                intArrayOf(palette.colOnAccent, palette.colText)
             )
         )
         background = StateListDrawable().apply {
@@ -695,14 +696,22 @@ class DialogManager(
      * Suggestion 3: Floating Left Side-Drawer Quick Menu with vertical crimson accent bar,
      * crisp vector icons, and rounded crimson-red focus pills.
      */
-    fun showMenu(focusedTitle: String? = null) {
+    fun showMenu(
+        focusedTitle: String? = null,
+        canRemoveFromHistory: Boolean = false,
+        currentPlayerLabel: String? = null
+    ) {
         if (menuDialog?.isShowing == true) return
         val dp = palette::dp
-        val accent = 0xFF38BDF8.toInt()
-        val surfaceBg = 0xFF0B0E14.toInt()
-        val borderCol = 0xFF1C2029.toInt()
-        val focusFill = 0xFF142130.toInt()
-        val mutedText = 0xFF9CA3AF.toInt()
+        val accent = palette.colAccent
+        val surfaceBg = palette.colDrawerBg
+        val borderCol = palette.colDrawerBorder
+        val divideCol = palette.colDivide
+        val focusFill = palette.colCardFocus
+        val primaryText = palette.colText
+        val mutedText = palette.colTextDim
+        val dangerCol = palette.colDanger
+        val dangerFill = palette.colDangerSoft
         val dlg = Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar)
 
         val drawer = LinearLayout(activity).apply {
@@ -711,7 +720,7 @@ class DialogManager(
             background = rounded(surfaceBg, borderCol, 1, 16)
         }
 
-        // Brand header matching the left sidebar: QUICK MENU • + optional focused title
+        // Brand header matching the active theme: QUICK MENU • + optional focused title
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(6), 0, dp(6), dp(12))
@@ -725,7 +734,7 @@ class DialogManager(
             textSize = 15f
             letterSpacing = 0.08f
             setTypeface(Typeface.DEFAULT_BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(primaryText)
         }
         val accentDot = View(activity).apply {
             background = rounded(accent, accent, 0, 4)
@@ -752,7 +761,7 @@ class DialogManager(
         // Hairline divider
         drawer.addView(
             View(activity).apply {
-                setBackgroundColor(borderCol)
+                setBackgroundColor(divideCol)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     dp(1).coerceAtLeast(1)
@@ -761,8 +770,19 @@ class DialogManager(
         )
 
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                list,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
         drawer.addView(
-            list,
+            scroll,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
 
@@ -771,22 +791,30 @@ class DialogManager(
         fun addDivider() {
             list.addView(
                 View(activity).apply {
-                    setBackgroundColor(borderCol)
+                    setBackgroundColor(divideCol)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         dp(1).coerceAtLeast(1)
                     ).apply {
-                        topMargin = dp(6)
-                        bottomMargin = dp(8)
+                        topMargin = dp(5)
+                        bottomMargin = dp(7)
                     }
                 }
             )
         }
 
-        fun addAction(icon: MenuIcons.Kind, label: String, action: () -> Unit) {
+        fun addAction(
+            icon: MenuIcons.Kind,
+            label: String,
+            badge: String? = null,
+            isDanger: Boolean = false,
+            action: () -> Unit
+        ) {
             val iconSize = dp(18)
-            val iconNormal = MenuIcons.create(icon, iconSize, mutedText)
-            val iconFocused = MenuIcons.create(icon, iconSize, accent)
+            val normalTint = if (isDanger) dangerCol else mutedText
+            val focusedTint = if (isDanger) dangerCol else accent
+            val iconNormal = MenuIcons.create(icon, iconSize, normalTint)
+            val iconFocused = MenuIcons.create(icon, iconSize, focusedTint)
 
             val iconView = ImageView(activity).apply {
                 setImageDrawable(iconNormal)
@@ -797,27 +825,42 @@ class DialogManager(
             val labelView = TextView(activity).apply {
                 text = label
                 textSize = 14f
-                setTextColor(mutedText)
+                setTextColor(if (isDanger) dangerCol else mutedText)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
+            val badgeView = badge?.takeIf { it.isNotBlank() }?.let { b ->
+                TextView(activity).apply {
+                    text = b
+                    textSize = 11f
+                    setTextColor(accent)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    background = rounded(palette.colAccentSoft, accent, 0, 8)
+                }
+            }
+            val rowFocusFill = if (isDanger) dangerFill else focusFill
+            val rowFocusStroke = if (isDanger) dangerCol else accent
+            val rowNormalBg = if (isDanger) rounded(dangerFill, Color.TRANSPARENT, 0, 10) else ColorDrawable(Color.TRANSPARENT)
+
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(dp(12), dp(9), dp(12), dp(9))
                 isFocusable = true
                 isFocusableInTouchMode = false
                 isClickable = true
                 background = StateListDrawable().apply {
                     addState(
                         intArrayOf(android.R.attr.state_focused),
-                        rounded(focusFill, accent, 2, 10)
+                        rounded(rowFocusFill, rowFocusStroke, 2, 10)
                     )
                     addState(
                         intArrayOf(android.R.attr.state_pressed),
-                        rounded(focusFill, accent, 2, 10)
+                        rounded(rowFocusFill, rowFocusStroke, 2, 10)
                     )
-                    addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
+                    addState(intArrayOf(), rowNormalBg)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -826,7 +869,9 @@ class DialogManager(
 
                 setOnFocusChangeListener { _, hasFocus ->
                     iconView.setImageDrawable(if (hasFocus) iconFocused else iconNormal)
-                    labelView.setTextColor(if (hasFocus) Color.WHITE else mutedText)
+                    labelView.setTextColor(
+                        if (hasFocus) primaryText else if (isDanger) dangerCol else mutedText
+                    )
                     labelView.typeface = if (hasFocus) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 }
                 setOnClickListener {
@@ -835,14 +880,38 @@ class DialogManager(
                 }
             }
             row.addView(iconView)
-            row.addView(labelView)
+            row.addView(
+                labelView,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            if (badgeView != null) {
+                row.addView(
+                    badgeView,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(8) }
+                )
+            }
             if (firstRow == null) firstRow = row
             list.addView(row)
         }
 
-        // Focused item actions first, followed by concise app shortcuts
+        // Focused item actions first — Delete from History is strictly separate from Download
         addAction(MenuIcons.Kind.FAVORITE, "Favorite / Unfavorite") { send("f") }
         addAction(MenuIcons.Kind.DOWNLOAD, "Download") { send("d") }
+        if (canRemoveFromHistory) {
+            addAction(MenuIcons.Kind.DELETE, "Remove from History", isDanger = true) {
+                onRemoveFromHistory()
+            }
+        }
+        addDivider()
+        addAction(
+            MenuIcons.Kind.PLAYER,
+            "Video Player",
+            badge = currentPlayerLabel ?: "Ask"
+        ) { onPickPlayer() }
+        addAction(MenuIcons.Kind.UPDATE, "Check for Updates") { onCheckUpdates() }
         addDivider()
         addAction(MenuIcons.Kind.BROWSE, "Browse Categories") { send("/browse\r") }
         addAction(MenuIcons.Kind.HISTORY, "Watch History") { send("/history\r") }
@@ -868,7 +937,7 @@ class DialogManager(
                 x = dp(24)
             }
             setLayout(
-                minOf(dp(286), (dm.widthPixels * 0.40f).toInt().coerceAtLeast(dp(240))),
+                minOf(dp(304), (dm.widthPixels * 0.42f).toInt().coerceAtLeast(dp(250))),
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }

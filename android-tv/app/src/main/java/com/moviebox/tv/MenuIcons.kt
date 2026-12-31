@@ -19,6 +19,7 @@ object MenuIcons {
         BROWSE,
         FAVORITE,
         DOWNLOAD,
+        DELETE,
         HISTORY,
         LIVE_TV,
         ADDONS,
@@ -103,6 +104,17 @@ object MenuIcons {
                     path.lineTo(x(0.69f), y(0.47f))
                     canvas.drawPath(path, paint)
                     canvas.drawLine(x(0.22f), y(0.82f), x(0.78f), y(0.82f), paint)
+                }
+                Kind.DELETE -> {
+                    canvas.drawLine(x(0.20f), y(0.28f), x(0.80f), y(0.28f), paint)
+                    canvas.drawLine(x(0.38f), y(0.18f), x(0.62f), y(0.18f), paint)
+                    path.moveTo(x(0.28f), y(0.28f))
+                    path.lineTo(x(0.33f), y(0.82f))
+                    path.lineTo(x(0.67f), y(0.82f))
+                    path.lineTo(x(0.72f), y(0.28f))
+                    canvas.drawPath(path, paint)
+                    canvas.drawLine(x(0.43f), y(0.42f), x(0.44f), y(0.68f), paint)
+                    canvas.drawLine(x(0.57f), y(0.42f), x(0.56f), y(0.68f), paint)
                 }
                 Kind.HISTORY -> {
                     canvas.drawCircle(x(0.50f), y(0.50f), s * 0.37f, paint)

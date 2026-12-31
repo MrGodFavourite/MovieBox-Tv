@@ -2,7 +2,7 @@
 
 # MovieBox TV
 
-**A remote-first Android TV streaming app — a fast Rust terminal UI for movies & series, paired with a native Media3 Live TV experience.**
+**A clean, remote-friendly Android TV app for streaming movies, TV series, and live television.**
 
 <p>
   <a href="https://github.com/MrGodFavourite/MovieBox-Tv/releases/latest">
@@ -24,49 +24,41 @@
 </p>
 
 <p>
-  <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
+  <a href="#installation">Installation</a> ·
   <a href="#remote-controls">Remote Controls</a> ·
-  <a href="#architecture--builds">Build</a> ·
   <a href="#credits">Credits</a> ·
-  <a href="https://github.com/MrGodFavourite/MovieBox-Tv/issues">Issues</a>
+  <a href="https://github.com/MrGodFavourite/MovieBox-Tv/issues">Report an Issue</a>
 </p>
 
 <br />
 
-<img src="docs/screenshots/overview-new.png" alt="MovieBox TV Overview" width="100%" />
+<img src="docs/screenshots/overview.png" alt="MovieBox TV Overview" width="100%" />
 
 </div>
 
-> [!WARNING]
-> **Vibe-coded project.** Built with AI assistance and based on [MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui) by **mesamirh**, with Live TV code adapted from [AnyFilm](https://github.com/solo12345689/AnyFilm) by **solo12345689**. Full credit for the original concepts and code goes to their creators. Expect occasional rough edges.
+> [!NOTE]
+> **MovieBox TV** is an independent, community-built Android TV edition inspired by [MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui) by **mesamirh**, with Live TV features adapted from [AnyFilm](https://github.com/solo12345689/AnyFilm) by **solo12345689**. It is actively developed as a hobby project, so occasional bugs may occur.
 
 ---
 
 ## Features
 
-### Native Live TV (Media3 ExoPlayer)
-- **India geo-locked (`IN_GEO`) default catalog:** JioTV (multi-worker M3U, Manish Worker and `zio.m3u` fallbacks, dynamic tokens, ClearKey DRM), Sony LIV, FanCode, Cricket Live, SunXT, DishTV, Waves, and LG TV.
-- **Global catalogs:** AnyFilm TV (1,088+ channels plus FAST categories) and `iptv-org` playlists for countries worldwide via the Country Selector.
-- **Built-in TV player:** HLS and DASH with ClearKey DRM, multi-language audio picker (Hindi and English first), live resolution badge, aspect ratio toggle (`FIT` / `ZOOM` / `STRETCH`), Picture-in-Picture, screen lock, quick channel drawer, and channel surfing via <kbd>CH+</kbd> / <kbd>CH-</kbd> or double-tap.
-- **Fast & resilient:** Cloudflare DNS-over-HTTPS (`AppDohDns`) with system DNS fallback, 6-hour memory + disk channel cache, and automatic stream reconnect.
-- **TUI Live TV mode:** Load your own M3U URLs/files and `iptv-org` presets under **Menu → Live TV (TUI / M3U)**.
+### Movies & TV Series
+- **All-in-one catalog:** Discover trending and popular movies and shows, or search across multiple built-in sources and compatible streaming add-ons from a single interface.
+- **Continue Watching & Favorites:** Automatically keeps track of what you are watching and lets you save favorite titles and channels to your home screen for quick access.
+- **Flexible playback:** Watch using your preferred video player—including **mpv**, **Nova**, **VLC**, or **MX Player**—with subtitle support and automatic resume right where you left off.
+- **Offline downloads:** Save movies and episodes to your device's internal storage or a connected USB drive / SD card to watch later.
 
-### Movies, Series & Multi-Provider Streaming
-- **Multiple providers:** MovieBox (concurrent CloudFront host racing, `LinkProfile` rotation, regional/UGC fallback, H.264/HEVC selection, subtitles), 4KHDHub, Dramachi, BDIX (CircleFTP / DhakaFlix), and Stremio-compatible addons (Torrentio, AIOStreams, etc.).
-- **External player bridge:** Stream in **mpv**, **Nova**, **VLC**, or **MX Player** with per-stream HTTP header forwarding (`User-Agent`, `Referer`, custom headers) and automatic **resume sync** back to watch history.
-- **Downloads & USB storage:** Save to internal storage or removable USB / SD drives via the Quick Menu folder picker, with free-space readout and write verification.
+### Built-In Live TV
+- **Ready-to-watch channels:** Stream live Indian and international channels right inside the app, browse channels by country, or add your own playlists.
+- **TV-style viewing:** Flip through channels with your remote, switch audio languages, adjust screen fit, pin your favorite channels, lock the screen, or use Picture-in-Picture mode.
 
-### In-App Auto-Updater
-- Checks GitHub Releases on launch (at most once every 6 hours) or manually via **Menu → Check for updates**.
-- Automatically matches your device ABI (`armeabi-v7a` / `arm64-v8a`, falling back to `universal`), downloads the smaller split APK with a progress dialog, and hands off to Android's package installer.
-
-### Built for Android TV & Fire TV
-- **Crisp posters:** Native Android `ImageView` overlay replaces blurry terminal halfblock art.
-- **Synced themes:** Pure-black **OLED** (default on TV) and **Catppuccin Mocha**, kept in sync between the Rust core and Android UI.
-- **Remote-first navigation:** Full D-pad control with accelerated hold-scroll, native search dialog on Fire TV / Android TV, and an on-screen key bar on phones.
-- **Lightweight footprint:** R8-minified, resource-shrunk split-ABI APKs tuned for 1.5–2 GB RAM TV boxes.
+### Made for the Big Screen
+- **Remote-first design:** Built specifically for Android TV and Fire TV with crisp artwork, smooth D-pad navigation, and customizable themes (including pure-black OLED and Mocha).
+- **Phone-assisted setup:** Add long streaming add-on links from your phone's web browser instead of typing them out with a TV remote.
+- **Backup & automatic updates:** Back up and restore your settings, favorites, watch history, and add-ons anytime, and update the app directly from the Settings menu when a new version is released.
 
 ---
 
@@ -74,34 +66,32 @@
 
 | Home | Search & Quick Menu |
 | :---: | :---: |
-| ![Home](docs/screenshots/home-new.png) | ![Search and Quick Menu](docs/screenshots/search-new.png) |
-| **Live TV** | **Live TV: Kids** |
-| ![Live TV](docs/screenshots/03-livetv.png) | ![Live TV Kids category](docs/screenshots/04-livetv-kids.png) |
+| ![Home](docs/screenshots/home.png) | ![Search and Quick Menu](docs/screenshots/search.png) |
+| **Live TV** | **Settings** |
+| ![Live TV](docs/screenshots/livetv.png) | ![Settings](docs/screenshots/settings.png) |
 
 ---
 
-## Install
+## Installation
 
-1. Download the APK for your device from the **[Latest Release](https://github.com/MrGodFavourite/MovieBox-Tv/releases/latest)**:
+1. Download the right installer (`.apk`) for your device from the **[Latest Release](https://github.com/MrGodFavourite/MovieBox-Tv/releases/latest)**:
 
-   | APK Variant | Best For |
+   | Version | Best For |
    | :--- | :--- |
-   | `armeabi-v7a` | 32-bit boxes (e.g., Mi TV, 32-bit Fire TV Stick) |
-   | `arm64-v8a` | 64-bit Android TVs and modern Android phones |
-   | `universal` | Any device, if you're unsure which ABI to pick |
+   | `armeabi-v7a` | Most 32-bit Android TV boxes and Fire TV Sticks (such as Mi TV) |
+   | `arm64-v8a` | Newer 64-bit Android TVs and modern Android phones |
+   | `x86_64` | Windows Subsystem for Android and Intel/AMD Android devices |
+   | `universal` | Any Android device—choose this if you are unsure |
 
-2. Sideload the APK onto your TV, enable **Install unknown apps**, and install.
-3. Future updates install directly in-app via **Menu → Check for updates**.
+2. Transfer the APK to your TV, allow **Install unknown apps** when prompted, and install it.
+3. Once installed, you can install future updates right inside the app under **Settings → Storage & Updates**.
 
-### First-Time Setup
+### Getting Started
 
-1. Launch **MovieBox** and press <kbd>Menu</kbd> (or long-press <kbd>OK</kbd>) to open the **Quick Menu**.
-2. Configure your preferences:
-   - **Live TV:** Built-in India geo-locked, AnyFilm TV, and global channels.
-   - **Default video player:** mpv, Nova, VLC, or MX Player.
-   - **Download folder:** Internal storage or a connected USB drive.
-   - **Addons / TV sources** (`/config`): Stremio addons and custom M3U playlists.
-3. Switch providers (MovieBox, 4KHDHub, Dramachi, Addons) with <kbd>Ctrl</kbd>+<kbd>P</kbd> or the provider picker, then start searching.
+1. Open **MovieBox TV** and head to **Settings** (or press <kbd>Menu</kbd> on your remote).
+2. Choose your preferred video player (such as **mpv**, **Nova**, **VLC**, or **MX Player**) and set a download folder if you plan to save videos offline.
+3. Optionally add extra streaming add-ons from your phone browser under **Sources & Addons**.
+4. Browse the home screen, search for a title, or open **Live TV** to start watching.
 
 ---
 
@@ -109,64 +99,39 @@
 
 | Button | Action |
 | :--- | :--- |
-| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> | Navigate menus, lists, and categories (hold to scroll fast) |
-| <kbd>OK</kbd> / <kbd>Enter</kbd> *(short)* | Select item · open native search dialog on search fields |
-| <kbd>OK</kbd> *(long)* · <kbd>Menu</kbd> · <kbd>Info</kbd> | Open the Quick Menu |
-| <kbd>Back</kbd> | Go back / close overlay (press again on home to exit) |
-| <kbd>TV</kbd> · <kbd>Guide</kbd> · <kbd>Green</kbd> | Open Native Live TV |
-| <kbd>Search</kbd> · <kbd>Red</kbd> | Open quick text / command input |
-| <kbd>Yellow</kbd> | Favorite / unfavorite current title |
-| <kbd>CH+</kbd> / <kbd>CH-</kbd> | Page up/down in TUI · next/previous channel in Live TV |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> | Move across menus, rows, and categories (hold to scroll faster) |
+| <kbd>OK</kbd> / <kbd>Enter</kbd> *(short press)* | Select an item or open details |
+| <kbd>Menu</kbd> · <kbd>OK</kbd> *(long press)* | Open the quick menu |
+| <kbd>Search</kbd> | Jump straight to search |
+| <kbd>Back</kbd> | Go back or close overlays (press again on Home to exit) |
+| <kbd>CH+</kbd> / <kbd>CH-</kbd> | Switch to the next or previous channel in Live TV |
+| <kbd>Play / Pause</kbd> | Pause or resume playback in Live TV |
 
 ---
 
-## Architecture & Builds
+## Good to Know
 
-| Path | Role |
-| :--- | :--- |
-| `moviebox/` | Rust core (`moviebox-tui`) compiled as `libmoviebox.so` for `armeabi-v7a` and `arm64-v8a` |
-| `android-tv/` | Android wrapper: Termux `TerminalView`, native poster overlay, player/resume bridge, Compose + Media3 Live TV (`LiveTvActivity`), auto-updater (`UpdateManager`) |
-
-<details>
-<summary><b>Build from source (local scripts & GitHub Actions)</b></summary>
-
-#### Local Scripts
-```bash
-# 1. Cross-compile libmoviebox.so for armeabi-v7a and arm64-v8a (requires Android NDK)
-./build-rust.sh
-
-# 2. Build the release APK inside android-tv/
-./build-apk.sh
-```
-
-#### CI/CD (GitHub Actions)
-Trigger the **Build MovieBox TV APK** workflow (`.github/workflows/build.yml`) in GitHub Actions. It compiles the Rust libraries, builds R8-minified per-ABI and universal signed APKs, and publishes a GitHub Release automatically.
-
-</details>
+- **Stream availability:** Live channels and third-party add-ons rely on external providers and may vary by region or internet provider.
+- **USB drive limits:** USB drives formatted as FAT32 cannot store individual downloaded files larger than 4 GB.
+- **Feedback:** If you run into a problem or have a suggestion, please [open an issue](https://github.com/MrGodFavourite/MovieBox-Tv/issues).
 
 ---
-
-## Known Issues
-
-- Third-party addons, IPTV playlists, and geo-locked streams depend on external providers and your ISP/region.
-- FAT32-formatted USB drives cannot store single files larger than 4 GB.
-- Hobby project: not guaranteed to be bug-free. Found something broken? [Open an issue](https://github.com/MrGodFavourite/MovieBox-Tv/issues).
 
 ## Community
 
-Join the **[MovieBox TV Telegram group](https://t.me/+zaQZHojweZA2Zjll)** for updates, announcements, and discussion.
+Join the **[MovieBox TV Telegram group](https://t.me/+zaQZHojweZA2Zjll)** for release announcements, tips, and community discussion.
 
 ## Credits
 
-- **[MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui)** by **mesamirh** — original concept and Rust TUI core.
-- **[AnyFilm](https://github.com/solo12345689/AnyFilm)** by **solo12345689** — portions of code adapted for Live TV, IPTV parsing, and streaming features (MIT License).
+- **[MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui)** by **mesamirh** — original project and core concept.
+- **[AnyFilm](https://github.com/solo12345689/AnyFilm)** by **solo12345689** — inspiration and adapted code for Live TV features (MIT License).
 
-> This is an unofficial, modified Android TV edition. Please report issues for this version in this repository rather than upstream.
+> This is an unofficial Android TV edition. Please report any issues for this app in this repository rather than to the original projects.
 
 ## License
 
-Released under the **[MIT License](LICENSE)**. Original code © **mesamirh** (MovieBox-Tui) and © **solo12345689** (AnyFilm); modifications © **MrGodFavourite**.
+Released under the **[MIT License](LICENSE)**. Original work © **mesamirh** (MovieBox-Tui) and © **solo12345689** (AnyFilm); modifications © **MrGodFavourite**.
 
 ## Disclaimer
 
-This app is solely a media client/player. It does **not** host, store, or distribute any media content. You are solely responsible for what you stream or download and for complying with the laws in your jurisdiction.
+MovieBox TV is solely a media client and player. It does **not** host, store, or distribute any media content. Users are solely responsible for the content they stream or download and for complying with applicable laws in their jurisdiction.

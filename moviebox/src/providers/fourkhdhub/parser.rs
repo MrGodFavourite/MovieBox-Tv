@@ -214,14 +214,20 @@ pub fn parse_releases(
         if mirrors.is_empty() {
             continue;
         }
-        let size_text = item
+        let badge_texts: Vec<String> = item
             .select(size_selector)
             .filter_map(|node| text_of(Some(node)))
-            .find(|text| crate::providers::models::parse_size_bytes(text).is_some());
+            .collect();
+        let size_text = badge_texts
+            .iter()
+            .find(|text| crate::providers::models::parse_size_bytes(text).is_some())
+            .cloned();
+        let quality = detect_quality(&filename)
+            .or_else(|| badge_texts.iter().find_map(|text| detect_quality(text)));
         let key = normalize_filename(&filename);
         let release = grouped.entry(key).or_insert_with(|| Release {
             provider: ProviderKind::FourKHdHub,
-            quality: detect_quality(&filename),
+            quality,
             codec: detect_codec(&filename),
             language: detect_language(&filename).or_else(|| page_language.clone()),
             size_bytes: size_text
@@ -397,20 +403,77 @@ fn parse_season_episode(value: &str) -> Option<(usize, usize)> {
     None
 }
 
+fn has_quality_token(lower: &str, token: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut search_idx = 0;
+    while let Some(pos) = lower[search_idx..].find(token) {
+        let start = search_idx + pos;
+        let end = start + token.len();
+        let prev_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let next_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if prev_ok && next_ok {
+            return true;
+        }
+        search_idx = start + 1;
+    }
+    false
+}
+
 fn detect_quality(value: &str) -> Option<String> {
-    let lower = value.to_ascii_lowercase();
-    if lower.contains("2160p")
-        || lower.contains("2160")
-        || lower.contains("4k")
-        || lower.contains("uhd")
+    // Strip site watermarks (e.g. "4KHDHub.Com") so they never spoof 4K/HD quality tags.
+    let lower = value
+        .to_ascii_lowercase()
+        .replace("4khdhub", " ")
+        .replace("4k-hd-hub", " ")
+        .replace("4k_hd_hub", " ");
+
+    // 1. Prefer explicit numeric `Np` resolution tags first so titles like "1080p 4K Remastered" stay 1080p.
+    if has_quality_token(&lower, "2160p") {
+        return Some("2160p".to_string());
+    }
+    if has_quality_token(&lower, "1440p") {
+        return Some("1440p".to_string());
+    }
+    if has_quality_token(&lower, "1080p") {
+        return Some("1080p".to_string());
+    }
+    if has_quality_token(&lower, "720p") {
+        return Some("720p".to_string());
+    }
+    if has_quality_token(&lower, "480p") {
+        return Some("480p".to_string());
+    }
+    if has_quality_token(&lower, "360p") {
+        return Some("360p".to_string());
+    }
+
+    // 2. Fallback to standalone word-bounded resolution labels (avoids matching HDR, HDRip, TrueHD, SDH, etc.).
+    if has_quality_token(&lower, "2160")
+        || has_quality_token(&lower, "4k")
+        || has_quality_token(&lower, "uhd")
+        || has_quality_token(&lower, "ultrahd")
+        || has_quality_token(&lower, "ultra-hd")
+        || has_quality_token(&lower, "ultra hd")
     {
         Some("2160p".to_string())
-    } else if lower.contains("1080p") || lower.contains("1080") || lower.contains("fhd") {
+    } else if has_quality_token(&lower, "1440")
+        || has_quality_token(&lower, "2k")
+        || has_quality_token(&lower, "qhd")
+    {
+        Some("1440p".to_string())
+    } else if has_quality_token(&lower, "1080")
+        || has_quality_token(&lower, "fhd")
+        || has_quality_token(&lower, "fullhd")
+        || has_quality_token(&lower, "full-hd")
+        || has_quality_token(&lower, "full hd")
+    {
         Some("1080p".to_string())
-    } else if lower.contains("720p") || lower.contains("720") || lower.contains("hd") {
+    } else if has_quality_token(&lower, "720") || has_quality_token(&lower, "hd") {
         Some("720p".to_string())
-    } else if lower.contains("480p") || lower.contains("480") || lower.contains("sd") {
+    } else if has_quality_token(&lower, "480") || has_quality_token(&lower, "sd") {
         Some("480p".to_string())
+    } else if has_quality_token(&lower, "360") {
+        Some("360p".to_string())
     } else {
         None
     }
@@ -650,6 +713,23 @@ mod tests {
         );
         assert_eq!(detect_quality("Film.720p.HD.x264").as_deref(), Some("720p"));
         assert_eq!(detect_quality("Old.Show.480p.SD").as_deref(), Some("480p"));
+        assert_eq!(
+            detect_quality("Movie.2025.1080p.WEB-DL.4KHDHub.Com.mkv").as_deref(),
+            Some("1080p")
+        );
+        assert_eq!(
+            detect_quality("Movie.2025.720p.HEVC.4KHDHub.Dad.mkv").as_deref(),
+            Some("720p")
+        );
+        assert_eq!(
+            detect_quality("Movie.2025.480p.HDRip.4KHDHub.mkv").as_deref(),
+            Some("480p")
+        );
+        assert_eq!(
+            detect_quality("Movie.2025.1080p.4K.Remastered.BluRay.mkv").as_deref(),
+            Some("1080p")
+        );
+        assert_eq!(detect_quality("Movie.2025.TrueHD.Atmos.SDH.4KHDHub.mkv"), None);
         assert_eq!(detect_quality("Unknown.Release.Title"), None);
     }
 

@@ -269,6 +269,21 @@ class NativeUi(
     private var okHeld = false
     private var okPressed = false
     private var lastMoveAt = 0L
+    private var pendingMessageClear: Runnable? = null
+
+    private fun clearBannerMessageSoon(expected: String?, delayMs: Long = 3000L) {
+        pendingMessageClear?.let { handler.removeCallbacks(it) }
+        pendingMessageClear = null
+        if (expected.isNullOrBlank()) return
+        val task = Runnable {
+            if (state.message == expected) {
+                state = state.copy(message = null)
+            }
+            pendingMessageClear = null
+        }
+        pendingMessageClear = task
+        handler.postDelayed(task, delayMs)
+    }
 
     private val downloadPollTask = object : Runnable {
         override fun run() {
@@ -284,15 +299,21 @@ class NativeUi(
                             handler.postDelayed(this, 1000L)
                         }
                         "done" -> {
-                            state = state.copy(download = null, message = "Saved: ${st.title}")
+                            val msg = "Saved: ${st.title}"
+                            state = state.copy(download = null, message = msg)
+                            clearBannerMessageSoon(msg)
                             Toast.makeText(activity, "Download complete: ${st.title}", Toast.LENGTH_LONG).show()
                         }
                         "cancelled" -> {
-                            state = state.copy(download = null, message = "Download cancelled.")
+                            val msg = "Download cancelled."
+                            state = state.copy(download = null, message = msg)
+                            clearBannerMessageSoon(msg)
                         }
                         "error" -> {
-                            state = state.copy(download = null, message = st.error ?: "Download failed.")
-                            Toast.makeText(activity, st.error ?: "Download failed.", Toast.LENGTH_LONG).show()
+                            val msg = st.error ?: "Download failed."
+                            state = state.copy(download = null, message = msg)
+                            clearBannerMessageSoon(msg, 4500L)
+                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
                         }
                         else -> {
                             state = state.copy(download = null)
@@ -518,6 +539,7 @@ class NativeUi(
                 if (seq != reqSeq.get()) return@post
                 val existingHome = state.home
                 val cards = res.items.map { it.card }
+                val searchMsg = res.error ?: if (cards.isNotEmpty()) "Found ${cards.size} results." else null
                 state = state.copy(
                     onDetails = false,
                     provider = res.provider,
@@ -531,8 +553,9 @@ class NativeUi(
                         error = res.error ?: if (cards.isEmpty()) "No matches for '$trimmed'." else null
                     ),
                     details = null,
-                    message = res.error ?: if (cards.isNotEmpty()) "Found ${cards.size} results." else null
+                    message = searchMsg
                 )
+                if (res.error == null) clearBannerMessageSoon(searchMsg)
                 home = HomeCursor()
                 noMore = res.exhausted
             }
@@ -796,17 +819,21 @@ class NativeUi(
                 )
                 handler.post {
                     homeDirty = true
+                    val msg = if (fav) "Added to Favorites" else "Removed from Favorites"
                     state = state.copy(
                         details = state.details?.copy(favorite = fav),
-                        message = if (fav) "Added to Favorites" else "Removed from Favorites"
+                        message = msg
                     )
+                    clearBannerMessageSoon(msg)
                 }
             }
         } else {
             val card = focusedCard() ?: return
             if (card.provider == LIVE_TV_CARD) {
                 removeLiveFavorite(activity, card.id)
-                state = state.copy(message = "Removed from Favorites")
+                val msg = "Removed from Favorites"
+                state = state.copy(message = msg)
+                clearBannerMessageSoon(msg)
                 refreshLiveFavorites()
                 return
             }
@@ -820,9 +847,9 @@ class NativeUi(
                     card.image.orEmpty()
                 )
                 handler.post {
-                    state = state.copy(
-                        message = if (fav) "Added to Favorites" else "Removed from Favorites"
-                    )
+                    val msg = if (fav) "Added to Favorites" else "Removed from Favorites"
+                    state = state.copy(message = msg)
+                    clearBannerMessageSoon(msg)
                     refreshLibrary()
                 }
             }
@@ -867,7 +894,9 @@ class NativeUi(
             optionIndex = 0,
             stream = 0
         )
-        state = state.copy(message = "Source filter: ${next.label} (${next.count})")
+        val msg = "Source filter: ${next.label} (${next.count})"
+        state = state.copy(message = msg)
+        clearBannerMessageSoon(msg)
     }
 
     private fun openBrowsePopup() {
@@ -1400,7 +1429,9 @@ class NativeUi(
             val updated = NativeBridge.settingsGet()
             handler.post {
                 settingsData = updated
-                state = state.copy(message = res.message.ifBlank { res.error })
+                val msg = res.message.ifBlank { res.error }
+                state = state.copy(message = msg)
+                clearBannerMessageSoon(msg)
                 if (action == "clear_history") refreshLibrary()
             }
         }
@@ -1725,6 +1756,7 @@ class NativeUi(
             handler.post {
                 val msg = if (res.ok) "Removed ${card.title} from history" else (res.error ?: "Could not remove item.")
                 state = state.copy(message = msg)
+                clearBannerMessageSoon(msg)
                 if (res.ok) refreshLibrary()
             }
         }
@@ -1781,5 +1813,7 @@ class NativeUi(
 
     fun destroy() {
         handler.removeCallbacks(downloadPollTask)
+        pendingMessageClear?.let { handler.removeCallbacks(it) }
+        pendingMessageClear = null
     }
 }

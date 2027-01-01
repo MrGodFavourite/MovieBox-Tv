@@ -452,23 +452,17 @@ fun UnifiedLiveTvPlayerDialog(
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
 
-        var resolvedData: Pair<String, Map<String, String>>? = null
+        var resolvedData: Triple<String, Map<String, String>, Map<String, String>?>? = null
         var lastException: Exception? = null
 
         try {
             resolvedData = withContext(Dispatchers.IO) {
                 if (channel.isJioTv) {
-                    var url: String? = null
                     val keysMap = mutableMapOf<String, String>()
-                    var primaryApiSucceeded = false
-                    var primaryApiError: Exception? = null
 
-                    if (attemptCount > 1) {
-                        invalidateDynamicJioCookie()
-                    }
-                    fun populateDirectKeys() {
-                        val dKeyId = channel.directKeyId
-                        val dKey = channel.directKey
+                    fun populateDirectKeys(src: UnifiedChannel) {
+                        val dKeyId = src.directKeyId
+                        val dKey = src.directKey
                         if (!dKeyId.isNullOrBlank() && dKeyId.contains(":")) {
                             dKeyId.split(",").forEach { pair ->
                                 val parts = pair.split(":")
@@ -481,7 +475,8 @@ fun UnifiedLiveTvPlayerDialog(
                         }
 
                         if (keysMap.isEmpty()) {
-                            val match = fallbackKeysCache?.find { it.id == channel.id }
+                            val baseId = src.id.removePrefix("sonyliv-")
+                            val match = fallbackKeysCache?.find { it.id == src.id || it.id == baseId }
                             if (match != null) {
                                 if (!match.keyId.isNullOrBlank() && !match.key.isNullOrBlank()) {
                                     keysMap[match.keyId] = match.key
@@ -495,110 +490,36 @@ fun UnifiedLiveTvPlayerDialog(
                         }
                     }
 
-                    // Attempt 1 uses the primary worker stream; attempt 2 falls through to Manish Worker;
-                    // attempt 3 refreshes the dynamic Jio cookie on the primary stream URL.
-                    if (attemptCount == 1 && channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
-                        url = channel.streamUrl
-                        populateDirectKeys()
-
-                        var token = if (url.contains("__hdnea__=")) {
-                            url.substringAfter("__hdnea__=").substringBefore("&")
-                        } else if (!channel.directCookie.isNullOrBlank() && !channel.directCookie.contains("error code")) {
-                            if (channel.directCookie.contains("__hdnea__=")) {
-                                channel.directCookie.substringAfter("__hdnea__=").substringBefore(";").trim()
-                            } else {
-                                channel.directCookie.substringBefore(";").trim()
-                            }
-                        } else ""
-
-                        if (token.isBlank() && (url.contains("jio.com") || url.contains("bpk-tv"))) {
-                            val liveDynToken = getActiveDynamicJioCookie()
-                            if (!liveDynToken.isNullOrBlank()) {
-                                token = liveDynToken
-                            }
-                        }
-
-                        if (token.isNotBlank() && !url.contains("__hdnea__")) {
-                            val sep = if (url.contains("?")) "&" else "?"
-                            url = "$url${sep}__hdnea__=$token"
-                        }
-
-                        primaryApiSucceeded = true
+                    // Re-fetch jiotvplus.m3u on playback retry or when the cached __hdnea__ token has expired.
+                    val needsRefresh = attemptCount > 1 || isHdneaTokenExpired(channel.streamUrl, channel.directCookie)
+                    val activeChannel = if (needsRefresh) {
+                        refreshJioTvPlusChannel(channel) ?: channel
+                    } else {
+                        channel
                     }
 
-                    if (attemptCount <= 2 && (!primaryApiSucceeded || url == null)) {
-                        try {
-                            val (_, mById, mByName) = fetchManishWorkerChannels()
-                            val normName = channel.name.lowercase().replace(NON_ALNUM_REGEX, "")
-                            val matchedManish = mById[channel.id] ?: mByName[normName]
-
-                            if (matchedManish != null && !matchedManish.url.isNullOrBlank()) {
-                                var mUrl = matchedManish.url.trim()
-                                val mKeyId = matchedManish.keyId?.trim()
-                                val mKey = matchedManish.key?.trim()
-
-                                if (!mKeyId.isNullOrBlank() && mKeyId.contains(":")) {
-                                    mKeyId.split(",").forEach { pair ->
-                                        val parts = pair.split(":")
-                                        if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-                                            keysMap[parts[0].trim()] = parts[1].trim()
-                                        }
-                                    }
-                                } else if (!mKeyId.isNullOrBlank() && !mKey.isNullOrBlank()) {
-                                    keysMap[mKeyId] = mKey
-                                }
-
-                                var token = if (mUrl.contains("__hdnea__=")) {
-                                    mUrl.substringAfter("__hdnea__=").substringBefore("&")
-                                } else if (!matchedManish.cookie.isNullOrBlank() && !matchedManish.cookie.contains("error code")) {
-                                    if (matchedManish.cookie.contains("__hdnea__=")) {
-                                        matchedManish.cookie.substringAfter("__hdnea__=").substringBefore(";").trim()
-                                    } else {
-                                        matchedManish.cookie.substringBefore(";").trim()
-                                    }
-                                } else ""
-
-                                if (token.isBlank() && (mUrl.contains("jio.com") || mUrl.contains("bpk-tv"))) {
-                                    val liveDynToken = getActiveDynamicJioCookie()
-                                    if (!liveDynToken.isNullOrBlank()) {
-                                        token = liveDynToken
-                                    }
-                                }
-
-                                if (token.isNotBlank() && !mUrl.contains("__hdnea__")) {
-                                    val sep = if (mUrl.contains("?")) "&" else "?"
-                                    mUrl = "$mUrl${sep}__hdnea__=$token"
-                                }
-
-                                url = mUrl
-                                primaryApiSucceeded = true
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                        }
+                    var url = activeChannel.streamUrl.trim()
+                    if (url.isBlank()) {
+                        throw Exception("Failed to resolve live stream URL")
                     }
+                    populateDirectKeys(activeChannel)
 
-                    if (!primaryApiSucceeded || url == null) {
-                        if (channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
-                            if (keysMap.isEmpty()) populateDirectKeys()
-                            val baseNoToken = channel.streamUrl
-                                .replace(Regex("([?&])__hdnea__=[^&]*"), "$1")
-                                .replace("?&", "?")
-                                .trimEnd('?', '&')
-                            val freshCookie = getActiveDynamicJioCookie()
-                            url = if (!freshCookie.isNullOrBlank()) {
-                                val sep = if (baseNoToken.contains("?")) "&" else "?"
-                                "$baseNoToken${sep}__hdnea__=$freshCookie"
-                            } else {
-                                channel.streamUrl
-                            }
+                    val token = if (url.contains("__hdnea__=")) {
+                        url.substringAfter("__hdnea__=").substringBefore("&")
+                    } else if (!activeChannel.directCookie.isNullOrBlank() && !activeChannel.directCookie.contains("error code")) {
+                        if (activeChannel.directCookie.contains("__hdnea__=")) {
+                            activeChannel.directCookie.substringAfter("__hdnea__=").substringBefore(";").trim()
                         } else {
-                            throw primaryApiError ?: Exception("Failed to resolve channel from primary API and backup worker")
+                            activeChannel.directCookie.substringBefore(";").trim()
                         }
+                    } else ""
+
+                    if (token.isNotBlank() && !url.contains("__hdnea__")) {
+                        val sep = if (url.contains("?")) "&" else "?"
+                        url = "$url${sep}__hdnea__=$token"
                     }
 
-                    Pair(url, keysMap)
+                    Triple(url, keysMap, activeChannel.headers)
                 } else {
                     val kMap = mutableMapOf<String, String>()
                     val dKeyId = channel.directKeyId?.trim()
@@ -613,7 +534,7 @@ fun UnifiedLiveTvPlayerDialog(
                     } else if (!dKeyId.isNullOrBlank() && !dKey.isNullOrBlank()) {
                         kMap[dKeyId] = dKey
                     }
-                    Pair(channel.streamUrl, kMap)
+                    Triple(channel.streamUrl, kMap, channel.headers)
                 }
             }
         } catch (e: CancellationException) {
@@ -635,7 +556,7 @@ fun UnifiedLiveTvPlayerDialog(
             }
         }
 
-        val (resolvedUrl, resolvedKeysMap) = resolvedData
+        val (resolvedUrl, resolvedKeysMap, resolvedHeaders) = resolvedData
 
         try {
             val isJioCdn = resolvedUrl.contains("jio.com") || resolvedUrl.contains("bpk-tv")
@@ -663,7 +584,7 @@ fun UnifiedLiveTvPlayerDialog(
             }
 
             val mergedHeaders = LinkedHashMap<String, String>()
-            if (resolvedUrl.contains("slivcdn.com", ignoreCase = true) || channel.category.startsWith("Sony", ignoreCase = true)) {
+            if (resolvedUrl.contains("slivcdn.com", ignoreCase = true) || (!isJioCdn && channel.category.startsWith("Sony", ignoreCase = true))) {
                 mergedHeaders["Referer"] = "https://www.sonyliv.com/"
                 mergedHeaders["Origin"] = "https://www.sonyliv.com"
                 httpDataSourceFactory.setUserAgent("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
@@ -675,8 +596,8 @@ fun UnifiedLiveTvPlayerDialog(
                 mergedHeaders["Referer"] = "https://www.fancode.com/"
                 mergedHeaders["Origin"] = "https://www.fancode.com"
             }
-            if (!channel.headers.isNullOrEmpty()) {
-                val h = channel.headers.toMutableMap()
+            if (!resolvedHeaders.isNullOrEmpty()) {
+                val h = resolvedHeaders.toMutableMap()
                 val ua = h.remove("User-Agent") ?: h.remove("user-agent")
                 if (!ua.isNullOrBlank()) httpDataSourceFactory.setUserAgent(ua)
                 mergedHeaders.putAll(h)

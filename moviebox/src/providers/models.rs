@@ -283,7 +283,9 @@ impl Release {
     pub fn resolution_i64(&self) -> i64 {
         if self.is_multi_resolution() {
             -1
-        } else if self.quality.is_none() && self.provider == ProviderKind::Addons {
+        } else if self.quality.is_none()
+            && matches!(self.provider, ProviderKind::Addons | ProviderKind::FourKHdHub)
+        {
             0 // unknown: do not pretend it is 1080p
         } else {
             self.resolution_u64() as i64

@@ -277,7 +277,7 @@ pub fn get_provider_stream_path_in(
 ) -> PathBuf {
     let mut path = get_provider_cache_dir_in(cache_root, provider, "streams");
     let schema = match provider {
-        ProviderKind::FourKHdHub => "v4_",
+        ProviderKind::FourKHdHub => "v5_",
         ProviderKind::MovieBox => "v2_",
         _ => "",
     };

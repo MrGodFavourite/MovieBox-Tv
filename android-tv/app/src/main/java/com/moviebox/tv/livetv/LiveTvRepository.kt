@@ -24,6 +24,7 @@ internal val liveHttpClient: OkHttpClient by lazy {
         .dns(AppDohDns)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val original = chain.request()
             val builder = original.newBuilder()
@@ -62,9 +63,6 @@ private val NO_CACHE_HEADERS = mapOf(
     "Pragma" to "no-cache"
 )
 
-@Volatile
-private var rawGithubBlockedUntil: Long = 0L
-private const val RAW_GITHUB_COOLDOWN_MS = 10 * 60 * 1000L
 private const val FALLBACK_FAILURE_COOLDOWN_MS = 2 * 60 * 1000L
 
 /** Converts a raw.githubusercontent.com URL to a jsDelivr CDN mirror URL. */
@@ -77,41 +75,28 @@ internal fun toJsDelivrMirror(url: String): String? {
 
 private fun candidateUrls(url: String): List<String> {
     val mirror = toJsDelivrMirror(url) ?: return listOf(url)
-    return if (System.currentTimeMillis() < rawGithubBlockedUntil) {
-        listOf(mirror, url)
-    } else {
-        listOf(url, mirror)
-    }
+    // Prefer jsDelivr CDN first so blocked raw.githubusercontent.com IPs never stall playlist loads.
+    return listOf(mirror, url)
 }
 
 /**
- * Fetches a playlist URL line-by-line, automatically falling back to a jsDelivr CDN mirror
- * when raw.githubusercontent.com is blocked or times out on the user's network.
+ * Fetches a playlist URL line-by-line, preferring the jsDelivr CDN mirror for GitHub raw URLs
+ * and falling back to raw.githubusercontent.com if the mirror fails.
  */
 private inline fun <T> fetchLinesWithFallback(
     url: String,
     headers: Map<String, String> = emptyMap(),
     block: (Sequence<String>) -> T
 ): T? {
-    val candidates = candidateUrls(url)
-    var rawFailed = false
-    for (candidate in candidates) {
+    for (candidate in candidateUrls(url)) {
         try {
             val reqBuilder = Request.Builder().url(candidate)
             for ((k, v) in headers) reqBuilder.header(k, v)
             val res = liveHttpClient.newCall(reqBuilder.build()).executeLines(block)
-            if (res != null) {
-                if (rawFailed && candidate.startsWith("https://cdn.jsdelivr.net/")) {
-                    rawGithubBlockedUntil = System.currentTimeMillis() + RAW_GITHUB_COOLDOWN_MS
-                }
-                return res
-            }
+            if (res != null) return res
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            if (candidate.contains("raw.githubusercontent.com")) {
-                rawFailed = true
-            }
         }
     }
     return null
@@ -275,7 +260,6 @@ internal fun clearMemoryCaches() {
     cachedManishByName = null
     manishLastFailTime = 0L
     jioCookieLastFailTime = 0L
-    rawGithubBlockedUntil = 0L
 }
 
 internal data class CachedChannelsResult(
@@ -284,7 +268,7 @@ internal data class CachedChannelsResult(
 )
 
 private fun getChannelsCacheFile(context: Context, countryCode: String): File =
-    File(context.cacheDir, "channels_cache_${countryCode.lowercase()}.json")
+    File(context.cacheDir, "channels_cache_v2_${countryCode.lowercase()}.json")
 
 /**
  * Checks in-memory cache first, then disk cache, enforcing the 6-hour expiration window.

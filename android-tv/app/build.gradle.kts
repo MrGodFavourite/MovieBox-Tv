@@ -1,17 +1,15 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
+    id("com.google.devtools.ksp")
 }
 
-// Single source of truth: derive versionName and versionCode from moviebox/Cargo.toml.
-val cargoVersion: String = run {
-    val cargoToml = file("../../moviebox/Cargo.toml").readText()
-    val match = Regex("""(?m)^version\s*=\s*"([^"]+)"""").find(cargoToml)
-    match?.groupValues?.get(1) ?: "0.1.31"
-}
+val appVersionName: String = (project.findProperty("appVersion") as String?)?.trim()
+    ?.takeIf { it.isNotEmpty() } ?: "0.2.0"
 val ciRunNumber: Int = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
 val derivedVersionCode: Int = run {
-    val parts = cargoVersion.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+    val parts = appVersionName.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
     val semverCode = (parts.getOrElse(0) { 0 } * 10000) +
         (parts.getOrElse(1) { 0 } * 100) +
         parts.getOrElse(2) { 0 }
@@ -27,12 +25,11 @@ android {
         minSdk = 24
         targetSdk = 28
         versionCode = derivedVersionCode
-        versionName = cargoVersion
+        versionName = appVersionName
         buildConfigField("int", "RELEASE_RUN_NUMBER", ciRunNumber.toString())
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // Signing: the key and password come from GitHub Secrets (never stored in the repo).
-    // Without them (e.g. a fork or local build) Gradle falls back to the default debug key.
     val ksFile = file("moviebox.keystore")
     val ksPass: String? = System.getenv("KEYSTORE_PASSWORD")
     signingConfigs {
@@ -70,36 +67,16 @@ android {
         }
     }
 
-    val requestedAbis = System.getenv("ANDROID_ABIS")
-        ?.split(",")
-        ?.map { it.trim() }
-        ?.filter { it.isNotEmpty() }
-        ?.takeIf { it.isNotEmpty() }
-        ?: listOf("armeabi-v7a", "arm64-v8a", "x86_64")
-
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include(*requestedAbis.toTypedArray())
-            isUniversalApk = requestedAbis.size > 1
-        }
-    }
-
     buildFeatures {
-        compose = true
+        compose = false
+        viewBinding = true
         buildConfig = true
-    }
-
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.14"
     }
 
     // Keep targetSdk 28 for direct external storage & USB download access on Android TV.
     lint { disable += "ExpiredTargetSdkVersion" }
 
     packaging {
-        jniLibs { useLegacyPackaging = true }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -110,19 +87,36 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.activity:activity-ktx:1.9.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.2")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
 
-    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
-    implementation(composeBom)
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-core")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
 
+    // Room (SQLite)
+    val roomVer = "2.6.1"
+    implementation("androidx.room:room-runtime:$roomVer")
+    implementation("androidx.room:room-ktx:$roomVer")
+    ksp("androidx.room:room-compiler:$roomVer")
+
+    // Networking & HTML parsing
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
+    implementation("org.jsoup:jsoup:1.18.1")
+
+    // Media3 ExoPlayer
     val media3Ver = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3Ver")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Ver")
@@ -130,8 +124,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Ver")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Ver")
 
-    implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // Images (View artifact, non-Compose)
+    implementation("io.coil-kt:coil:2.7.0")
+
+    // Unit testing
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }

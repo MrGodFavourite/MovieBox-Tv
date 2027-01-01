@@ -13,17 +13,17 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <application
+        android:name=".MovieBoxApp"
         android:allowBackup="false"
-        android:extractNativeLibs="true"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         android:icon="@drawable/icon"
         android:banner="@drawable/banner"
         android:label="MovieBox"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Theme.MovieBoxTV">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".ui.MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboard|keyboardHidden|navigation|uiMode"
             android:windowSoftInputMode="adjustResize">
@@ -35,12 +35,22 @@
         </activity>
 
         <activity
-            android:name=".LiveTvActivity"
+            android:name=".ui.details.DetailsActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode" />
+
+        <activity
+            android:name=".ui.livetv.LiveTvActivity"
             android:exported="false"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
-            android:theme="@android:style/Theme.Material.NoActionBar"
             android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".playback.Media3PlayerActivity"
+            android:exported="false"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -53,9 +63,10 @@
         </provider>
 
         <service
-            android:name=".KeepAliveService"
+            android:name=".playback.KeepAliveService"
             android:exported="false" />
     </application>
+
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />

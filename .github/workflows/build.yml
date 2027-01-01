@@ -9,14 +9,9 @@ on:
         options: [release, prerelease, draft, artifact-only]
         default: release
       version:
-        description: "New version, e.g. 0.1.32 (empty = keep current)"
+        description: "New version, e.g. 0.2.1 (empty = keep current)"
         type: string
         default: ""
-      abi:
-        description: "ABIs to build (single ABI only for artifact-only test builds)"
-        type: choice
-        options: [all, armeabi-v7a, arm64-v8a, x86_64]
-        default: all
       ref:
         description: "Build an older commit SHA, tag or branch (empty = latest)"
         type: string
@@ -30,7 +25,7 @@ on:
         type: string
         default: ""
       run_tests:
-        description: "Run Rust tests and clippy"
+        description: "Run Kotlin unit tests"
         type: boolean
         default: true
 
@@ -46,8 +41,6 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.ver.outputs.version }}
-      matrix: ${{ steps.abi.outputs.matrix }}
-      android_abis: ${{ steps.abi.outputs.android_abis }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,11 +53,11 @@ jobs:
           RELEASE_TYPE: ${{ inputs.release_type }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          CUR=$(grep -m1 '^version' moviebox/Cargo.toml | cut -d'"' -f2)
+          CUR=$(grep -m1 '^appVersion=' android-tv/gradle.properties | cut -d'=' -f2)
           if [ -n "$NEW" ]; then
             NEW="${NEW#v}"
             if ! [[ "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::Version must look like 0.1.32"; exit 1
+              echo "::error::Version must look like 0.2.1"; exit 1
             fi
             if [ "$(printf '%s\n%s\n' "$CUR" "$NEW" | sort -V | tail -n1)" != "$NEW" ]; then
               echo "::error::$NEW is older than $CUR. TVs can't install a lower version."; exit 1
@@ -84,117 +77,12 @@ jobs:
           fi
           echo "version=$CUR" >> "$GITHUB_OUTPUT"
 
-      - name: Select ABI matrix
-        id: abi
-        env:
-          ABI_CHOICE: ${{ inputs.abi }}
-          RELEASE_TYPE: ${{ inputs.release_type }}
-        run: |
-          if [ "$ABI_CHOICE" != "all" ] && [ "$RELEASE_TYPE" != "artifact-only" ]; then
-            echo "::error::Single-ABI builds are only allowed with release_type=artifact-only."
-            exit 1
-          fi
-          case "$ABI_CHOICE" in
-            all)
-              echo 'matrix=[{"abi":"armeabi-v7a","target":"armv7-linux-androideabi"},{"abi":"arm64-v8a","target":"aarch64-linux-android"},{"abi":"x86_64","target":"x86_64-linux-android"}]' >> "$GITHUB_OUTPUT"
-              echo 'android_abis=armeabi-v7a,arm64-v8a,x86_64' >> "$GITHUB_OUTPUT"
-              ;;
-            armeabi-v7a)
-              echo 'matrix=[{"abi":"armeabi-v7a","target":"armv7-linux-androideabi"}]' >> "$GITHUB_OUTPUT"
-              echo 'android_abis=armeabi-v7a' >> "$GITHUB_OUTPUT"
-              ;;
-            arm64-v8a)
-              echo 'matrix=[{"abi":"arm64-v8a","target":"aarch64-linux-android"}]' >> "$GITHUB_OUTPUT"
-              echo 'android_abis=arm64-v8a' >> "$GITHUB_OUTPUT"
-              ;;
-            x86_64)
-              echo 'matrix=[{"abi":"x86_64","target":"x86_64-linux-android"}]' >> "$GITHUB_OUTPUT"
-              echo 'android_abis=x86_64' >> "$GITHUB_OUTPUT"
-              ;;
-          esac
-
-  rust-test:
-    needs: prepare
-    if: inputs.run_tests
+  build:
+    needs: [prepare]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-
-      - name: Install Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy
-          rustup default stable
-          rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: moviebox
-          key: rust-test
-
-      - name: Run Rust tests and clippy
-        working-directory: moviebox
-        run: |
-          cargo test --workspace
-          cargo clippy --workspace --all-targets
-
-  rust-build:
-    needs: prepare
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJson(needs.prepare.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-
-      - name: Apply version
-        if: inputs.version != ''
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          sed -i "0,/^version *=.*/s//version = \"$VERSION\"/" moviebox/Cargo.toml
-          sed -i "/^name = \"moviebox-tui\"\$/{n;s/.*/version = \"$VERSION\"/}" moviebox/Cargo.lock
-
-      - name: Install Rust for ${{ matrix.abi }}
-        run: |
-          rustup toolchain install stable --profile minimal -t ${{ matrix.target }}
-          rustup default stable
-          rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: moviebox
-          key: android-${{ matrix.abi }}
-
-      - name: Build Rust (${{ matrix.abi }})
-        run: |
-          bash build-rust.sh ${{ matrix.abi }}
-          ls -lh android-tv/app/src/main/jniLibs/${{ matrix.abi }}/libmoviebox_bridge.so
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: libmoviebox-${{ matrix.abi }}
-          path: android-tv/app/src/main/jniLibs
-          retention-days: 1
-
-  build:
-    needs: [prepare, rust-build, rust-test]
-    if: >-
-      always() &&
-      needs.prepare.result == 'success' &&
-      needs.rust-build.result == 'success' &&
-      (needs.rust-test.result == 'success' || needs.rust-test.result == 'skipped')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
     env:
       RELEASE_TYPE: ${{ inputs.release_type }}
-      ANDROID_ABIS: ${{ needs.prepare.outputs.android_abis }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -206,18 +94,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          sed -i "0,/^version *=.*/s//version = \"$VERSION\"/" moviebox/Cargo.toml
-          sed -i "/^name = \"moviebox-tui\"\$/{n;s/.*/version = \"$VERSION\"/}" moviebox/Cargo.lock
-
-      - name: Download compiled Rust libraries
-        uses: actions/download-artifact@v4
-        with:
-          pattern: libmoviebox-*
-          path: android-tv/app/src/main/jniLibs
-          merge-multiple: true
-
-      - name: Verify Rust libraries
-        run: ls -lh android-tv/app/src/main/jniLibs/*/libmoviebox_bridge.so
+          sed -i "s/^appVersion=.*/appVersion=$VERSION/" android-tv/gradle.properties
 
       - uses: actions/setup-java@v4
         with:
@@ -226,7 +103,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
+          gradle-version: 8.7
+
+      - name: Run unit tests
+        if: inputs.run_tests
+        working-directory: android-tv
+        run: gradle testDebugUnitTest --stacktrace
 
       - name: Restore signing key
         env:
@@ -236,29 +118,18 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > android-tv/app/moviebox.keystore
           elif [ "$RELEASE_TYPE" != "artifact-only" ]; then
-            echo "::error::Missing KEYSTORE_BASE64 or KEYSTORE_PASSWORD secret. Refusing to publish a release signed with the debug key."
+            echo "::error::Missing KEYSTORE_BASE64 or KEYSTORE_PASSWORD secret."
             exit 1
           else
-            echo "::warning::No KEYSTORE_BASE64/KEYSTORE_PASSWORD secret. Artifact-only APK will use the debug key."
+            echo "::warning::No keystore secret; artifact-only APK will use debug key."
           fi
 
-      - name: Verify signing key
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          if [ -f android-tv/app/moviebox.keystore ]; then
-            keytool -list -keystore android-tv/app/moviebox.keystore -storepass "$KEYSTORE_PASSWORD" -alias moviebox
-          elif [ "$RELEASE_TYPE" != "artifact-only" ]; then
-            echo "::error::Signing keystore missing for $RELEASE_TYPE build."
-            exit 1
-          fi
-
-      - name: Build release APKs
+      - name: Build release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: bash build-apk.sh
 
-      - name: Stage release APKs
+      - name: Stage release APK
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -279,10 +150,10 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          if ! git diff --quiet -- moviebox/Cargo.toml moviebox/Cargo.lock; then
+          if ! git diff --quiet -- android-tv/gradle.properties; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Bump version to $VERSION" moviebox/Cargo.toml moviebox/Cargo.lock
+            git commit -m "Bump version to $VERSION" android-tv/gradle.properties
             git push origin "HEAD:$GITHUB_REF_NAME"
           fi
 
@@ -311,7 +182,6 @@ jobs:
         if: env.RELEASE_TYPE != 'artifact-only'
         uses: softprops/action-gh-release@v2
         with:
-          # Keep the tag as v<run number>: the in-app updater reads it
           tag_name: v${{ github.run_number }}
           target_commitish: ${{ steps.log.outputs.sha }}
           name: MovieBox TV ${{ needs.prepare.outputs.version }} (build ${{ github.run_number }})

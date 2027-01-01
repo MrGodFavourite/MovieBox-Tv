@@ -53,7 +53,7 @@ android {
                 "proguard-rules.pro"
             )
             val requireReleaseSigning = System.getenv("CI") == "true" &&
-                System.getenv("RELEASE_TYPE") != "artifact-only"
+                System.getenv("RELEASE_TYPE") in setOf("release", "prerelease", "draft")
             signingConfig = signingConfigs.findByName("fixed")
                 ?: if (requireReleaseSigning) {
                     throw org.gradle.api.GradleException(

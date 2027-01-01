@@ -24,7 +24,6 @@ internal val liveHttpClient: OkHttpClient by lazy {
         .dns(AppDohDns)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val original = chain.request()
             val builder = original.newBuilder()
@@ -79,6 +78,12 @@ private fun candidateUrls(url: String): List<String> {
     return listOf(mirror, url)
 }
 
+private val playlistHttpClient: OkHttpClient by lazy {
+    liveHttpClient.newBuilder()
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
+}
+
 /**
  * Fetches a playlist URL line-by-line, preferring the jsDelivr CDN mirror for GitHub raw URLs
  * and falling back to raw.githubusercontent.com if the mirror fails.
@@ -92,7 +97,7 @@ private inline fun <T> fetchLinesWithFallback(
         try {
             val reqBuilder = Request.Builder().url(candidate)
             for ((k, v) in headers) reqBuilder.header(k, v)
-            val res = liveHttpClient.newCall(reqBuilder.build()).executeLines(block)
+            val res = playlistHttpClient.newCall(reqBuilder.build()).executeLines(block)
             if (res != null) return res
         } catch (e: CancellationException) {
             throw e
@@ -268,7 +273,7 @@ internal data class CachedChannelsResult(
 )
 
 private fun getChannelsCacheFile(context: Context, countryCode: String): File =
-    File(context.cacheDir, "channels_cache_v3_${countryCode.lowercase()}.json")
+    File(context.cacheDir, "channels_cache_v4_${countryCode.lowercase()}.json")
 
 /**
  * Checks in-memory cache first, then disk cache, enforcing the 6-hour expiration window.
@@ -773,8 +778,8 @@ internal suspend fun fetchChannelsForCountry(
             val jioDeferred = async {
                 try {
                     val jioUrls = listOf(
-                        "https://master.ranasufyan5205007.workers.dev/jiotv.m3u?token=jiotv",
-                        "https://master.ranasufyan5205007.workers.dev/jiotvplus.m3u?token=jiotvplus"
+                        "https://master.ranasufyan5205007.workers.dev/jiotvplus.m3u?token=jiotvplus",
+                        "https://master.ranasufyan5205007.workers.dev/jiotv.m3u?token=jiotv"
                     )
                     val fetchedLists = jioUrls.map { jUrl ->
                         async {

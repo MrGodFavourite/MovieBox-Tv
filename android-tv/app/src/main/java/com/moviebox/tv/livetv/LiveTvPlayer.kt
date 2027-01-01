@@ -1,15 +1,5 @@
 package com.moviebox.tv.livetv
 
-private val sharedLiveStreamHttpClient: okhttp3.OkHttpClient by lazy {
-    liveHttpClient.newBuilder()
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
-        .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-        .build()
-}
-
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.PictureInPictureParams
@@ -1515,3 +1505,14 @@ fun UnifiedLiveTvPlayerDialog(
         }
     }
 }
+
+private val sharedLiveStreamHttpClient: okhttp3.OkHttpClient by lazy {
+    liveHttpClient.newBuilder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .build()
+}
+

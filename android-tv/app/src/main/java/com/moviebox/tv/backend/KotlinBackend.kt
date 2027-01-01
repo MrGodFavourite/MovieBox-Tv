@@ -233,18 +233,24 @@ object KotlinBackend {
                 "/continue" -> continueWatchingCards()
                 "/favorites" -> favoriteCards()
                 else -> store.loadHistory()
-                    .sortedByDescending { it.updatedAtMs }
                     .take(50)
                     .map { h ->
+                        val prog = if (h.durationSecs > 0L && h.progressSecs > 0L) {
+                            (h.progressSecs.toFloat() / h.durationSecs.toFloat()).coerceIn(0f, 1f)
+                        } else null
                         Card(
-                            id = h.subjectId,
-                            provider = h.provider,
                             title = h.title,
                             year = h.year,
                             series = h.series,
-                            image = h.coverUrl,
+                            image = MetadataParser.upgradePosterUrl(h.coverUrl),
+                            progress = prog,
+                            rating = null,
+                            duration = null,
+                            genres = null,
                             season = h.season,
-                            episode = h.episode
+                            episode = h.episode,
+                            id = h.subjectId,
+                            provider = resolveProvider(h.provider).label
                         )
                     }
             }

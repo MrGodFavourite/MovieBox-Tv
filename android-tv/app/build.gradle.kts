@@ -1,15 +1,14 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.serialization")
-    id("com.google.devtools.ksp")
 }
 
-val appVersionName: String = (project.findProperty("appVersion") as String?)?.trim()
+// Single source of truth: appVersion in android-tv/gradle.properties (zero Rust/Cargo dependency).
+val appVersionProp: String = (project.findProperty("appVersion") as? String)?.trim()
     ?.takeIf { it.isNotEmpty() } ?: "0.2.0"
 val ciRunNumber: Int = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
 val derivedVersionCode: Int = run {
-    val parts = appVersionName.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+    val parts = appVersionProp.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
     val semverCode = (parts.getOrElse(0) { 0 } * 10000) +
         (parts.getOrElse(1) { 0 } * 100) +
         parts.getOrElse(2) { 0 }
@@ -25,9 +24,8 @@ android {
         minSdk = 24
         targetSdk = 28
         versionCode = derivedVersionCode
-        versionName = appVersionName
+        versionName = appVersionProp
         buildConfigField("int", "RELEASE_RUN_NUMBER", ciRunNumber.toString())
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     val ksFile = file("moviebox.keystore")
@@ -55,7 +53,7 @@ android {
                 "proguard-rules.pro"
             )
             val requireReleaseSigning = System.getenv("CI") == "true" &&
-                System.getenv("RELEASE_TYPE") in setOf("release", "prerelease", "draft")
+                System.getenv("RELEASE_TYPE") != "artifact-only"
             signingConfig = signingConfigs.findByName("fixed")
                 ?: if (requireReleaseSigning) {
                     throw org.gradle.api.GradleException(
@@ -68,9 +66,12 @@ android {
     }
 
     buildFeatures {
-        compose = false
-        viewBinding = true
+        compose = true
         buildConfig = true
+    }
+
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
     }
 
     // Keep targetSdk 28 for direct external storage & USB download access on Android TV.
@@ -95,28 +96,15 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.activity:activity-ktx:1.9.0")
-    implementation("androidx.fragment:fragment-ktx:1.8.2")
-    implementation("androidx.recyclerview:recyclerview:1.3.2")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
+    implementation("androidx.activity:activity-compose:1.9.0")
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
+    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+    implementation(composeBom)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
 
-    // Room (SQLite)
-    val roomVer = "2.6.1"
-    implementation("androidx.room:room-runtime:$roomVer")
-    implementation("androidx.room:room-ktx:$roomVer")
-    ksp("androidx.room:room-compiler:$roomVer")
-
-    // Networking & HTML parsing
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
-    implementation("org.jsoup:jsoup:1.18.1")
-
-    // Media3 ExoPlayer
     val media3Ver = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3Ver")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Ver")
@@ -124,11 +112,12 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Ver")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Ver")
 
-    // Images (View artifact, non-Compose)
-    implementation("io.coil-kt:coil:2.7.0")
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jsoup:jsoup:1.18.1")
 
-    // Unit testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }

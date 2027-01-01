@@ -1,48 +1,53 @@
 package com.moviebox.tv.livetv
 
-import kotlinx.serialization.Serializable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 
-@Serializable
-data class LiveTvCountry(
-    val code: String,
-    val name: String,
-    val playlistUrls: List<String>
-)
-
-@Serializable
-data class LiveTvChannel(
+@Stable
+data class UnifiedChannel(
     val id: String,
     val name: String,
-    val logoUrl: String = "",
+    val logo: String? = null,
     val category: String = "General",
     val streamUrl: String,
-    val countryCode: String = "IN",
-    val headers: Map<String, String> = emptyMap(),
-    val drmScheme: String = "",
-    val drmKeyId: String = "",
-    val drmKey: String = "",
-    val drmLicenseUrl: String = ""
-) {
-    /**
-     * Accurately detects 4K, FHD, or HD quality badge from channel name.
-     * Fixes legacy bug that hardcoded "HD" for 4K and FHD channels.
-     */
-    fun qualityTag(): String? {
-        val n = name.uppercase()
-        return when {
-            Regex("""\b(4K|UHD|2160P)\b""").containsMatchIn(n) -> "4K"
-            Regex("""\b(FHD|1080P)\b""").containsMatchIn(n) -> "FHD"
-            Regex("""\b(HD|720P)\b""").containsMatchIn(n) -> "HD"
-            else -> null
-        }
-    }
+    val isJioTv: Boolean = false,
+    val directKeyId: String? = null,
+    val directKey: String? = null,
+    val directCookie: String? = null,
+    val isDirectWorker: Boolean = false,
+    val headers: Map<String, String>? = null
+)
 
-    /** Checks if an __hdnea__ token inside the stream URL or Cookie has expired. */
-    fun isTokenExpired(nowSec: Long = System.currentTimeMillis() / 1000L): Boolean {
-        val combined = "$streamUrl ${headers["Cookie"].orEmpty()}"
-        val m = Regex("""__hdnea__=[^;\s]*?exp=(\d{10})""", RegexOption.IGNORE_CASE).find(combined)
-            ?: return false
-        val exp = m.groupValues[1].toLongOrNull() ?: return false
-        return exp <= nowSec + 30L
-    }
-}
+@Immutable
+data class ClearKeyPair(
+    val keyId: String? = null,
+    val key: String? = null
+)
+
+@Stable
+data class FallbackChannelKey(
+    val id: String? = null,
+    val keyId: String? = null,
+    val key: String? = null,
+    val keys: List<ClearKeyPair>? = null
+)
+
+@Immutable
+data class CountryItem(
+    val name: String,
+    val code: String,
+    val flag: String? = null
+)
+
+@Immutable
+data class ManishWorkerChannelItem(
+    val id: String? = null,
+    val name: String? = null,
+    val url: String? = null,
+    val logo: String? = null,
+    val category: String? = null,
+    val cat: String? = null,
+    val keyId: String? = null,
+    val key: String? = null,
+    val cookie: String? = null
+)

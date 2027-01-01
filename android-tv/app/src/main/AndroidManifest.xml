@@ -13,17 +13,16 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <application
-        android:name=".MovieBoxApp"
         android:allowBackup="false"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         android:icon="@drawable/icon"
         android:banner="@drawable/banner"
         android:label="MovieBox"
-        android:theme="@style/Theme.MovieBoxTV">
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
-            android:name=".ui.MainActivity"
+            android:name=".MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboard|keyboardHidden|navigation|uiMode"
             android:windowSoftInputMode="adjustResize">
@@ -35,22 +34,19 @@
         </activity>
 
         <activity
-            android:name=".ui.details.DetailsActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode" />
-
-        <activity
-            android:name=".ui.livetv.LiveTvActivity"
+            android:name=".BuiltInPlayerActivity"
             android:exported="false"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
-            android:windowSoftInputMode="adjustResize" />
+            android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <activity
-            android:name=".playback.Media3PlayerActivity"
+            android:name=".LiveTvActivity"
             android:exported="false"
             android:supportsPictureInPicture="true"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -63,10 +59,9 @@
         </provider>
 
         <service
-            android:name=".playback.KeepAliveService"
+            android:name=".KeepAliveService"
             android:exported="false" />
     </application>
-
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />

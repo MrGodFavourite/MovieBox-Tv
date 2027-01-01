@@ -1,0 +1,618 @@
+package com.moviebox.tv.backend
+
+import android.content.Context
+import android.os.Environment
+import com.moviebox.tv.backend.providers.AddonProvider
+import com.moviebox.tv.backend.providers.AniFamProvider
+import com.moviebox.tv.backend.providers.CircleFtpProvider
+import com.moviebox.tv.backend.providers.DhakaFlixProvider
+import com.moviebox.tv.backend.providers.DramachiProvider
+import com.moviebox.tv.backend.providers.FourKHdHubProvider
+import com.moviebox.tv.backend.providers.MovieBoxProvider
+import com.moviebox.tv.backend.providers.MxPlayerProvider
+import com.moviebox.tv.nativeui.Card
+import com.moviebox.tv.nativeui.Details
+import com.moviebox.tv.nativeui.Home
+import com.moviebox.tv.nativeui.NativeActionResponse
+import com.moviebox.tv.nativeui.NativeAddonEntry
+import com.moviebox.tv.nativeui.NativeDetailsResponse
+import com.moviebox.tv.nativeui.NativeDownloadStatus
+import com.moviebox.tv.nativeui.NativeHomeResponse
+import com.moviebox.tv.nativeui.NativePlaybackResponse
+import com.moviebox.tv.nativeui.NativeSearchItem
+import com.moviebox.tv.nativeui.NativeSearchResponse
+import com.moviebox.tv.nativeui.NativeSettingsResponse
+import com.moviebox.tv.nativeui.NativeSourceEntry
+import com.moviebox.tv.nativeui.Stream
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+
+private data class DetailsSession(
+    val provider: BackendProvider,
+    val subjectId: String,
+    val details: ProviderDetails,
+    val season: Int,
+    val episode: Int,
+    val streams: List<ProviderStream>,
+    val subtitles: List<ProviderSubtitle>
+)
+
+/**
+ * 100% Pure Kotlin backend implementing all 18 NativeBridge operations directly
+ * without Rust, NDK, or JNI.
+ */
+object KotlinBackend {
+    @Volatile
+    private var initialized = false
+
+    private lateinit var store: JsonStore
+    private lateinit var movieBox: MovieBoxProvider
+    private lateinit var addons: AddonProvider
+    private lateinit var providersList: List<BackendProvider>
+
+    private val proxy = LocalRelayProxy()
+    private val downloader = BackendDownloadManager()
+    private val sessionLock = Any()
+
+    @Volatile
+    private var lastSession: DetailsSession? = null
+
+    val isReady: Boolean
+        get() = initialized
+
+    fun init(context: Context): Boolean {
+        if (initialized) return true
+        return synchronized(this) {
+            if (initialized) return true
+            val appCtx = context.applicationContext
+            val filesDir = appCtx.filesDir
+            val configDir = File(filesDir, "config").apply { mkdirs() }
+            val dataDir = File(filesDir, "data").apply { mkdirs() }
+            val cacheDir = File(appCtx.cacheDir, "moviebox").apply { mkdirs() }
+            val appDl = (appCtx.getExternalFilesDir("Download") ?: File(filesDir, "Download")).apply { mkdirs() }
+            val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                ?.takeIf { it.canWrite() }?.absolutePath ?: appDl.absolutePath
+
+            store = JsonStore(configDir, dataDir, cacheDir, dlDir)
+            val cfg = store.loadConfig()
+            movieBox = MovieBoxProvider().apply { client.extendedCompat = cfg.movieboxExtendedCompat }
+            addons = AddonProvider(store)
+            providersList = listOf(
+                movieBox,
+                FourKHdHubProvider(),
+                DramachiProvider(),
+                MxPlayerProvider(),
+                AniFamProvider(),
+                CircleFtpProvider(),
+                DhakaFlixProvider(),
+                addons
+            )
+            initialized = true
+            true
+        }
+    }
+
+    private fun resolveProvider(nameOrKey: String): BackendProvider {
+        val norm = nameOrKey.trim().lowercase(Locale.US)
+        return providersList.firstOrNull {
+            it.label.lowercase(Locale.US) == norm || it.key.lowercase(Locale.US) == norm
+        } ?: movieBox
+    }
+
+    private fun isProviderEnabled(cfg: BackendConfig, p: BackendProvider): Boolean = when (p.key) {
+        "moviebox" -> cfg.movieboxEnabled
+        "fourkhdhub" -> cfg.fourkhdhubEnabled
+        "dramachi" -> cfg.dramachiEnabled
+        "mxplayer" -> cfg.mxplayerEnabled
+        "anifam" -> cfg.anifamEnabled
+        "bdix_circleftp" -> cfg.bdixCircleFtpEnabled
+        "bdix_dhakaflix" -> cfg.bdixDhakaFlixEnabled
+        "addons" -> cfg.addonsEnabled
+        else -> true
+    }
+
+    fun enabledProviderLabels(): List<String> {
+        if (!initialized) return listOf("MovieBox")
+        val cfg = store.loadConfig()
+        // Register each provider at most once (fixes main's duplicate Addons bug).
+        val labels = providersList.filter { isProviderEnabled(cfg, it) }.map { it.label }
+        return labels.ifEmpty { listOf("MovieBox") }
+    }
+
+    private fun continueWatchingCards(): List<Card> {
+        return store.loadHistory()
+            .filter { !it.completed }
+            .take(24)
+            .map { h ->
+                val prog = if (h.durationSecs > 0L && h.progressSecs > 0L) {
+                    (h.progressSecs.toFloat() / h.durationSecs.toFloat()).coerceIn(0f, 1f)
+                } else null
+                Card(
+                    title = h.title,
+                    year = h.year,
+                    series = h.series,
+                    image = MetadataParser.upgradePosterUrl(h.coverUrl),
+                    progress = prog,
+                    rating = null,
+                    duration = null,
+                    genres = null,
+                    season = h.season,
+                    episode = h.episode,
+                    id = h.subjectId,
+                    provider = resolveProvider(h.provider).label
+                )
+            }
+    }
+
+    private fun favoriteCards(): List<Card> {
+        return store.loadFavorites().map { f ->
+            Card(
+                title = f.title,
+                year = f.year,
+                series = f.series,
+                image = MetadataParser.upgradePosterUrl(f.coverUrl),
+                progress = null,
+                rating = null,
+                duration = null,
+                genres = null,
+                season = 0,
+                episode = 0,
+                id = f.subjectId,
+                provider = resolveProvider(f.provider).label
+            )
+        }
+    }
+
+    private fun ProviderCatalogItem.toCard(): Card = Card(
+        title = title,
+        year = year,
+        series = series,
+        image = image,
+        progress = null,
+        rating = rating,
+        duration = null,
+        genres = null,
+        season = season,
+        episode = episode,
+        id = id,
+        provider = provider
+    )
+
+    fun home(providerName: String, tabId: String, page: Int): NativeHomeResponse {
+        val prov = resolveProvider(providerName)
+        val providers = enabledProviderLabels()
+        val cw = continueWatchingCards()
+        val favs = favoriteCards()
+        val safePage = page.coerceAtLeast(1)
+        val title = when (prov.key) {
+            "moviebox" -> "Trending Now"
+            "fourkhdhub" -> "Latest on 4KHDHub"
+            "dramachi" -> "Browse Dramachi"
+            "mxplayer" -> "MX Player"
+            "anifam" -> "AniFam"
+            "addons" -> {
+                val idx = tabId.removePrefix("addon:").toIntOrNull() ?: 0
+                addons.curatedCatalogs().getOrNull(idx)?.label ?: "Popular Movies"
+            }
+            else -> prov.label
+        }
+        return try {
+            val items = prov.homepage(tabId, safePage).map { it.toCard() }
+            val err = if (items.isEmpty()) "No titles returned from ${prov.label}." else null
+            NativeHomeResponse(
+                provider = prov.label,
+                providers = providers,
+                home = Home(
+                    query = "",
+                    title = title,
+                    continueWatching = cw,
+                    favorites = favs,
+                    results = items,
+                    error = err
+                ),
+                error = err
+            )
+        } catch (t: Throwable) {
+            val err = t.message ?: "Failed to load ${prov.label}."
+            NativeHomeResponse(
+                provider = prov.label,
+                providers = providers,
+                home = Home("", title, cw, favs, emptyList(), err),
+                error = err
+            )
+        }
+    }
+
+    fun search(providerName: String, query: String, page: Int): NativeSearchResponse {
+        val prov = resolveProvider(providerName)
+        val safePage = page.coerceAtLeast(1)
+        return try {
+            val items = prov.search(query, safePage).map { item ->
+                val card = item.toCard()
+                NativeSearchItem(id = card.id, provider = card.provider, card = card)
+            }
+            NativeSearchResponse(
+                provider = prov.label,
+                query = query,
+                page = safePage,
+                exhausted = items.isEmpty(),
+                items = items,
+                error = null
+            )
+        } catch (t: Throwable) {
+            NativeSearchResponse(
+                provider = prov.label,
+                query = query,
+                page = safePage,
+                exhausted = true,
+                items = emptyList(),
+                error = t.message ?: "Search failed."
+            )
+        }
+    }
+
+    private fun buildDetailsResponse(session: DetailsSession, streamError: String? = null): NativeDetailsResponse {
+        val d = session.details
+        val isFav = store.isFavorite(session.provider.key, session.subjectId) ||
+            store.isFavorite(session.provider.label, session.subjectId)
+        val seasons = d.seasons.map { it.number }
+        val seasonIdx = seasons.indexOf(session.season).coerceAtLeast(0)
+        val episodes = d.seasons.getOrNull(seasonIdx)?.episodes.orEmpty()
+        val episodeIdx = episodes.indexOf(session.episode).coerceAtLeast(0)
+        val languages = d.dubs.map { it.label }
+        val langIdx = d.dubs.indexOfFirst { it.subjectId == session.subjectId }.coerceAtLeast(0)
+
+        val uiStreams = session.streams.mapIndexed { idx, s ->
+            val parsedLangs = s.language
+                ?.split(',', '/', '|', '+')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinctBy { it.lowercase(Locale.US) }
+                .orEmpty()
+            val normLangs = parsedLangs.mapTo(HashSet(parsedLangs.size)) { it.lowercase(Locale.US) }
+            Stream(
+                index = idx,
+                resolution = s.resolution,
+                codec = s.codec,
+                source = s.source,
+                hdr = s.hdr,
+                imax = s.imax,
+                language = s.language,
+                parsedLanguages = parsedLangs,
+                normalizedLanguages = normLangs,
+                size = s.sizeBytes,
+                server = s.server,
+                addon = s.addon,
+                https = s.isHttps
+            )
+        }
+
+        val uiSubs = session.subtitles.map { MetadataParser.formatSubtitleLabel(it.name) }
+        return NativeDetailsResponse(
+            details = Details(
+                title = d.title,
+                year = d.year,
+                duration = d.duration,
+                rating = d.rating,
+                genres = d.genres,
+                description = d.description,
+                image = d.image,
+                series = d.series,
+                favorite = isFav,
+                seasons = seasons,
+                seasonIndex = seasonIdx,
+                episodes = episodes,
+                episodeIndex = episodeIdx,
+                languages = languages,
+                languageIndex = langIdx,
+                streams = uiStreams,
+                streamIndex = 0,
+                fetching = false,
+                error = streamError,
+                id = session.subjectId,
+                provider = session.provider.label,
+                subtitles = uiSubs,
+                loadingMore = false
+            )
+        )
+    }
+
+    fun details(providerName: String, subjectId: String, season: Int, episode: Int): NativeDetailsResponse {
+        val prov = resolveProvider(providerName)
+        return try {
+            val d = prov.details(subjectId)
+            val resolvedSeason = if (d.series) {
+                season.takeIf { it > 0 } ?: d.seasons.firstOrNull()?.number ?: 1
+            } else 0
+            val resolvedEpisode = if (d.series) {
+                episode.takeIf { it > 0 }
+                    ?: d.seasons.firstOrNull { it.number == resolvedSeason }?.episodes?.firstOrNull()
+                    ?: 1
+            } else 0
+
+            val (st, subs) = runCatching { prov.streams(d, resolvedSeason, resolvedEpisode) }
+                .getOrDefault(emptyList<ProviderStream>() to emptyList())
+            val session = DetailsSession(prov, subjectId, d, resolvedSeason, resolvedEpisode, st, subs)
+            synchronized(sessionLock) { lastSession = session }
+            val err = if (st.isEmpty()) "No playable streams found." else null
+            buildDetailsResponse(session, err)
+        } catch (t: Throwable) {
+            NativeDetailsResponse(error = t.message ?: "Could not load details.")
+        }
+    }
+
+    fun switchEpisode(season: Int, episode: Int): NativeDetailsResponse {
+        val cur = synchronized(sessionLock) { lastSession }
+            ?: return NativeDetailsResponse(error = "No active title loaded.")
+        val (st, subs) = runCatching { cur.provider.streams(cur.details, season, episode) }
+            .getOrDefault(emptyList<ProviderStream>() to emptyList())
+        val updated = cur.copy(season = season, episode = episode, streams = st, subtitles = subs)
+        synchronized(sessionLock) { lastSession = updated }
+        val err = if (st.isEmpty()) "No playable streams found for S${season}E${episode}." else null
+        return buildDetailsResponse(updated, err)
+    }
+
+    fun pollStreams(): NativeDetailsResponse {
+        val cur = synchronized(sessionLock) { lastSession }
+            ?: return NativeDetailsResponse(error = "No active title loaded.")
+        return buildDetailsResponse(cur)
+    }
+
+    fun switchLanguage(languageIndex: Int): NativeDetailsResponse {
+        val cur = synchronized(sessionLock) { lastSession }
+            ?: return NativeDetailsResponse(error = "No active title loaded.")
+        val dub = cur.details.dubs.getOrNull(languageIndex)
+            ?: return buildDetailsResponse(cur)
+        return details(cur.provider.label, dub.subjectId, cur.season, cur.episode)
+    }
+
+    fun resolvePlayback(streamIndex: Int, subtitleIndex: Int): NativePlaybackResponse {
+        val cur = synchronized(sessionLock) { lastSession }
+            ?: return NativePlaybackResponse(ok = false, error = "No active title loaded.")
+        val rawStream = cur.streams.getOrNull(streamIndex)
+            ?: return NativePlaybackResponse(ok = false, error = "Selected stream is no longer available.")
+
+        val resolved = runCatching { cur.provider.resolveStream(rawStream) }.getOrDefault(rawStream)
+        val chosenSub = when {
+            subtitleIndex in cur.subtitles.indices -> cur.subtitles[subtitleIndex].url
+            !resolved.subtitleUrl.isNullOrBlank() -> resolved.subtitleUrl
+            cur.subtitles.isNotEmpty() -> cur.subtitles.firstOrNull {
+                it.name.contains("english", true) || it.name.equals("en", true)
+            }?.url ?: cur.subtitles.first().url
+            else -> null
+        }
+
+        val playsDirect = cur.provider.key == "mxplayer" || resolved.url.startsWith("magnet:", true)
+        val needsProxy = !playsDirect && resolved.headers.isNotEmpty()
+        val (finalUrl, finalHeaders) = if (needsProxy) {
+            val proxied = proxy.start(resolved.url, resolved.headers)
+            if (proxied != null) proxied to emptyList() else resolved.url to resolved.headers
+        } else {
+            proxy.stop()
+            resolved.url to resolved.headers
+        }
+
+        val historyItem = store.loadHistory().firstOrNull {
+            it.subjectId == cur.subjectId && (!cur.details.series || (it.season == cur.season && it.episode == cur.episode))
+        }
+        val resumeSecs = if (historyItem != null && !historyItem.completed) historyItem.progressSecs else 0L
+
+        return NativePlaybackResponse(
+            ok = true,
+            url = finalUrl,
+            headers = finalHeaders,
+            subtitleUrl = chosenSub,
+            provider = cur.provider.label,
+            subjectId = cur.subjectId,
+            title = cur.details.title,
+            year = cur.details.year.orEmpty(),
+            series = cur.details.series,
+            season = cur.season,
+            episode = cur.episode,
+            coverUrl = cur.details.image.orEmpty(),
+            resumeSecs = resumeSecs
+        )
+    }
+
+    fun recordProgress(
+        provider: String,
+        subjectId: String,
+        title: String,
+        year: String,
+        series: Boolean,
+        season: Int,
+        episode: Int,
+        coverUrl: String,
+        progressSecs: Long,
+        durationSecs: Long,
+        completed: Boolean
+    ): Boolean {
+        if (!initialized) return false
+        store.recordHistory(
+            StoredHistoryItem(
+                provider = resolveProvider(provider).key,
+                subjectId = subjectId,
+                title = title,
+                year = year,
+                series = series,
+                season = season,
+                episode = episode,
+                coverUrl = coverUrl,
+                progressSecs = progressSecs,
+                durationSecs = durationSecs,
+                completed = completed,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        return true
+    }
+
+    fun toggleFavorite(
+        provider: String,
+        subjectId: String,
+        title: String,
+        year: String,
+        series: Boolean,
+        coverUrl: String
+    ): Boolean {
+        if (!initialized) return false
+        return store.toggleFavorite(
+            StoredFavoriteItem(
+                provider = resolveProvider(provider).key,
+                subjectId = subjectId,
+                title = title,
+                year = year,
+                series = series,
+                coverUrl = coverUrl,
+                addedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun startDownload(streamIndex: Int, subtitleIndex: Int, customDir: String): NativeActionResponse {
+        val cur = synchronized(sessionLock) { lastSession }
+            ?: return NativeActionResponse(ok = false, error = "No active title loaded.")
+        val rawStream = cur.streams.getOrNull(streamIndex)
+            ?: return NativeActionResponse(ok = false, error = "Stream unavailable.")
+        val resolved = runCatching { cur.provider.resolveStream(rawStream) }.getOrDefault(rawStream)
+        if (!resolved.url.startsWith("http", true)) {
+            return NativeActionResponse(ok = false, error = "Only HTTP/HTTPS streams can be downloaded.")
+        }
+        val destDir = File(customDir.ifBlank { store.resolvedDownloadDir() })
+        val subUrl = cur.subtitles.getOrNull(subtitleIndex)?.url ?: resolved.subtitleUrl
+        val title = if (cur.details.series) "${cur.details.title} S${cur.season}E${cur.episode}" else cur.details.title
+        val (ok, msg) = downloader.start(title, resolved.url, resolved.headers, destDir, subUrl)
+        return NativeActionResponse(ok = ok, message = msg)
+    }
+
+    fun downloadStatus(): NativeDownloadStatus = downloader.status()
+    fun cancelDownload(): Boolean = downloader.cancel()
+
+    fun settingsGet(): NativeSettingsResponse {
+        val cfg = store.loadConfig()
+        val sources = providersList.map { p ->
+            NativeSourceEntry(p.label, p.key, isProviderEnabled(cfg, p))
+        }
+        val addonEntries = store.loadAddons().map { a ->
+            NativeAddonEntry(a.name, a.manifestUrl, a.enabled)
+        }
+        return NativeSettingsResponse(
+            ok = true,
+            autoUpdate = cfg.autoUpdate,
+            movieboxExtendedCompat = cfg.movieboxExtendedCompat,
+            theme = cfg.activeTheme,
+            downloadDir = store.resolvedDownloadDir(cfg),
+            sources = sources,
+            addons = addonEntries,
+            browsePresets = listOf("Trending", "Top Rated", "Newest"),
+            addonCatalogs = addons.curatedCatalogs()
+        )
+    }
+
+    fun settingsAction(action: String, value: String): NativeActionResponse {
+        val cfg = store.loadConfig()
+        return when (action) {
+            "toggle_source" -> {
+                val p = resolveProvider(value)
+                when (p.key) {
+                    "moviebox" -> cfg.movieboxEnabled = !cfg.movieboxEnabled
+                    "fourkhdhub" -> cfg.fourkhdhubEnabled = !cfg.fourkhdhubEnabled
+                    "dramachi" -> cfg.dramachiEnabled = !cfg.dramachiEnabled
+                    "mxplayer" -> cfg.mxplayerEnabled = !cfg.mxplayerEnabled
+                    "anifam" -> cfg.anifamEnabled = !cfg.anifamEnabled
+                    "bdix_circleftp" -> cfg.bdixCircleFtpEnabled = !cfg.bdixCircleFtpEnabled
+                    "bdix_dhakaflix" -> cfg.bdixDhakaFlixEnabled = !cfg.bdixDhakaFlixEnabled
+                    "addons" -> cfg.addonsEnabled = !cfg.addonsEnabled
+                }
+                store.saveConfig(cfg)
+                NativeActionResponse(ok = true, message = "Updated ${p.label}")
+            }
+            "toggle_compat" -> {
+                cfg.movieboxExtendedCompat = !cfg.movieboxExtendedCompat
+                movieBox.client.extendedCompat = cfg.movieboxExtendedCompat
+                store.saveConfig(cfg)
+                val mode = if (cfg.movieboxExtendedCompat) "Extended" else "Classic"
+                NativeActionResponse(ok = true, message = "MovieBox compatibility: $mode")
+            }
+            "set_theme" -> {
+                cfg.activeTheme = value.trim().ifEmpty { "OLED" }
+                store.saveConfig(cfg)
+                NativeActionResponse(ok = true, message = "Theme set to ${cfg.activeTheme}")
+            }
+            "set_download_dir" -> {
+                cfg.downloadDir = value.trim().ifBlank { null }
+                store.saveConfig(cfg)
+                NativeActionResponse(ok = true, message = "Download folder updated.")
+            }
+            "clear_cache" -> {
+                store.clearCache()
+                NativeActionResponse(ok = true, message = "Disk cache cleared.")
+            }
+            "clear_history" -> {
+                store.clearHistory()
+                NativeActionResponse(ok = true, message = "Watch history cleared.")
+            }
+            "remove_history_item" -> {
+                runCatching {
+                    val o = JSONObject(value)
+                    val prov = o.optString("provider", "")
+                    val sid = o.optString("subject_id", "")
+                    val se = o.optInt("season", 0)
+                    val ep = o.optInt("episode", 0)
+                    if (sid.isNotBlank()) {
+                        store.removeHistory(prov, sid, se, ep)
+                        NativeActionResponse(ok = true, message = "Removed from Watch History.")
+                    } else {
+                        NativeActionResponse(ok = false, error = "Missing history item id.")
+                    }
+                }.getOrElse { NativeActionResponse(ok = false, error = "Invalid history payload.") }
+            }
+            "toggle_addon" -> {
+                val list = store.loadAddons()
+                val found = list.firstOrNull { it.manifestUrl == value }
+                if (found != null) {
+                    found.enabled = !found.enabled
+                    store.saveAddons(list)
+                    NativeActionResponse(ok = true, message = "${found.name}: ${if (found.enabled) "Enabled" else "Disabled"}")
+                } else {
+                    NativeActionResponse(ok = false, error = "Addon not found.")
+                }
+            }
+            "add_addon" -> {
+                val norm = addons.normalizeManifestUrl(value)
+                val manifest = addons.fetchManifest(norm)
+                val name = manifest?.optString("name", "")?.trim().orEmpty().ifBlank { norm.substringAfter("://").substringBefore("/") }
+                val list = store.loadAddons()
+                list.removeAll { it.manifestUrl == norm }
+                list.add(StoredAddon(name, norm, true))
+                store.saveAddons(list)
+                NativeActionResponse(ok = true, message = "Installed addon: $name")
+            }
+            "remove_addon" -> {
+                val list = store.loadAddons()
+                val removed = list.removeAll { it.manifestUrl == value }
+                if (removed) {
+                    store.saveAddons(list)
+                    NativeActionResponse(ok = true, message = "Addon removed.")
+                } else {
+                    NativeActionResponse(ok = false, error = "Addon not found.")
+                }
+            }
+            "self_test" -> {
+                val (passed, report) = movieBox.client.runSelfTest()
+                NativeActionResponse(ok = true, passed = passed, report = report)
+            }
+            else -> NativeActionResponse(ok = false, error = "Unknown settings action: $action")
+        }
+    }
+
+    fun stopPlayback() {
+        proxy.stop()
+    }
+
+    fun shutdown() {
+        proxy.stop()
+        downloader.shutdown()
+    }
+}

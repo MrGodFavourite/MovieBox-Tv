@@ -121,13 +121,26 @@ class AddonProvider(
 
     override fun search(query: String, page: Int): List<ProviderCatalogItem> {
         if (page > 1) return emptyList()
-        val enc = URLEncoder.encode(query.trim(), "UTF-8")
-        if (enc.isEmpty()) return emptyList()
-        val movies = fetchJson("$CINEMETA_BASE/catalog/movie/top/search=$enc.json")
-            ?.let { parseCatalog(it, false) }.orEmpty()
-        val series = fetchJson("$CINEMETA_BASE/catalog/series/top/search=$enc.json")
-            ?.let { parseCatalog(it, true) }.orEmpty()
-        return (movies.take(15) + series.take(15)).distinctBy { it.id }
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        // Stremio path segments require %20 for spaces rather than form-encoded '+'
+        val enc = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
+        val pool = Executors.newFixedThreadPool(2)
+        return try {
+            val fMovies = pool.submit<List<ProviderCatalogItem>> {
+                fetchJson("$CINEMETA_BASE/catalog/movie/top/search=$enc.json")
+                    ?.let { parseCatalog(it, false) }.orEmpty()
+            }
+            val fSeries = pool.submit<List<ProviderCatalogItem>> {
+                fetchJson("$CINEMETA_BASE/catalog/series/top/search=$enc.json")
+                    ?.let { parseCatalog(it, true) }.orEmpty()
+            }
+            val movies = runCatching { fMovies.get(15, TimeUnit.SECONDS) }.getOrDefault(emptyList())
+            val series = runCatching { fSeries.get(15, TimeUnit.SECONDS) }.getOrDefault(emptyList())
+            (movies.take(20) + series.take(20)).distinctBy { it.id }
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     override fun details(subjectId: String): ProviderDetails {

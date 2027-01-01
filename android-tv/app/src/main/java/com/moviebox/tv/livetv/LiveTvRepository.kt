@@ -22,8 +22,8 @@ internal const val DEFAULT_USER_AGENT =
 internal val liveHttpClient: OkHttpClient by lazy {
     AppDohDns.sharedHttpClient.newBuilder()
         .dns(AppDohDns)
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val original = chain.request()
             val builder = original.newBuilder()
@@ -83,7 +83,7 @@ private fun candidateUrls(url: String): List<String> {
 
 private val playlistHttpClient: OkHttpClient by lazy {
     liveHttpClient.newBuilder()
-        .callTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .build()
 }
 
@@ -265,7 +265,7 @@ internal data class CachedChannelsResult(
 )
 
 private fun getChannelsCacheFile(context: Context, countryCode: String): File =
-    File(context.cacheDir, "channels_cache_v4_${countryCode.lowercase()}.json")
+    File(context.cacheDir, "channels_cache_v5_${countryCode.lowercase()}.json")
 
 /**
  * Checks in-memory cache first, then disk cache, enforcing country-appropriate TTLs and __hdnea__ exp= checks.
@@ -418,6 +418,35 @@ private fun parseM3uEntries(
             }
             trimmed.startsWith("#KODIPROP:inputstream.adaptive.license_key=") -> {
                 currentKey = trimmed.substringAfter("=").trim()
+            }
+            trimmed.startsWith("#EXTHTTP:") -> {
+                val rawJson = trimmed.substringAfter("#EXTHTTP:").trim()
+                if (rawJson.startsWith("{")) {
+                    runCatching {
+                        val obj = JSONObject(rawJson)
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = obj.optString(k, "").trim()
+                            if (v.isNotEmpty()) {
+                                val normalizedKey = when (k.lowercase()) {
+                                    "user-agent", "useragent" -> "User-Agent"
+                                    "referer", "referrer" -> "Referer"
+                                    "origin" -> "Origin"
+                                    "cookie" -> {
+                                        if (v.contains("__hdnea__=") && currentToken == null) {
+                                            currentToken = v.substringAfter("__hdnea__=")
+                                                .substringBefore(";").substringBefore("&").trim()
+                                        }
+                                        "Cookie"
+                                    }
+                                    else -> k
+                                }
+                                currentHeaders[normalizedKey] = v
+                            }
+                        }
+                    }
+                }
             }
             trimmed.startsWith("#EXTVLCOPT:") -> {
                 val opt = trimmed.substringAfter("#EXTVLCOPT:")
@@ -590,9 +619,11 @@ private fun mergeAndDeduplicateJioChannels(
     for (ch in plusChannels) {
         tryAdd(ch)
     }
-    // Keep only working non-tokenless streams from jiotv.m3u (Times, Amagi, Dangal, Eros, NW18, etc.).
+    // Keep working streams from jiotv.m3u; if jiotvplus returned very few channels (e.g. worker rate-limit),
+    // keep all jiotv.m3u entries rather than leaving the user with an almost empty list.
+    val allowFallbackWorker = plusChannels.size < 40
     for (ch in workerChannels) {
-        if (!isDeadTokenlessJioStream(ch)) {
+        if (allowFallbackWorker || !isDeadTokenlessJioStream(ch)) {
             tryAdd(ch)
         }
     }
@@ -823,9 +854,31 @@ internal suspend fun fetchChannelsForCountry(
                 )
             }
 
+            val iptvOrgIndiaDeferred = async {
+                try {
+                    val req = Request.Builder()
+                        .url("https://iptv-org.github.io/iptv/countries/in.m3u")
+                        .build()
+                    val allIndian = playlistHttpClient.newCall(req).executeLines { lines ->
+                        parseM3uPlaylist(lines, M3uParseMode.STANDARD)
+                    } ?: emptyList()
+                    // Deduplicate against JioTV Plus/Worker so signed Jio streams stay primary
+                    val jioNames = jioDeferred.await()
+                        .mapTo(HashSet()) { it.name.lowercase().replace(NON_ALNUM_REGEX, "") }
+                    allIndian.filter { ch ->
+                        val norm = ch.name.lowercase().replace(NON_ALNUM_REGEX, "")
+                        norm.isNotEmpty() && norm !in jioNames
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+
             val ordered = listOf(
                 sonyDeferred, cricketDeferred, sunxtDeferred,
-                dishtvDeferred, wavesDeferred, lgtvDeferred, jioDeferred
+                dishtvDeferred, wavesDeferred, lgtvDeferred, jioDeferred, iptvOrgIndiaDeferred
             )
 
             if (onPartialAppend != null) {

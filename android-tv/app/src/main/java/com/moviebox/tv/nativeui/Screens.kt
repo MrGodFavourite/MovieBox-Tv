@@ -905,21 +905,28 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
         }
     }
 
-    Box(Modifier.at(1033, 258).size(1207.dp, 98.dp), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.at(1033, 258).size(1207.dp, 98.dp), contentAlignment = Alignment.Center) {
         val tabs = rememberLazyListState()
         LaunchedEffect(m.tab, state.providers.size) {
-            if (state.providers.isNotEmpty()) tabs.animateScrollToItem((m.tab - 3).coerceAtLeast(0))
+            if (state.providers.isNotEmpty()) tabs.animateScrollToItem((m.tab - 2).coerceIn(0, state.providers.lastIndex))
         }
-        LazyRow(Modifier.panel(49, t.panel, t.border, 2).padding(10.dp), state = tabs) {
+        LazyRow(
+            Modifier.panel(49, t.panel, if (m.area == MenuArea.TABS) t.accent else t.border, if (m.area == MenuArea.TABS) 3 else 2)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            state = tabs,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             itemsIndexed(state.providers, key = { _, provider -> provider }) { i, provider ->
                 val focused = m.area == MenuArea.TABS && m.tab == i
                 val active = provider == state.provider
-                Text(provider, color = when { active -> t.onAccent; focused -> t.text; else -> t.textDim }, fontSize = 35.sp,
-                    fontWeight = FontWeight.SemiBold,
+                Text(provider, color = when { active -> t.onAccent; focused -> t.text; else -> t.textDim }, fontSize = 28.sp,
+                    fontWeight = if (active || focused) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
                     modifier = Modifier
                         .panel(39, if (active) t.accent else if (focused) t.cardFocus else Color.Transparent,
-                            if (focused) t.accent else Color.Transparent, 4)
-                        .padding(horizontal = 26.dp, vertical = 15.dp))
+                            if (focused) t.text else Color.Transparent, 4)
+                        .padding(horizontal = 20.dp, vertical = 14.dp))
             }
         }
     }
@@ -946,7 +953,8 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
                     setPadding(0, 0, 0, 0)
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                    isFocusable = true
+                    // Keep D-pad focus in Compose's deterministic MenuCursor; allow touch/mouse click to edit.
+                    isFocusable = false
                     isFocusableInTouchMode = true
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                         showSoftInputOnFocus = false
@@ -973,7 +981,7 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
                             false
                         }
                     }
-                    post { requestFocus() }
+                    // Do not grab Android View focus on TV remotes
                 }
             },
             update = { edit ->
@@ -1015,6 +1023,6 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
             }
         }
     }
-    Text("Trending: Sci-Fi, Action, Thriller, New Releases", color = Dim, fontSize = 30.sp,
+    Text("▲ Switch Source (MovieBox, 4KHDHub, Dramachi, MX Player, AniFam, Addons)  •  ◀ Menu", color = Dim, fontSize = 26.sp,
         textAlign = TextAlign.Center, modifier = Modifier.at(1033, 1162).width(1207.dp))
 }

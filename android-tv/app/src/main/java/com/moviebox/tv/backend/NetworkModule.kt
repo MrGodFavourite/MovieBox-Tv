@@ -15,23 +15,26 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Single shared OkHttpClient for the entire app (providers, Live TV, Media3, updater).
- * Respects Android Private DNS and VPNs by default, with optional DoH toggle.
+ * Uses DoH (Cloudflare 1.1.1.1 -> Google 8.8.8.8 -> Quad9 9.9.9.9 -> System DNS) by default
+ * to bypass ISP DNS blocking/poisoning while allowing local/BDIX hosts.
  */
 object NetworkModule {
     @Volatile
-    var dohEnabled: Boolean = false
+    var dohEnabled: Boolean = true
+
+    private val IPV4_LITERAL = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
     private val cloudflareDoh: Dns by lazy {
         DnsOverHttps.Builder()
             .client(bootstrapClient)
-            .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+            .url("https://1.1.1.1/dns-query".toHttpUrl())
             .bootstrapDnsHosts(
                 InetAddress.getByName("1.1.1.1"),
                 InetAddress.getByName("1.0.0.1")
@@ -42,7 +45,7 @@ object NetworkModule {
     private val googleDoh: Dns by lazy {
         DnsOverHttps.Builder()
             .client(bootstrapClient)
-            .url("https://dns.google/dns-query".toHttpUrl())
+            .url("https://8.8.8.8/dns-query".toHttpUrl())
             .bootstrapDnsHosts(
                 InetAddress.getByName("8.8.8.8"),
                 InetAddress.getByName("8.8.4.4")
@@ -50,21 +53,55 @@ object NetworkModule {
             .build()
     }
 
+    private val quad9Doh: Dns by lazy {
+        DnsOverHttps.Builder()
+            .client(bootstrapClient)
+            .url("https://9.9.9.9/dns-query".toHttpUrl())
+            .bootstrapDnsHosts(
+                InetAddress.getByName("9.9.9.9"),
+                InetAddress.getByName("149.112.112.112")
+            )
+            .build()
+    }
+
+    private fun isLocalOrIpHost(hostname: String): Boolean {
+        val h = hostname.trim().lowercase()
+        if (h.isEmpty()) return true
+        if (h == "localhost" || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan")) return true
+        if (IPV4_LITERAL.matches(h) || h.contains(':')) return true
+        return false
+    }
+
+    private fun lookupPublicVia(resolver: Dns, hostname: String): List<InetAddress>? {
+        return try {
+            val addrs = resolver.lookup(hostname)
+            val publicAddrs = addrs.filter { isPublicAddress(it) }
+            publicAddrs.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     val dynamicDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
-            return if (!dohEnabled) {
-                Dns.SYSTEM.lookup(hostname)
-            } else {
-                try {
-                    cloudflareDoh.lookup(hostname)
-                } catch (_: Exception) {
-                    try {
-                        googleDoh.lookup(hostname)
-                    } catch (_: Exception) {
-                        Dns.SYSTEM.lookup(hostname)
-                    }
-                }
+            if (isLocalOrIpHost(hostname)) {
+                return Dns.SYSTEM.lookup(hostname)
             }
+            if (dohEnabled) {
+                lookupPublicVia(cloudflareDoh, hostname)?.let { return it }
+                lookupPublicVia(googleDoh, hostname)?.let { return it }
+                lookupPublicVia(quad9Doh, hostname)?.let { return it }
+                return Dns.SYSTEM.lookup(hostname)
+            }
+            val sysAddrs = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrNull()
+            if (sysAddrs != null && sysAddrs.any { isPublicAddress(it) }) {
+                return sysAddrs.filter { isPublicAddress(it) }
+            }
+            // If system DNS failed or returned ISP-poisoned non-public IPs, fall back to DoH.
+            lookupPublicVia(cloudflareDoh, hostname)?.let { return it }
+            lookupPublicVia(googleDoh, hostname)?.let { return it }
+            lookupPublicVia(quad9Doh, hostname)?.let { return it }
+            return sysAddrs ?: throw UnknownHostException("Unable to resolve $hostname")
         }
     }
 
@@ -84,10 +121,11 @@ object NetworkModule {
     val sharedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(dynamicDns)
-            .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .addNetworkInterceptor(redirectDowngradeBlocker)

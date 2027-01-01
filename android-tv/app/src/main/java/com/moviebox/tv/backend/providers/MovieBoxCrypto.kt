@@ -31,7 +31,7 @@ object MovieBoxCrypto {
     const val MOVIEBOX_PLAY_INFO_M_VERSION = "4.0.04"
     const val MOVIEBOX_SIGN_VERSION = "2.0"
     const val PLAYBACK_USER_AGENT = "okhttp/4.12.0"
-    const val DEFAULT_USER_AGENT = "com.community.oneroom/$MOVIEBOX_VERSION_NAME (Android 11; TV)"
+    const val DEFAULT_USER_AGENT = "com.community.oneroom/50020139 (Linux; U; Android 13; en_US; Pixel 8; Build/TQ3A.230805.001; Cronet/135.0.7012.3)"
     const val DEFAULT_REGION = "US"
     const val DEFAULT_LANG = "en"
 
@@ -104,12 +104,19 @@ object MovieBoxCrypto {
             put("version_name", MOVIEBOX_VERSION_NAME)
             put("version_code", MOVIEBOX_VERSION_CODE)
             put("os", "android")
-            put("os_ver", "11")
+            put("os_version", "13")
             put("device_id", deviceId)
-            put("brand", "Xiaomi")
-            put("model", "MiTV")
+            put("brand", "Google")
+            put("model", "Pixel 8")
             put("region", region)
-            put("sp_code", "310260")
+            put("sp_code", "40401")
+            put("install_ch", "ps")
+            put("install_store", "ps")
+            put("gaid", "")
+            put("system_language", "en")
+            put("net", "wifi")
+            put("timezone", "Asia/Kolkata")
+            put("X-Play-Mode", "2")
         }.toString()
     }
 
@@ -261,9 +268,18 @@ object MovieBoxCrypto {
         headers["x-tr-signature"] = signature
         headers["x-client-build"] = buildTag
         headers["x-client-info"] = modifiedClientInfo
-        headers["x-request-time"] = timestampMs.toString()
-        headers["m-version"] = mVersion
-        headers["sign-version"] = MOVIEBOX_SIGN_VERSION
+        headers["x-client-status"] = "0"
+        if (isPlayback) {
+            headers["x-play-mode"] = "2"
+            headers["x-family-mode"] = "0"
+            headers["x-idle-data"] = "1"
+        }
+        if (options.extendedHeaders) {
+            headers["x-timestamp"] = timestampMs.toString()
+            headers["x-m-version"] = mVersion
+            headers["x-sign-version"] = MOVIEBOX_SIGN_VERSION
+            headers["x-play-mode"] = "2"
+        }
         if (options.forwardedFor.isNotBlank()) headers["X-Forwarded-For"] = options.forwardedFor
         if (!options.viewerAddress.isNullOrBlank()) headers["cloudfront-viewer-address"] = options.viewerAddress
         if (!authToken.isNullOrBlank()) headers["Authorization"] = "Bearer $authToken"

@@ -440,7 +440,46 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
                                     .padding(horizontal = 20.dp, vertical = 8.dp))
                         }
                     } else if (filteredChannels.isEmpty()) {
-                        Text("No channels found", color = TextSecondary, fontSize = 15.sp)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Text("No channels found", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            var resetFocused by remember { mutableStateOf(false) }
+                            val actionLabel = if (searchQuery.isNotBlank() || selectedCategory != "All") "Reset Filters" else "Switch Country"
+                            Text(
+                                text = actionLabel,
+                                color = if (resetFocused) Color.White else TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .focusRequester(targetCardFocus)
+                                    .onFocusChanged { resetFocused = it.isFocused }
+                                    .onPreviewKeyEvent { e ->
+                                        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (e.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> { runCatching { leftNavFocus.requestFocus() }; true }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> { runCatching { selectedCategoryFocus.requestFocus() }; true }
+                                            KeyEvent.KEYCODE_DPAD_UP -> { runCatching { searchFieldFocus.requestFocus() }; true }
+                                            else -> false
+                                        }
+                                    }
+                                    .clickable {
+                                        if (searchQuery.isNotBlank() || selectedCategory != "All") {
+                                            searchQuery = ""
+                                            selectedCategory = "All"
+                                            focusRestoreNonce++
+                                        } else {
+                                            showCountryDialog = true
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(if (resetFocused) CinematicRed else ObsidianCard)
+                                    .border(if (resetFocused) 2.dp else 1.dp, CinematicRed, RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 20.dp, vertical = 9.dp)
+                            )
+                        }
                     } else {
                         LazyVerticalGrid(
                             state = gridState,
@@ -656,19 +695,83 @@ fun LiveTvScreen(onExit: () -> Unit = {}, onNavigate: (String) -> Unit = {}) {
             Dialog(onDismissRequest = { showSearch = false }) {
                 val field = remember { FocusRequester() }
                 LaunchedEffect(Unit) { delay(80); runCatching { field.requestFocus() } }
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = {
-                        searchQuery = it
-                        lastFocusedChannelKey = null
-                        lastFocusedIndex = 0
-                    },
-                    singleLine = true,
-                    placeholder = { Text("Search channels...") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { showSearch = false }),
-                    modifier = Modifier.fillMaxWidth().background(ObsidianCard).focusRequester(field)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianCard)
+                        .border(1.5.dp, AppTheme.current.border, RoundedCornerShape(14.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = {
+                            searchQuery = it
+                            lastFocusedChannelKey = null
+                            lastFocusedIndex = 0
+                        },
+                        singleLine = true,
+                        placeholder = { Text("Search channels...", color = TextSecondary) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            showSearch = false
+                            focusRestoreNonce++
+                        }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(field)
+                            .onPreviewKeyEvent { e ->
+                                if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                                    showSearch = false
+                                    focusRestoreNonce++
+                                    true
+                                } else false
+                            }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (searchQuery.isNotEmpty()) {
+                            var clearFocused by remember { mutableStateOf(false) }
+                            Text(
+                                "Clear",
+                                color = if (clearFocused) Color.White else TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .onFocusChanged { clearFocused = it.isFocused }
+                                    .clickable {
+                                        searchQuery = ""
+                                        lastFocusedChannelKey = null
+                                        lastFocusedIndex = 0
+                                    }
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(if (clearFocused) 2.dp else 1.dp, if (clearFocused) CinematicRed else AppTheme.current.border, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        var doneFocused by remember { mutableStateOf(false) }
+                        Text(
+                            "Done",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .onFocusChanged { doneFocused = it.isFocused }
+                                .clickable {
+                                    showSearch = false
+                                    focusRestoreNonce++
+                                }
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (doneFocused) CinematicRed else AppTheme.current.accentSoft)
+                                .border(if (doneFocused) 2.dp else 1.dp, CinematicRed, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+                }
             }
         }
 

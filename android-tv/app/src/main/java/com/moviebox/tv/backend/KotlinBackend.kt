@@ -227,6 +227,36 @@ object KotlinBackend {
     fun search(providerName: String, query: String, page: Int): NativeSearchResponse {
         val prov = resolveProvider(providerName)
         val safePage = page.coerceAtLeast(1)
+        val trimmed = query.trim().lowercase(Locale.US)
+        if (trimmed == "/continue" || trimmed == "/favorites" || trimmed == "/history") {
+            val cards = when (trimmed) {
+                "/continue" -> continueWatchingCards()
+                "/favorites" -> favoriteCards()
+                else -> store.loadHistory()
+                    .sortedByDescending { it.updatedAtMs }
+                    .take(50)
+                    .map { h ->
+                        Card(
+                            id = h.subjectId,
+                            provider = h.provider,
+                            title = h.title,
+                            year = h.year,
+                            series = h.series,
+                            image = h.coverUrl,
+                            season = h.season,
+                            episode = h.episode
+                        )
+                    }
+            }
+            return NativeSearchResponse(
+                provider = prov.label,
+                query = query,
+                page = 1,
+                exhausted = true,
+                items = cards.map { c -> NativeSearchItem(id = c.id, provider = c.provider, card = c) },
+                error = null
+            )
+        }
         return try {
             val items = prov.search(query, safePage).map { item ->
                 val card = item.toCard()

@@ -245,8 +245,10 @@ class MovieBoxClient {
             val reqBuilder = Request.Builder().url(url)
             for ((k, v) in headers) reqBuilder.header(k, v)
             if (method.equals("POST", ignoreCase = true)) {
-                val mediaType = "application/json; charset=utf-8".toMediaType()
-                reqBuilder.post((body ?: "{}").toRequestBody(mediaType))
+                // ByteArray.toRequestBody preserves exact "application/json" without OkHttp appending "; charset=utf-8"
+                // which would otherwise break x-tr-signature verification.
+                val mediaType = "application/json".toMediaType()
+                reqBuilder.post((body ?: "{}").toByteArray(Charsets.UTF_8).toRequestBody(mediaType))
             } else {
                 reqBuilder.get()
             }

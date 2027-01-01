@@ -48,7 +48,7 @@ class AniFamProvider : BackendProvider {
             .header("x-app-platform", "android")
 
         if (body != null) {
-            reqBuilder.post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            reqBuilder.post(body.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
         } else {
             reqBuilder.get()
         }

@@ -362,7 +362,7 @@ class NativeUi(
                     details = null,
                     message = res.error
                 )
-                home = HomeCursor()
+                home = if (rowsFor(res.home).isEmpty()) HomeCursor(row = -1, top = 1) else HomeCursor()
                 noMore = res.provider.equals("Addons", ignoreCase = true)
                 if (!readySignaled) {
                     readySignaled = true
@@ -1330,6 +1330,20 @@ class NativeUi(
                 }
                 return true
             }
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (!popup.isText && popup.rows.isNotEmpty()) {
+                    val next = (popup.selected - 6).coerceAtLeast(0)
+                    state = state.copy(popup = popup.copy(selected = next))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                if (!popup.isText && popup.rows.isNotEmpty()) {
+                    val next = (popup.selected + 6).coerceAtMost(popup.rows.size - 1)
+                    state = state.copy(popup = popup.copy(selected = next))
+                }
+                return true
+            }
         }
         return false
     }
@@ -1455,9 +1469,21 @@ class NativeUi(
     }
 
     private fun openMenu(area: MenuArea) {
-        val currentProvIdx = state.providers.indexOf(state.provider).coerceAtLeast(0)
+        val currentProvIdx = state.providers.indexOfFirst { it.equals(state.provider, ignoreCase = true) }.coerceAtLeast(0)
         closeSettings()
         menu = MenuCursor(area = area, tab = currentProvIdx)
+        if (state.providers.size <= 1 && !io.isShutdown) {
+            io.execute {
+                val fresh = NativeBridge.providers()
+                if (fresh.isNotEmpty()) {
+                    handler.post {
+                        state = state.copy(providers = fresh)
+                        val idx = fresh.indexOfFirst { it.equals(state.provider, ignoreCase = true) }.coerceAtLeast(0)
+                        menu = menu?.copy(tab = idx)
+                    }
+                }
+            }
+        }
     }
 
     private fun handleMenuKey(event: KeyEvent, m: MenuCursor): Boolean {
@@ -1613,8 +1639,23 @@ class NativeUi(
                 return true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (details.zone != Zone.STREAMS) {
+                if (details.zone == Zone.STREAMS) {
+                    val targetZone = if (d.streams.isNotEmpty()) Zone.FILTERS else Zone.BUTTONS
+                    details = details.copy(zone = targetZone, index = 0)
+                } else {
                     details = details.copy(index = (details.index - 1).coerceAtLeast(0))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (details.zone == Zone.STREAMS && visibleStreams.isNotEmpty()) {
+                    details = details.copy(stream = (details.stream - 5).coerceAtLeast(0))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                if (details.zone == Zone.STREAMS && visibleStreams.isNotEmpty()) {
+                    details = details.copy(stream = (details.stream + 5).coerceAtMost(visibleStreams.lastIndex))
                 }
                 return true
             }

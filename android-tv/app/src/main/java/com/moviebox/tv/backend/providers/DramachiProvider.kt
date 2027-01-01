@@ -12,11 +12,12 @@ import com.moviebox.tv.backend.ProviderSubtitle
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.Locale
 
 /**
- * Dramachi provider ported from `main`'s `dramachi/client.rs`:
+ * Dramachi provider matching `main`'s `dramachi/models.rs` and `dramachi/client.rs`:
  * - Search: `https://api.nodeobjects.com/?interface=search&q=...&filter=all&page=...`
- * - Details: `https://api.nodeobjects.com/?interface=title_v2&id=...`
+ * - Details: `https://api.nodeobjects.com/?interface=title_v2&id=...` -> `{ album: [...], seasons: { key: { season_name, versions: [...] } } }`
  * - Episodes: `https://api.nodeobjects.com/?interface=eplist&season=...&id=...`
  * - Stream: `https://api.nodeobjects.com/?interface=getFile&fid=...&findex=...` -> `https://{host}/cdn/{url}`
  */
@@ -28,6 +29,8 @@ class DramachiProvider : BackendProvider {
         private const val API_BASE = "https://api.nodeobjects.com/"
         private const val THUMB_BASE = "https://static.nodeobjects.com/thumbnail/"
         private val HOME_QUERIES = listOf("a", "love", "king")
+        private val EP_NUM_REGEX = Regex("""(?i)(?:\bEP?|\bEpisode)\s*0*(\d{1,3})\b""")
+        private val LEADING_NUM_REGEX = Regex("""(\d+)""")
     }
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
@@ -86,62 +89,97 @@ class DramachiProvider : BackendProvider {
         return out
     }
 
+    private fun parseEpisodeNum(fTitle: String, fallback: Int): Int {
+        return EP_NUM_REGEX.find(fTitle)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: fallback
+    }
+
     override fun details(subjectId: String): ProviderDetails {
         val baseId = subjectId.substringBefore("::")
         val json = fetchJson("${API_BASE}?interface=title_v2&id=${enc(baseId)}")
             ?: return ProviderDetails(id = subjectId, provider = label, title = "Dramachi #$baseId")
 
-        val title = json.optString("title", "Dramachi #$baseId")
-        val thumb = json.optString("thumb", "").trim().takeIf { it.isNotEmpty() }?.let { "$THUMB_BASE$it" }
-        val desc = json.optString("overview", json.optString("description", "")).ifBlank { null }
-        val year = MetadataParser.extractYear(json.optString("year", "")).ifBlank { null }
+        val album = json.optJSONArray("album")?.optJSONObject(0)
+        val title = album?.optString("title", "")?.trim().orEmpty()
+            .ifBlank { json.optString("title", "Dramachi #$baseId") }
+        val rawThumb = album?.optString("thumb", "")?.trim().orEmpty()
+            .ifBlank { json.optString("thumb", "").trim() }
+        val thumb = rawThumb.takeIf { it.isNotEmpty() }?.let {
+            if (it.startsWith("http", true)) it else "$THUMB_BASE$it"
+        }
+        val desc = album?.optString("storyline", "")?.trim()?.ifBlank { null }
+            ?: json.optString("overview", json.optString("description", "")).ifBlank { null }
+        val year = MetadataParser.extractYear(
+            album?.optString("year", "").orEmpty().ifBlank { json.optString("year", "") }
+        ).ifBlank { null }
+        val genres = album?.optString("genres", "")
+            ?.split(',', '/', '|')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        val contentType = album?.optString("content", "").orEmpty()
+        val isMovieContent = contentType.equals("movie", true) || contentType.equals("movies", true)
 
         val dubs = mutableListOf<ProviderDub>()
         val seasons = mutableListOf<ProviderSeason>()
-        val ripObj = json.optJSONObject("seasons") ?: json.optJSONObject("rips")
-        if (ripObj != null) {
-            val keys = ripObj.keys()
+        val seasonsObj = json.optJSONObject("seasons") ?: json.optJSONObject("rips")
+        if (seasonsObj != null) {
+            val seasonKeys = mutableListOf<String>()
+            val keyIter = seasonsObj.keys()
+            while (keyIter.hasNext()) seasonKeys.add(keyIter.next())
+            seasonKeys.sortBy { LEADING_NUM_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE }
+
             var seIdx = 1
-            while (keys.hasNext()) {
-                val seKey = keys.next()
-                val seNum = Regex("""(\d+)""").find(seKey)?.groupValues?.get(1)?.toIntOrNull() ?: seIdx
-                val versions = ripObj.optJSONArray(seKey)
-                var epCount = 1
+            for (seKey in seasonKeys) {
+                val groupObj = seasonsObj.optJSONObject(seKey)
+                val seasonName = groupObj?.optString("season_name", seKey)?.trim()?.ifBlank { seKey } ?: seKey
+                val seNum = LEADING_NUM_REGEX.find(seasonName)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: LEADING_NUM_REGEX.find(seKey)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: seIdx
+                val versions = groupObj?.optJSONArray("versions") ?: seasonsObj.optJSONArray(seKey)
+                val epNums = sortedSetOf<Int>()
                 if (versions != null) {
                     for (i in 0 until versions.length()) {
                         val v = versions.optJSONObject(i) ?: continue
                         val rip = v.optString("rip", "").trim()
                         val vName = v.optString("version_name", v.optString("name", rip)).trim()
                         if (rip.isNotEmpty()) {
-                            dubs.add(ProviderDub("$seKey: $vName", "$baseId::$rip"))
-                            if (i == 0) {
+                            dubs.add(ProviderDub("$seasonName · $vName", "$baseId::$rip"))
+                            if (epNums.isEmpty()) {
                                 val eps = fetchEpisodes(baseId, rip)
-                                epCount = eps.size.coerceAtLeast(1)
+                                eps.forEachIndexed { idx, ep ->
+                                    val ft = ep.optString("f_title", ep.optString("title", ""))
+                                    epNums.add(parseEpisodeNum(ft, idx + 1))
+                                }
                             }
                         }
                     }
                 }
-                seasons.add(ProviderSeason(seNum, (1..epCount).toList()))
+                if (epNums.isNotEmpty()) {
+                    seasons.add(ProviderSeason(seNum, epNums.toList()))
+                } else {
+                    seasons.add(ProviderSeason(seNum, listOf(1)))
+                }
                 seIdx++
             }
         }
-        val isSeries = seasons.isNotEmpty()
+        val isSeries = !isMovieContent && (seasons.size > 1 || (seasons.firstOrNull()?.episodes?.size ?: 0) > 1)
         return ProviderDetails(
             id = subjectId,
             provider = label,
             title = title,
             year = year,
+            genres = genres,
             description = desc,
             image = MetadataParser.upgradePosterUrl(thumb),
             series = isSeries,
-            seasons = seasons,
+            seasons = if (isSeries) seasons else emptyList(),
             dubs = dubs
         )
     }
 
     private fun fetchEpisodes(titleId: String, rip: String): List<JSONObject> {
         val json = fetchJson("${API_BASE}?interface=eplist&season=${enc(rip)}&id=${enc(titleId)}") ?: return emptyList()
-        val arr = json.optJSONArray("episodeList") ?: json.optJSONArray("episode_list") ?: return emptyList()
+        val arr = json.optJSONArray("episode_list") ?: json.optJSONArray("episodeList") ?: return emptyList()
         val out = mutableListOf<JSONObject>()
         for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(it) }
         return out
@@ -153,40 +191,62 @@ class DramachiProvider : BackendProvider {
         episode: Int
     ): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
         val baseId = details.id.substringBefore("::")
-        val targetRip = details.id.substringAfter("::", "")
-            .ifBlank { details.dubs.firstOrNull()?.subjectId?.substringAfter("::", "") ?: "" }
-        if (targetRip.isEmpty()) return emptyList<ProviderStream>() to emptyList()
+        val explicitRip = details.id.substringAfter("::", "")
+        val candidateRips = if (explicitRip.isNotEmpty()) {
+            listOf(explicitRip)
+        } else {
+            details.dubs.map { it.subjectId.substringAfter("::", "") }.filter { it.isNotEmpty() }.distinct().take(4)
+        }
+        if (candidateRips.isEmpty()) return emptyList<ProviderStream>() to emptyList()
 
-        val eps = fetchEpisodes(baseId, targetRip)
-        val idx = (episode.coerceAtLeast(1) - 1).coerceIn(0, (eps.size - 1).coerceAtLeast(0))
-        val epObj = eps.getOrNull(idx) ?: return emptyList<ProviderStream>() to emptyList()
-        val fid = epObj.optString("fid", epObj.optString("id", "")).trim()
-        val disk = epObj.optString("disk", epObj.optString("findex", "0")).trim()
-        if (fid.isEmpty()) return emptyList<ProviderStream>() to emptyList()
+        val out = mutableListOf<ProviderStream>()
+        val seenUrls = HashSet<String>()
+        val targetEp = episode.coerceAtLeast(1)
 
-        val fileJson = fetchJson("${API_BASE}?interface=getFile&fid=${enc(fid)}&findex=${enc(disk)}")
-            ?: return emptyList<ProviderStream>() to emptyList()
-        val host = fileJson.optJSONObject("hostInfo")?.optString("host", "")?.trim().orEmpty()
-        val fileInfo = fileJson.optJSONArray("fileInfo")?.optJSONObject(0)
-        val rawUrl = fileInfo?.optString("url", "")?.trim().orEmpty()
-        if (host.isEmpty() || rawUrl.isEmpty()) return emptyList<ProviderStream>() to emptyList()
+        for (rip in candidateRips) {
+            val eps = fetchEpisodes(baseId, rip)
+            if (eps.isEmpty()) continue
+            val matched = eps.filterIndexed { idx, ep ->
+                val ft = ep.optString("f_title", ep.optString("title", ""))
+                parseEpisodeNum(ft, idx + 1) == targetEp
+            }.ifEmpty {
+                listOfNotNull(eps.getOrNull((targetEp - 1).coerceIn(0, eps.lastIndex)))
+            }
+            for (epObj in matched.take(3)) {
+                val fid = epObj.optString("fid", epObj.optString("id", "")).trim()
+                val disk = epObj.optString("disk", epObj.optString("findex", "0")).trim()
+                if (fid.isEmpty()) continue
+                val fileJson = fetchJson("${API_BASE}?interface=getFile&fid=${enc(fid)}&findex=${enc(disk)}") ?: continue
+                val host = fileJson.optJSONObject("hostInfo")?.optString("host", "")?.trim().orEmpty()
+                val fileInfo = fileJson.optJSONArray("fileInfo")?.optJSONObject(0)
+                val rawUrl = fileInfo?.optString("url", "")?.trim().orEmpty()
+                if (host.isEmpty() || rawUrl.isEmpty()) continue
 
-        val filename = fileInfo?.optString("filename", fileInfo.optString("fTitle", "$fid.mkv"))
-            .orEmpty().ifBlank { "$fid.mkv" }
-        val streamUrl = "https://${host.trimEnd('/')}/cdn/${rawUrl.trimStart('/')}"
-        val badges = MetadataParser.parseBadges(filename)
-        return listOf(
-            ProviderStream(
-                url = streamUrl,
-                server = "Dramachi · $filename",
-                addon = "Dramachi",
-                filename = filename,
-                resolution = badges.resolution,
-                codec = badges.codec,
-                source = badges.source,
-                hdr = badges.hdr,
-                language = badges.language
-            )
-        ) to emptyList()
+                val streamUrl = "https://${host.trimEnd('/')}/cdn/${rawUrl.trimStart('/')}"
+                if (!seenUrls.add(streamUrl)) continue
+                val filename = fileInfo?.optString("filename", "")?.trim().orEmpty()
+                    .ifBlank { fileInfo?.optString("f_title", "")?.trim().orEmpty() }
+                    .ifBlank { epObj.optString("f_title", "$fid.mkv").trim() }
+                val badges = MetadataParser.parseBadges("$filename ${epObj.optString("quality", "")}")
+                val sizeBytes = MetadataParser.parseSizeBytes(
+                    fileInfo?.optString("size", "").orEmpty().ifBlank { epObj.optString("size", "") }
+                )
+                out.add(
+                    ProviderStream(
+                        url = streamUrl,
+                        server = "Dramachi · ${rip.uppercase(Locale.US)}",
+                        addon = "Dramachi",
+                        filename = filename,
+                        resolution = badges.resolution,
+                        codec = badges.codec,
+                        source = badges.source,
+                        hdr = badges.hdr,
+                        language = badges.language,
+                        sizeBytes = sizeBytes
+                    )
+                )
+            }
+        }
+        return out.sortedByDescending { it.resolution } to emptyList()
     }
 }

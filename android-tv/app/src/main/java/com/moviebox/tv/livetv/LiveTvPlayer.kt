@@ -466,11 +466,7 @@ fun UnifiedLiveTvPlayerDialog(
                     if (attemptCount > 1) {
                         invalidateDynamicJioCookie()
                     }
-                    // Attempt 1 uses the primary worker stream; attempt 2 falls through to Manish Worker;
-                    // attempt 3 falls through to zio.m3u so dead/expired primary URLs actually recover.
-                    if (attemptCount == 1 && channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
-                        url = channel.streamUrl
-
+                    fun populateDirectKeys() {
                         val dKeyId = channel.directKeyId
                         val dKey = channel.directKey
                         if (!dKeyId.isNullOrBlank() && dKeyId.contains(":")) {
@@ -497,6 +493,13 @@ fun UnifiedLiveTvPlayerDialog(
                                 }
                             }
                         }
+                    }
+
+                    // Attempt 1 uses the primary worker stream; attempt 2 falls through to Manish Worker;
+                    // attempt 3 refreshes the dynamic Jio cookie on the primary stream URL.
+                    if (attemptCount == 1 && channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
+                        url = channel.streamUrl
+                        populateDirectKeys()
 
                         var token = if (url.contains("__hdnea__=")) {
                             url.substringAfter("__hdnea__=").substringBefore("&")
@@ -512,12 +515,6 @@ fun UnifiedLiveTvPlayerDialog(
                             val liveDynToken = getActiveDynamicJioCookie()
                             if (!liveDynToken.isNullOrBlank()) {
                                 token = liveDynToken
-                            } else {
-                                val (zioById, _) = fetchZioChannels()
-                                val liveZioToken = zioById.values.firstNotNullOfOrNull { it.token?.takeIf { t -> t.isNotBlank() } }
-                                if (!liveZioToken.isNullOrBlank()) {
-                                    token = liveZioToken
-                                }
                             }
                         }
 
@@ -565,12 +562,6 @@ fun UnifiedLiveTvPlayerDialog(
                                     val liveDynToken = getActiveDynamicJioCookie()
                                     if (!liveDynToken.isNullOrBlank()) {
                                         token = liveDynToken
-                                    } else {
-                                        val (zioById, _) = fetchZioChannels()
-                                        val liveZioToken = zioById.values.firstNotNullOfOrNull { it.token?.takeIf { t -> t.isNotBlank() } }
-                                        if (!liveZioToken.isNullOrBlank()) {
-                                            token = liveZioToken
-                                        }
                                     }
                                 }
 
@@ -589,21 +580,8 @@ fun UnifiedLiveTvPlayerDialog(
                     }
 
                     if (!primaryApiSucceeded || url == null) {
-                        val (zioById, zioByName) = fetchZioChannels()
-                        val normName = channel.name.lowercase().replace(NON_ALNUM_REGEX, "")
-                        val matchedZio = zioById[channel.id] ?: zioByName[normName]
-
-                        if (matchedZio != null && matchedZio.url.isNotBlank()) {
-                            var zioUrl = matchedZio.url
-                            val token = matchedZio.token ?: ""
-                            if (token.isNotBlank() && !zioUrl.contains("__hdnea__")) {
-                                val sep = if (zioUrl.contains("?")) "&" else "?"
-                                zioUrl = "$zioUrl${sep}__hdnea__=$token"
-                            }
-                            url = zioUrl
-                            keysMap.clear()
-                            keysMap.putAll(matchedZio.keysMap)
-                        } else if (channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
+                        if (channel.isDirectWorker && channel.streamUrl.isNotBlank()) {
+                            if (keysMap.isEmpty()) populateDirectKeys()
                             val baseNoToken = channel.streamUrl
                                 .replace(Regex("([?&])__hdnea__=[^&]*"), "$1")
                                 .replace("?&", "?")
@@ -616,7 +594,7 @@ fun UnifiedLiveTvPlayerDialog(
                                 channel.streamUrl
                             }
                         } else {
-                            throw primaryApiError ?: Exception("Failed to resolve channel from primary API, backup worker, and zio.m3u")
+                            throw primaryApiError ?: Exception("Failed to resolve channel from primary API and backup worker")
                         }
                     }
 
@@ -684,7 +662,7 @@ fun UnifiedLiveTvPlayerDialog(
             }
 
             val mergedHeaders = LinkedHashMap<String, String>()
-            if (resolvedUrl.contains("slivcdn.com", ignoreCase = true) || channel.category.equals("Sony", ignoreCase = true)) {
+            if (resolvedUrl.contains("slivcdn.com", ignoreCase = true) || channel.category.startsWith("Sony", ignoreCase = true)) {
                 mergedHeaders["Referer"] = "https://www.sonyliv.com/"
                 mergedHeaders["Origin"] = "https://www.sonyliv.com"
                 httpDataSourceFactory.setUserAgent("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
@@ -692,6 +670,9 @@ fun UnifiedLiveTvPlayerDialog(
                     val sToken = resolvedUrl.substringAfter("hdnea=").substringBefore("&")
                     if (sToken.isNotBlank()) mergedHeaders["Cookie"] = "hdnea=$sToken"
                 }
+            } else if (resolvedUrl.contains("fancode.com", ignoreCase = true) || channel.category.equals("Fancode", ignoreCase = true)) {
+                mergedHeaders["Referer"] = "https://www.fancode.com/"
+                mergedHeaders["Origin"] = "https://www.fancode.com"
             }
             if (!channel.headers.isNullOrEmpty()) {
                 val h = channel.headers.toMutableMap()

@@ -22,8 +22,8 @@ internal const val DEFAULT_USER_AGENT =
 internal val liveHttpClient: OkHttpClient by lazy {
     AppDohDns.sharedHttpClient.newBuilder()
         .dns(AppDohDns)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val original = chain.request()
             val builder = original.newBuilder()
@@ -51,6 +51,70 @@ private inline fun <T> okhttp3.Call.executeLines(block: (Sequence<String>) -> T)
         val body = resp.body ?: return null
         body.charStream().buffered().useLines(block)
     }
+}
+
+private val RAW_GITHUB_REGEX = Regex(
+    """^https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/(?:refs/heads/)?([^/]+)/(.+)$"""
+)
+
+private val NO_CACHE_HEADERS = mapOf(
+    "Cache-Control" to "no-cache, no-store, must-revalidate",
+    "Pragma" to "no-cache"
+)
+
+@Volatile
+private var rawGithubBlockedUntil: Long = 0L
+private const val RAW_GITHUB_COOLDOWN_MS = 10 * 60 * 1000L
+private const val FALLBACK_FAILURE_COOLDOWN_MS = 2 * 60 * 1000L
+
+/** Converts a raw.githubusercontent.com URL to a jsDelivr CDN mirror URL. */
+internal fun toJsDelivrMirror(url: String): String? {
+    val cleanUrl = url.substringBefore("?")
+    val match = RAW_GITHUB_REGEX.matchEntire(cleanUrl) ?: return null
+    val (owner, repo, branch, path) = match.destructured
+    return "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+}
+
+private fun candidateUrls(url: String): List<String> {
+    val mirror = toJsDelivrMirror(url) ?: return listOf(url)
+    return if (System.currentTimeMillis() < rawGithubBlockedUntil) {
+        listOf(mirror, url)
+    } else {
+        listOf(url, mirror)
+    }
+}
+
+/**
+ * Fetches a playlist URL line-by-line, automatically falling back to a jsDelivr CDN mirror
+ * when raw.githubusercontent.com is blocked or times out on the user's network.
+ */
+private inline fun <T> fetchLinesWithFallback(
+    url: String,
+    headers: Map<String, String> = emptyMap(),
+    block: (Sequence<String>) -> T
+): T? {
+    val candidates = candidateUrls(url)
+    var rawFailed = false
+    for (candidate in candidates) {
+        try {
+            val reqBuilder = Request.Builder().url(candidate)
+            for ((k, v) in headers) reqBuilder.header(k, v)
+            val res = liveHttpClient.newCall(reqBuilder.build()).executeLines(block)
+            if (res != null) {
+                if (rawFailed && candidate.startsWith("https://cdn.jsdelivr.net/")) {
+                    rawGithubBlockedUntil = System.currentTimeMillis() + RAW_GITHUB_COOLDOWN_MS
+                }
+                return res
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (candidate.contains("raw.githubusercontent.com")) {
+                rawFailed = true
+            }
+        }
+    }
+    return null
 }
 
 private fun JSONObject.optStr(key: String): String? =
@@ -194,6 +258,7 @@ internal var fallbackKeysCache: List<FallbackChannelKey>? = null
 internal var cachedCountries: List<CountryItem>? = null
 private var cachedDynamicJioCookie: String? = null
 private var jioCookieFetchTime: Long = 0L
+private var jioCookieLastFailTime: Long = 0L
 
 // 6 Hours Cache Expiration Policy
 internal const val CHANNELS_CACHE_EXPIRY_MS = 6 * 60 * 60 * 1000L
@@ -205,11 +270,12 @@ internal val channelsMemoryFetchTime = ConcurrentHashMap<String, Long>()
 internal fun clearMemoryCaches() {
     cachedChannelsByCountry.clear()
     channelsMemoryFetchTime.clear()
-    cachedZioChannels = null
-    cachedZioChannelsByName = null
     cachedManishChannels = null
     cachedManishById = null
     cachedManishByName = null
+    manishLastFailTime = 0L
+    jioCookieLastFailTime = 0L
+    rawGithubBlockedUntil = 0L
 }
 
 internal data class CachedChannelsResult(
@@ -506,12 +572,16 @@ internal fun parseM3uPlaylist(lines: Sequence<String>, mode: M3uParseMode): List
 internal fun invalidateDynamicJioCookie() {
     cachedDynamicJioCookie = null
     jioCookieFetchTime = 0L
+    jioCookieLastFailTime = 0L
 }
 
 internal fun getActiveDynamicJioCookie(): String? {
     val now = System.currentTimeMillis()
     if (!cachedDynamicJioCookie.isNullOrBlank() && (now - jioCookieFetchTime < 15 * 60 * 1000L)) {
         return cachedDynamicJioCookie
+    }
+    if (cachedDynamicJioCookie.isNullOrBlank() && (now - jioCookieLastFailTime) < FALLBACK_FAILURE_COOLDOWN_MS) {
+        return null
     }
     return try {
         val cReq = Request.Builder()
@@ -539,83 +609,22 @@ internal fun getActiveDynamicJioCookie(): String? {
         if (!token.isNullOrBlank()) {
             cachedDynamicJioCookie = token
             jioCookieFetchTime = now
+            jioCookieLastFailTime = 0L
+        } else {
+            jioCookieLastFailTime = now
         }
         cachedDynamicJioCookie
     } catch (_: Exception) {
+        jioCookieLastFailTime = now
         cachedDynamicJioCookie
     }
-}
-
-internal data class ZioChannelInfo(
-    val id: String,
-    val name: String,
-    val url: String,
-    val keysMap: Map<String, String>,
-    val token: String?,
-    val logo: String? = null,
-    val category: String = "General"
-)
-
-private var cachedZioChannels: Map<String, ZioChannelInfo>? = null
-private var cachedZioChannelsByName: Map<String, ZioChannelInfo>? = null
-private var zioCacheFetchTime: Long = 0L
-
-internal fun fetchZioChannels(): Pair<Map<String, ZioChannelInfo>, Map<String, ZioChannelInfo>> {
-    val now = System.currentTimeMillis()
-    val existingById = cachedZioChannels
-    val existingByName = cachedZioChannelsByName
-    if (existingById != null && existingByName != null && (now - zioCacheFetchTime < 10 * 60 * 1000L)) {
-        return Pair(existingById, existingByName)
-    }
-
-    val byId = mutableMapOf<String, ZioChannelInfo>()
-    val byName = mutableMapOf<String, ZioChannelInfo>()
-
-    try {
-        val req = Request.Builder()
-            .url("https://raw.githubusercontent.com/sportlive18/sportlink-update/main/zio.m3u?t=$now")
-            .header("Cache-Control", "no-cache")
-            .build()
-        val entries = liveHttpClient.newCall(req).executeLines { lines ->
-            parseM3uEntries(lines, preferTvgName = true, resetDrmOnExtInf = true)
-        }
-        if (entries != null) {
-            for (entry in entries) {
-                val keysMap = mutableMapOf<String, String>()
-                entry.licenseKey?.split(",")?.forEach { pair ->
-                    val parts = pair.split(":")
-                    if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-                        keysMap[parts[0].trim()] = parts[1].trim()
-                    }
-                }
-                val info = ZioChannelInfo(
-                    id = entry.id,
-                    name = entry.name,
-                    url = entry.streamUrl,
-                    keysMap = keysMap,
-                    token = entry.hdneaToken,
-                    logo = entry.logo,
-                    category = entry.group
-                )
-                if (entry.id.isNotBlank()) byId[entry.id] = info
-                if (entry.name.isNotBlank()) {
-                    byName[entry.name.lowercase().replace(NON_ALNUM_REGEX, "")] = info
-                }
-            }
-            cachedZioChannels = byId
-            cachedZioChannelsByName = byName
-            zioCacheFetchTime = now
-        }
-    } catch (_: Exception) {
-    }
-
-    return Pair(cachedZioChannels ?: emptyMap(), cachedZioChannelsByName ?: emptyMap())
 }
 
 private var cachedManishChannels: List<ManishWorkerChannelItem>? = null
 private var cachedManishById: Map<String, ManishWorkerChannelItem>? = null
 private var cachedManishByName: Map<String, ManishWorkerChannelItem>? = null
 private var manishCacheFetchTime: Long = 0L
+private var manishLastFailTime: Long = 0L
 
 internal fun fetchManishWorkerChannels(): Triple<List<ManishWorkerChannelItem>, Map<String, ManishWorkerChannelItem>, Map<String, ManishWorkerChannelItem>> {
     val now = System.currentTimeMillis()
@@ -624,6 +633,9 @@ internal fun fetchManishWorkerChannels(): Triple<List<ManishWorkerChannelItem>, 
     val existingByName = cachedManishByName
     if (existingList != null && existingById != null && existingByName != null && (now - manishCacheFetchTime < 10 * 60 * 1000L)) {
         return Triple(existingList, existingById, existingByName)
+    }
+    if (existingList == null && (now - manishLastFailTime) < FALLBACK_FAILURE_COOLDOWN_MS) {
+        return Triple(emptyList(), emptyMap(), emptyMap())
     }
 
     try {
@@ -649,9 +661,12 @@ internal fun fetchManishWorkerChannels(): Triple<List<ManishWorkerChannelItem>, 
             cachedManishById = byId
             cachedManishByName = byName
             manishCacheFetchTime = now
+            manishLastFailTime = 0L
             return Triple(list, byId, byName)
         }
+        manishLastFailTime = now
     } catch (_: Exception) {
+        manishLastFailTime = now
     }
 
     return Triple(
@@ -733,22 +748,12 @@ internal fun getSonyChannelLogo(name: String): String {
 
 private fun fetchIndiaPlaylist(urls: List<String>, catName: String): List<UnifiedChannel> {
     for (u in urls) {
-        try {
-            val req = Request.Builder()
-                .url(u)
-                .header("Cache-Control", "no-cache, no-store, must-revalidate")
-                .header("Pragma", "no-cache")
-                .build()
-            val parsed = liveHttpClient.newCall(req).executeLines { lines ->
-                parseM3uPlaylist(lines, M3uParseMode.JIO).map {
-                    it.copy(category = catName, isJioTv = false)
-                }
+        val parsed = fetchLinesWithFallback(u, NO_CACHE_HEADERS) { lines ->
+            parseM3uPlaylist(lines, M3uParseMode.JIO).map {
+                it.copy(category = catName, isJioTv = false)
             }
-            if (!parsed.isNullOrEmpty()) return parsed
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
         }
+        if (!parsed.isNullOrEmpty()) return parsed
     }
     return emptyList()
 }
@@ -783,33 +788,32 @@ internal suspend fun fetchChannelsForCountry(
         "IN_GEO" -> {
             val jioDeferred = async {
                 try {
-                    val timestamp = System.currentTimeMillis()
                     val jioUrls = listOf(
-                        "https://master.ranasufyan5205007.workers.dev/jiotvplus.m3u?token=jiotvplus",
                         "https://master.ranasufyan5205007.workers.dev/jiotv.m3u?token=jiotv",
-                        "https://tghub.lindahicks827.workers.dev/",
-                        "https://still-haze-50d5.lindahicks827.workers.dev/playlist.m3u?t=$timestamp"
+                        "https://master.ranasufyan5205007.workers.dev/jiotvplus.m3u?token=jiotvplus"
                     )
-                    var parsedChannels = emptyList<UnifiedChannel>()
-                    for (jUrl in jioUrls) {
-                        try {
-                            val req = Request.Builder()
-                                .url(jUrl)
-                                .header("Cache-Control", "no-cache, no-store, must-revalidate")
-                                .header("Pragma", "no-cache")
-                                .build()
-                            val res = liveHttpClient.newCall(req).executeLines { lines ->
+                    val fetchedLists = jioUrls.map { jUrl ->
+                        async {
+                            fetchLinesWithFallback(jUrl, NO_CACHE_HEADERS) { lines ->
                                 parseM3uPlaylist(lines, M3uParseMode.JIO)
-                            }
-                            if (!res.isNullOrEmpty()) {
-                                parsedChannels = res
-                                break
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
+                            } ?: emptyList()
                         }
+                    }.flatMap { it.await() }
+
+                    val seenIds = HashSet<String>()
+                    val seenNames = HashSet<String>()
+                    val merged = ArrayList<UnifiedChannel>(fetchedLists.size)
+                    for (ch in fetchedLists) {
+                        val idKey = ch.id.trim().lowercase()
+                        val nameKey = ch.name.lowercase().replace(NON_ALNUM_REGEX, "")
+                        if ((idKey.isNotEmpty() && idKey in seenIds) || (nameKey.isNotEmpty() && nameKey in seenNames)) {
+                            continue
+                        }
+                        if (idKey.isNotEmpty()) seenIds.add(idKey)
+                        if (nameKey.isNotEmpty()) seenNames.add(nameKey)
+                        merged.add(ch)
                     }
+                    var parsedChannels: List<UnifiedChannel> = merged
 
                     if (parsedChannels.isEmpty()) {
                         try {
@@ -841,29 +845,6 @@ internal suspend fun fetchChannelsForCountry(
                         } catch (_: Exception) {
                         }
                     }
-                    if (parsedChannels.isEmpty()) {
-                        try {
-                            val (zioById, _) = fetchZioChannels()
-                            parsedChannels = zioById.values.mapNotNull { info ->
-                                if (info.url.isBlank()) return@mapNotNull null
-                                val joinedKeys = info.keysMap.entries.joinToString(",") { "${it.key}:${it.value}" }
-                                UnifiedChannel(
-                                    id = info.id,
-                                    name = info.name,
-                                    logo = info.logo,
-                                    category = info.category.ifBlank { "General" },
-                                    streamUrl = info.url,
-                                    isJioTv = true,
-                                    directKeyId = joinedKeys.takeIf { it.isNotBlank() },
-                                    directCookie = info.token,
-                                    isDirectWorker = true
-                                )
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                        }
-                    }
                     parsedChannels
                 } catch (e: CancellationException) {
                     throw e
@@ -882,24 +863,14 @@ internal suspend fun fetchChannelsForCountry(
                     )
                     var fcList = emptyList<UnifiedChannel>()
                     for (fcUrl in fcUrls) {
-                        try {
-                            val fcReq = Request.Builder()
-                                .url(fcUrl)
-                                .header("Cache-Control", "no-cache, no-store, must-revalidate")
-                                .header("Pragma", "no-cache")
-                                .build()
-                            val parsed = liveHttpClient.newCall(fcReq).executeLines { lines ->
-                                parseM3uPlaylist(lines, M3uParseMode.STANDARD)
-                                    .filter(::isLiveEventChannel)
-                                    .map { it.copy(category = "Fancode", isJioTv = false) }
-                            }
-                            if (!parsed.isNullOrEmpty()) {
-                                fcList = parsed
-                                break
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
+                        val parsed = fetchLinesWithFallback(fcUrl, NO_CACHE_HEADERS) { lines ->
+                            parseM3uPlaylist(lines, M3uParseMode.STANDARD)
+                                .filter(::isLiveEventChannel)
+                                .map { it.copy(category = "Fancode", isJioTv = false) }
+                        }
+                        if (!parsed.isNullOrEmpty()) {
+                            fcList = parsed
+                            break
                         }
                     }
                     fcList
@@ -915,12 +886,7 @@ internal suspend fun fetchChannelsForCountry(
                     val timestamp = System.currentTimeMillis()
                     val sonyUrl =
                         "https://raw.githubusercontent.com/sportlive18/Sonyliv-Playlist-Autoupdate/main/sony.m3u?t=$timestamp"
-                    val sonyReq = Request.Builder()
-                        .url(sonyUrl)
-                        .header("Cache-Control", "no-cache, no-store, must-revalidate")
-                        .header("Pragma", "no-cache")
-                        .build()
-                    liveHttpClient.newCall(sonyReq).executeLines { lines ->
+                    fetchLinesWithFallback(sonyUrl, NO_CACHE_HEADERS) { lines ->
                         parseM3uPlaylist(lines, M3uParseMode.STANDARD).map { ch ->
                             val mappedLogo = ch.logo?.takeIf { it.isNotBlank() } ?: getSonyChannelLogo(ch.name)
                             ch.copy(category = "Sony LIV", logo = mappedLogo, isJioTv = false)
@@ -938,12 +904,7 @@ internal suspend fun fetchChannelsForCountry(
                     val timestamp = System.currentTimeMillis()
                     val sunUrl =
                         "https://raw.githubusercontent.com/alexandermail371/cricfytv/refs/heads/main/sunxt.m3u?t=$timestamp"
-                    val sunReq = Request.Builder()
-                        .url(sunUrl)
-                        .header("Cache-Control", "no-cache, no-store, must-revalidate")
-                        .header("Pragma", "no-cache")
-                        .build()
-                    liveHttpClient.newCall(sunReq).executeLines { lines ->
+                    fetchLinesWithFallback(sunUrl, NO_CACHE_HEADERS) { lines ->
                         parseM3uPlaylist(lines, M3uParseMode.JIO).map {
                             it.copy(category = "SunXT", isJioTv = false)
                         }
@@ -1028,16 +989,10 @@ internal suspend fun fetchChannelsForCountry(
                     "https://raw.githubusercontent.com/dhasap/dhanytv/main/dhanytv.m3u"
                 )
                 for (u in urls) {
-                    try {
-                        val req = Request.Builder().url(u).header("User-Agent", "Mozilla/5.0").build()
-                        val parsed = liveHttpClient.newCall(req).executeLines { lines ->
-                            parseM3uPlaylist(lines, M3uParseMode.ANYFILM)
-                        }
-                        if (!parsed.isNullOrEmpty()) return@async parsed
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
+                    val parsed = fetchLinesWithFallback(u, mapOf("User-Agent" to "Mozilla/5.0")) { lines ->
+                        parseM3uPlaylist(lines, M3uParseMode.ANYFILM)
                     }
+                    if (!parsed.isNullOrEmpty()) return@async parsed
                 }
                 emptyList<UnifiedChannel>()
             }

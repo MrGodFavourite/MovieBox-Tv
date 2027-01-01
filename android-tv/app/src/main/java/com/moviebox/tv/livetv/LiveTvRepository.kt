@@ -268,7 +268,7 @@ internal data class CachedChannelsResult(
 )
 
 private fun getChannelsCacheFile(context: Context, countryCode: String): File =
-    File(context.cacheDir, "channels_cache_v2_${countryCode.lowercase()}.json")
+    File(context.cacheDir, "channels_cache_v3_${countryCode.lowercase()}.json")
 
 /**
  * Checks in-memory cache first, then disk cache, enforcing the 6-hour expiration window.
@@ -550,7 +550,7 @@ internal fun parseM3uPlaylist(lines: Sequence<String>, mode: M3uParseMode): List
             }
         }
     }
-    return channels.distinctBy { it.id to it.name }
+    return channels
 }
 
 internal fun invalidateDynamicJioCookie() {
@@ -784,20 +784,7 @@ internal suspend fun fetchChannelsForCountry(
                         }
                     }.flatMap { it.await() }
 
-                    val seenIds = HashSet<String>()
-                    val seenNames = HashSet<String>()
-                    val merged = ArrayList<UnifiedChannel>(fetchedLists.size)
-                    for (ch in fetchedLists) {
-                        val idKey = ch.id.trim().lowercase()
-                        val nameKey = ch.name.lowercase().replace(NON_ALNUM_REGEX, "")
-                        if ((idKey.isNotEmpty() && idKey in seenIds) || (nameKey.isNotEmpty() && nameKey in seenNames)) {
-                            continue
-                        }
-                        if (idKey.isNotEmpty()) seenIds.add(idKey)
-                        if (nameKey.isNotEmpty()) seenNames.add(nameKey)
-                        merged.add(ch)
-                    }
-                    var parsedChannels: List<UnifiedChannel> = merged
+                    var parsedChannels: List<UnifiedChannel> = fetchedLists
 
                     if (parsedChannels.isEmpty()) {
                         try {
@@ -908,7 +895,6 @@ internal suspend fun fetchChannelsForCountry(
                 )
                 parts.flatMap { it.await() }
                     .filter(::isLiveEventChannel)
-                    .distinctBy { it.name.lowercase() to it.streamUrl }
             }
 
             val dishtvDeferred = async {
@@ -927,7 +913,7 @@ internal suspend fun fetchChannelsForCountry(
                     "Waves"
                 )
                 val d = fetchIndiaPlaylist(listOf("https://playlists-by-playztv.pages.dev/dangalp.m3u"), "Waves")
-                (w + d).distinctBy { it.name.lowercase() to it.streamUrl }
+                w + d
             }
 
             val lgtvDeferred = async {
@@ -991,14 +977,14 @@ internal suspend fun fetchChannelsForCountry(
                 vizioDeferred.await() +
                 fireTvDeferred.await() +
                 tdtDeferred.await()
-            combined.distinctBy { it.name.lowercase() to it.streamUrl }
+            combined
         }
         else -> {
             val countryParam = selectedCountryCode.lowercase()
             val url = "https://iptv-org.github.io/iptv/countries/$countryParam.m3u"
             val req = Request.Builder().url(url).build()
             val parsed = liveHttpClient.newCall(req).executeLines { lines ->
-                parseM3uPlaylist(lines, M3uParseMode.STANDARD).distinctBy { it.id to it.name }
+                parseM3uPlaylist(lines, M3uParseMode.STANDARD)
             } ?: throw Exception("No playlist available for $selectedCountryName")
             parsed
         }

@@ -11,7 +11,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * MovieBox API client with real visitor-login auth, host pools, 60s cooldowns,
- * 403 region fallback (US -> SG -> GB), LinkProfile rotation, and BD throttle retry.
+ * x-user token absorption, JSON body 401/403 handling, 403 region fallback (US -> SG -> GB),
+ * LinkProfile rotation, and BD throttle retry.
  */
 class MovieBoxClient {
     companion object {
@@ -39,13 +40,17 @@ class MovieBoxClient {
     }
 
     private val httpClient = NetworkModule.noRedirectClient.newBuilder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     @Volatile
     var extendedCompat: Boolean = false
+
+    @Volatile
+    var lastError: String? = null
+        private set
 
     @Volatile
     private var clientInfo: String = MovieBoxCrypto.defaultClientInfoJson()
@@ -73,6 +78,28 @@ class MovieBoxClient {
         hostCooldowns[host] = System.currentTimeMillis() + HOST_COOLDOWN_MS
     }
 
+    private fun absorbXUser(xUserHeader: String?, useTvPool: Boolean) {
+        if (xUserHeader.isNullOrBlank()) return
+        val json = runCatching { JSONObject(xUserHeader.trim()) }.getOrNull() ?: return
+        val tok = json.optString("token", "").trim()
+        if (tok.isEmpty()) return
+        if (useTvPool) {
+            if (tvToken != tok) tvToken = tok
+        } else {
+            if (mobileToken != tok) mobileToken = tok
+        }
+    }
+
+    private fun extractApiCode(json: JSONObject?): Int {
+        if (json == null || !json.has("code")) return 0
+        val raw = json.opt("code") ?: return 0
+        return when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull() ?: 0
+            else -> 0
+        }
+    }
+
     private fun ensureToken(useTvPool: Boolean): String? {
         val existing = if (useTvPool) tvToken else mobileToken
         if (!existing.isNullOrBlank()) return existing
@@ -87,6 +114,7 @@ class MovieBoxClient {
             val resp = requestRaw("POST", path, "{}", useTvPool, authToken = null)
             val data = unwrapData(resp)
             val tok = data?.optString("token", "")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: (if (useTvPool) tvToken else mobileToken)
             if (tok != null) {
                 if (useTvPool) tvToken = tok else mobileToken = tok
             }
@@ -121,7 +149,7 @@ class MovieBoxClient {
         val isLegacyList = pathAndQuery.contains("/resource?")
         val isResPos = pathAndQuery.contains("/resource-position")
 
-        var baseOptions = MovieBoxCrypto.SignedHeaderOptions(
+        val baseOptions = MovieBoxCrypto.SignedHeaderOptions(
             forwardedFor = MovieBoxCrypto.spoofedIpForRegion(MovieBoxCrypto.DEFAULT_REGION, hostOctet),
             carrierOverride = if (isResPos) MovieBoxCrypto.DIRECT_FILE_CARRIER else null,
             versionCodeOverride = if (isLegacyList) MovieBoxCrypto.LEGACY_LIST_VERSION_CODE else null,
@@ -135,40 +163,49 @@ class MovieBoxClient {
 
         for (host in hosts) {
             val url = "$host$pathAndQuery"
-            val result = executeOnce(method, url, body, baseOptions, authToken)
+            val result = executeOnce(method, url, body, baseOptions, authToken, useTvPool)
             if (result == null) {
                 markHostFailed(host)
                 continue
             }
             val (code, json) = result
+            val apiCode = extractApiCode(json)
 
-            if (code == 401 && authToken != null) {
+            if ((code == 401 || apiCode == 401) && authToken != null) {
                 if (useTvPool) tvToken = null else mobileToken = null
                 val fresh = ensureToken(useTvPool)
-                val retry = executeOnce(method, url, body, baseOptions, fresh)
-                if (retry != null && retry.first in 200..299 && retry.second != null) {
+                val retry = executeOnce(method, url, body, baseOptions, fresh, useTvPool)
+                if (retry != null && retry.first in 200..299 && retry.second != null &&
+                    extractApiCode(retry.second) != 401 && extractApiCode(retry.second) != 403
+                ) {
+                    activeHostIdx.set(pool.indexOf(host).coerceAtLeast(0))
                     return retry.second
                 }
+                lastError = "HTTP $code / API $apiCode on $host"
             }
 
-            if (code == 403) {
+            if (code == 403 || apiCode == 403) {
                 for (region in FALLBACK_REGIONS) {
                     val regOpt = baseOptions.copy(
                         forwardedFor = MovieBoxCrypto.spoofedIpForRegion(region, hostOctet),
                         region = region,
                         sendRegionHeader = true
                     )
-                    val regRes = executeOnce(method, url, body, regOpt, authToken)
-                    if (regRes != null && regRes.first in 200..299 && regRes.second != null) {
+                    val regRes = executeOnce(method, url, body, regOpt, authToken, useTvPool)
+                    if (regRes != null && regRes.first in 200..299 && regRes.second != null &&
+                        extractApiCode(regRes.second) != 403 && extractApiCode(regRes.second) != 401
+                    ) {
                         activeHostIdx.set(pool.indexOf(host).coerceAtLeast(0))
                         return regRes.second
                     }
                 }
+                lastError = "HTTP $code / API $apiCode (region blocked) on $host"
                 markHostFailed(host)
                 continue
             }
 
             if (code in RETRY_STATUSES || code !in 200..299 || json == null) {
+                lastError = "HTTP $code on $host"
                 markHostFailed(host)
                 continue
             }
@@ -178,7 +215,7 @@ class MovieBoxClient {
             if (isPlayInfo && hasDeprecationTrap(data) && !rotatedOnce) {
                 rotatedOnce = true
                 clientInfo = MovieBoxCrypto.replaceClientInfoDeviceId(clientInfo, MovieBoxCrypto.randomDeviceId())
-                val retry = executeOnce(method, url, body, baseOptions, authToken)
+                val retry = executeOnce(method, url, body, baseOptions, authToken, useTvPool)
                 if (retry != null && retry.first in 200..299 && retry.second != null) {
                     activeHostIdx.set(pool.indexOf(host).coerceAtLeast(0))
                     return retry.second
@@ -198,7 +235,7 @@ class MovieBoxClient {
                         viewerAddress = profile.viewerAddress(hostOctet),
                         withholdCarrier = true
                     )
-                    val pRes = executeOnce(method, url, body, pOpt, authToken)
+                    val pRes = executeOnce(method, url, body, pOpt, authToken, useTvPool)
                     val pJson = pRes?.second
                     if (pRes != null && pRes.first in 200..299 && pJson != null && !hasWithheldLinks(unwrapData(pJson) ?: pJson)) {
                         activeHostIdx.set(pool.indexOf(host).coerceAtLeast(0))
@@ -211,7 +248,7 @@ class MovieBoxClient {
 
             if (isPlayInfo && data.optInt("cdnThrottleLevel", 0) > 0) {
                 val bdOpt = baseOptions.copy(forwardedFor = bdRetryIp, region = "BD", sendRegionHeader = true)
-                val bdRes = executeOnce(method, url, body, bdOpt, authToken)
+                val bdRes = executeOnce(method, url, body, bdOpt, authToken, useTvPool)
                 if (bdRes != null && bdRes.first in 200..299 && bdRes.second != null) {
                     activeHostIdx.set(pool.indexOf(host).coerceAtLeast(0))
                     return bdRes.second
@@ -231,7 +268,8 @@ class MovieBoxClient {
         url: String,
         body: String?,
         options: MovieBoxCrypto.SignedHeaderOptions,
-        authToken: String?
+        authToken: String?,
+        useTvPool: Boolean
     ): Pair<Int, JSONObject?>? {
         return try {
             val headers = MovieBoxCrypto.buildSignedHeaders(
@@ -253,11 +291,13 @@ class MovieBoxClient {
                 reqBuilder.get()
             }
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                absorbXUser(resp.header("x-user"), useTvPool)
                 val text = resp.body?.string().orEmpty().trim()
                 val json = if (text.startsWith("{")) runCatching { JSONObject(text) }.getOrNull() else null
                 resp.code to json
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "${e.javaClass.simpleName}: ${e.message ?: "network error"}"
             null
         }
     }
@@ -268,16 +308,20 @@ class MovieBoxClient {
     }
 
     fun hasWithheldLinks(data: JSONObject): Boolean {
-        val streams = data.optJSONArray("streams") ?: return false
+        if (data.has("hasResource") && !data.optBoolean("hasResource", true)) return true
+        val streams = data.optJSONArray("streams") ?: return true
         if (streams.length() == 0) return true
         for (i in 0 until streams.length()) {
             val s = streams.optJSONObject(i) ?: continue
-            if (s.optString("url", "").startsWith("http")) return false
+            if (s.optString("url", "").startsWith("http") || s.optString("signCookie", "").isNotBlank()) {
+                return false
+            }
         }
         return true
     }
 
     fun runSelfTest(): Pair<Boolean, String> {
+        lastError = null
         val sb = StringBuilder()
         val token = ensureToken(false)
         sb.appendLine("Visitor Login: ${if (!token.isNullOrBlank()) "PASS" else "FAIL"}")
@@ -293,6 +337,9 @@ class MovieBoxClient {
         val searchOk = unwrapData(search) != null
         sb.appendLine("Search API: ${if (searchOk) "PASS" else "FAIL"}")
         val passed = !token.isNullOrBlank() && homeOk && searchOk
+        if (!passed && !lastError.isNullOrBlank()) {
+            sb.appendLine("Last Error: $lastError")
+        }
         return passed to sb.toString().trim()
     }
 }

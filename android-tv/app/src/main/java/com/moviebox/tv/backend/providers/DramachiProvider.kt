@@ -13,9 +13,12 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Dramachi provider matching `main`'s `dramachi/models.rs` and `dramachi/client.rs`:
+ * - Homepage: merges parallel searches for ["love", "the", "my"], sorted newest first
  * - Search: `https://api.nodeobjects.com/?interface=search&q=...&filter=all&page=...`
  * - Details: `https://api.nodeobjects.com/?interface=title_v2&id=...` -> `{ album: [...], seasons: { key: { season_name, versions: [...] } } }`
  * - Episodes: `https://api.nodeobjects.com/?interface=eplist&season=...&id=...`
@@ -28,7 +31,7 @@ class DramachiProvider : BackendProvider {
     companion object {
         private const val API_BASE = "https://api.nodeobjects.com/"
         private const val THUMB_BASE = "https://static.nodeobjects.com/thumbnail/"
-        private val HOME_QUERIES = listOf("a", "love", "king")
+        private val HOME_QUERIES = listOf("love", "the", "my")
         private val EP_NUM_REGEX = Regex("""(?i)(?:\bEP?|\bEpisode)\s*0*(\d{1,3})\b""")
         private val LEADING_NUM_REGEX = Regex("""(\d+)""")
     }
@@ -51,13 +54,24 @@ class DramachiProvider : BackendProvider {
     }
 
     override fun homepage(tabId: String, page: Int): List<ProviderCatalogItem> {
-        val out = mutableListOf<ProviderCatalogItem>()
+        val safePage = page.coerceAtLeast(1)
+        val pool = Executors.newFixedThreadPool(HOME_QUERIES.size)
+        val merged = mutableListOf<ProviderCatalogItem>()
         val seen = HashSet<String>()
-        val q = HOME_QUERIES[(page - 1).coerceAtLeast(0) % HOME_QUERIES.size]
-        for (item in search(q, page)) {
-            if (seen.add(item.id)) out.add(item)
+        try {
+            val futures = HOME_QUERIES.map { q ->
+                pool.submit<List<ProviderCatalogItem>> { search(q, safePage) }
+            }
+            for (f in futures) {
+                val items = runCatching { f.get(15, TimeUnit.SECONDS) }.getOrDefault(emptyList())
+                for (item in items) {
+                    if (seen.add(item.id)) merged.add(item)
+                }
+            }
+        } finally {
+            pool.shutdownNow()
         }
-        return out
+        return merged.sortedByDescending { it.year }
     }
 
     override fun search(query: String, page: Int): List<ProviderCatalogItem> {
@@ -143,7 +157,7 @@ class DramachiProvider : BackendProvider {
                         val rip = v.optString("rip", "").trim()
                         val vName = v.optString("version_name", v.optString("name", rip)).trim()
                         if (rip.isNotEmpty()) {
-                            dubs.add(ProviderDub("$seasonName · $vName", "$baseId::$rip"))
+                            dubs.add(ProviderDub("S$seNum · $seasonName · $vName", "$baseId::$rip"))
                             if (epNums.isEmpty()) {
                                 val eps = fetchEpisodes(baseId, rip)
                                 eps.forEachIndexed { idx, ep ->
@@ -195,7 +209,16 @@ class DramachiProvider : BackendProvider {
         val candidateRips = if (explicitRip.isNotEmpty()) {
             listOf(explicitRip)
         } else {
-            details.dubs.map { it.subjectId.substringAfter("::", "") }.filter { it.isNotEmpty() }.distinct().take(4)
+            val seasonMatched = if (details.series && season > 0) {
+                details.dubs.filter { d ->
+                    d.label.startsWith("S$season ", ignoreCase = true) ||
+                        LEADING_NUM_REGEX.find(d.label)?.groupValues?.get(1)?.toIntOrNull() == season
+                }
+            } else {
+                details.dubs
+            }
+            val chosen = seasonMatched.ifEmpty { details.dubs }
+            chosen.map { it.subjectId.substringAfter("::", "") }.filter { it.isNotEmpty() }.distinct().take(4)
         }
         if (candidateRips.isEmpty()) return emptyList<ProviderStream>() to emptyList()
 

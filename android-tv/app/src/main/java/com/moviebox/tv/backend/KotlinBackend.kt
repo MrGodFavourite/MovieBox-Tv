@@ -108,7 +108,7 @@ object KotlinBackend {
         "anifam" -> cfg.anifamEnabled
         "bdix_circleftp" -> cfg.bdixCircleFtpEnabled
         "bdix_dhakaflix" -> cfg.bdixDhakaFlixEnabled
-        "addons" -> cfg.addonsEnabled
+        "addons" -> cfg.addonsEnabled || store.loadAddons().any { it.enabled }
         else -> true
     }
 

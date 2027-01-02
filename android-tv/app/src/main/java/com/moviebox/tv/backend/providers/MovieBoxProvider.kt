@@ -20,7 +20,7 @@ import java.net.URLEncoder
  * - Home: `/wefeed-mobile-bff/tab-operating?page={page}&tabId={tabId}&version=`
  * - Search: POST `/wefeed-mobile-bff/subject-api/search/v2`
  * - Details: `/wefeed-mobile-bff/subject-api/get?subjectId={id}` + `season-info`
- * - Streams: `play-info/v2`, `resource/v2`, H5 `/wefeed-h5api-bff/subject/play`, TV BFF `play-info/v2`
+ * - Streams: `play-info/v2`, `resource/v2`, `resource-position/v2` (v1 fallback), H5 `/wefeed-h5api-bff/subject/play`, TV BFF `play-info/v2`
  * - Subtitles: `get-stream-captions` / `get-ext-captions` / inline captions
  */
 class MovieBoxProvider(
@@ -35,6 +35,26 @@ class MovieBoxProvider(
     }
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    private fun decodeBase64(input: String, urlSafe: Boolean): ByteArray? {
+        val cleaned = input.trim()
+        if (cleaned.isEmpty()) return null
+        return try {
+            val flags = if (urlSafe) {
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
+            } else {
+                android.util.Base64.DEFAULT
+            }
+            android.util.Base64.decode(cleaned, flags)
+        } catch (_: Throwable) {
+            runCatching {
+                val pad = (4 - cleaned.length % 4) % 4
+                val padded = cleaned + "=".repeat(pad)
+                if (urlSafe) java.util.Base64.getUrlDecoder().decode(padded)
+                else java.util.Base64.getDecoder().decode(padded)
+            }.getOrNull()
+        }
+    }
 
     private fun parseSubject(o: JSONObject): ProviderCatalogItem? {
         val sid = o.optString("subjectId", o.optString("id", "")).trim()
@@ -58,7 +78,16 @@ class MovieBoxProvider(
     }
 
     override fun homepage(tabId: String, page: Int): List<ProviderCatalogItem> {
-        val safeTab = tabId.trim().ifEmpty { "2" }
+        val trimmedTab = tabId.trim()
+        val safeTab = if (
+            trimmedTab.isEmpty() ||
+            trimmedTab.startsWith("preset:", ignoreCase = true) ||
+            trimmedTab.startsWith("addon:", ignoreCase = true)
+        ) {
+            "2"
+        } else {
+            trimmedTab
+        }
         val raw = client.get("/wefeed-mobile-bff/tab-operating?page=${page.coerceAtLeast(1)}&tabId=${enc(safeTab)}&version=")
         val data = client.unwrapData(raw) ?: return emptyList()
         val groups = data.optJSONArray("items") ?: return emptyList()
@@ -185,6 +214,14 @@ class MovieBoxProvider(
         )
     }
 
+    private data class ParsedPlayResult(
+        val streams: List<ProviderStream>,
+        val subs: List<ProviderSubtitle>,
+        val streamIds: List<String>,
+        val resourceIds: List<String>,
+        val missingResources: List<Pair<String, String>>
+    )
+
     override fun streams(
         details: ProviderDetails,
         season: Int,
@@ -196,6 +233,9 @@ class MovieBoxProvider(
 
         val allStreams = mutableListOf<ProviderStream>()
         val allSubs = mutableListOf<ProviderSubtitle>()
+        val streamIds = LinkedHashSet<String>()
+        val resourceIds = LinkedHashSet<String>()
+        val missingResources = mutableListOf<Pair<String, String>>()
 
         // 1. Primary mobile play-info/v2
         val playPath = if (se == 0 && ep == 0) {
@@ -205,9 +245,11 @@ class MovieBoxProvider(
         }
         client.get(playPath)?.let { raw ->
             val data = client.unwrapData(raw) ?: raw
-            val (st, subs) = parsePlayInfo(data, "MovieBox")
-            allStreams.addAll(st)
-            allSubs.addAll(subs)
+            val parsed = parsePlayInfo(data, "MovieBox")
+            allStreams.addAll(parsed.streams)
+            allSubs.addAll(parsed.subs)
+            streamIds.addAll(parsed.streamIds)
+            resourceIds.addAll(parsed.resourceIds)
         }
 
         // 2. Mobile resource/v2 direct files
@@ -218,9 +260,21 @@ class MovieBoxProvider(
         }
         client.get(resPath)?.let { raw ->
             val data = client.unwrapData(raw) ?: raw
-            val (st, subs) = parsePlayInfo(data, "MovieBox Direct")
-            allStreams.addAll(st)
-            allSubs.addAll(subs)
+            val parsed = parsePlayInfo(data, "MovieBox Direct")
+            allStreams.addAll(parsed.streams)
+            allSubs.addAll(parsed.subs)
+            streamIds.addAll(parsed.streamIds)
+            resourceIds.addAll(parsed.resourceIds)
+            missingResources.addAll(parsed.missingResources)
+        }
+
+        // 2b. Recover missing/withheld direct resource URLs via resource-position/v2 (with v1 fallback)
+        if (missingResources.isNotEmpty()) {
+            for ((resId, failUrl) in missingResources.distinctBy { it.first }.take(3)) {
+                val recovered = fetchResourcePosition(sid, resId, failUrl)
+                allStreams.addAll(recovered.streams)
+                allSubs.addAll(recovered.subs)
+            }
         }
 
         // 3. Fallback: H5 Web API (/wefeed-h5api-bff/subject/play) & TV BFF
@@ -233,9 +287,31 @@ class MovieBoxProvider(
             val tvPath = "/wefeed-tv-bff/subject/play-info/v2?subjectId=${enc(sid)}&se=$se&ep=$ep&vipLevel=1&isVip=true"
             client.get(tvPath, useTvPool = true)?.let { raw ->
                 val data = client.unwrapData(raw) ?: raw
-                val (st, subs) = parsePlayInfo(data, "MovieBox TV")
-                allStreams.addAll(st)
-                allSubs.addAll(subs)
+                val parsed = parsePlayInfo(data, "MovieBox TV")
+                allStreams.addAll(parsed.streams)
+                allSubs.addAll(parsed.subs)
+                streamIds.addAll(parsed.streamIds)
+                resourceIds.addAll(parsed.resourceIds)
+            }
+        }
+
+        // 4. Separate caption endpoints when inline captions were absent
+        if (allSubs.isEmpty()) {
+            streamIds.firstOrNull()?.let { stId ->
+                client.get("/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=${enc(sid)}&streamId=${enc(stId)}")
+                    ?.let { raw ->
+                        val data = client.unwrapData(raw) ?: raw
+                        allSubs.addAll(extractCaptionsFromData(data))
+                    }
+            }
+        }
+        if (allSubs.isEmpty()) {
+            resourceIds.firstOrNull()?.let { resId ->
+                client.get("/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=${enc(sid)}&resourceId=${enc(resId)}")
+                    ?.let { raw ->
+                        val data = client.unwrapData(raw) ?: raw
+                        allSubs.addAll(extractCaptionsFromData(data))
+                    }
             }
         }
 
@@ -249,6 +325,22 @@ class MovieBoxProvider(
             )
         val dedupSubs = allSubs.distinctBy { it.url }
         return deduped to dedupSubs
+    }
+
+    private fun fetchResourcePosition(subjectId: String, resourceId: String, failedUrl: String): ParsedPlayResult {
+        val query = "subjectId=${enc(subjectId)}&resourceId=${enc(resourceId)}&failUrl=${enc(failedUrl)}&failCode=404&resourceNum=0&isVip=true"
+        val v2Raw = client.get("/wefeed-mobile-bff/subject-api/resource-position/v2?$query")
+        val v2Data = client.unwrapData(v2Raw)
+        if (v2Data != null) {
+            val parsed = parsePlayInfo(v2Data, "MovieBox Direct")
+            if (parsed.streams.isNotEmpty()) return parsed
+        }
+        val v1Raw = client.get("/wefeed-mobile-bff/subject-api/resource-position?$query")
+        val v1Data = client.unwrapData(v1Raw)
+        if (v1Data != null) {
+            return parsePlayInfo(v1Data, "MovieBox Direct")
+        }
+        return ParsedPlayResult(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
     }
 
     private fun fetchH5Streams(subjectId: String, se: Int, ep: Int): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
@@ -266,7 +358,8 @@ class MovieBoxProvider(
                     val body = resp.body?.string().orEmpty().trim()
                     if (!body.startsWith("{")) return@use null
                     val data = client.unwrapData(JSONObject(body)) ?: return@use null
-                    parsePlayInfo(data, "MovieBox H5")
+                    val p = parsePlayInfo(data, "MovieBox H5")
+                    p.streams to p.subs
                 }
             }.getOrNull()
             if (parsed != null && parsed.first.isNotEmpty()) return parsed
@@ -286,17 +379,13 @@ class MovieBoxProvider(
         val edgeMatch = Regex("""urlprefix=([^;&\s]+)""").find(signCookie)
         if (edgeMatch != null) {
             val raw = runCatching { URLDecoder.decode(edgeMatch.groupValues[1], "UTF-8") }.getOrDefault(edgeMatch.groupValues[1])
-            val decoded = runCatching {
-                String(android.util.Base64.decode(raw, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP))
-            }.getOrElse { raw }
+            val decoded = decodeBase64(raw, urlSafe = true)?.let { String(it, Charsets.UTF_8) } ?: raw
             if (decoded.startsWith("http")) return "${decoded.trimEnd('/')}/index.mpd"
         }
         val cfMatch = Regex("""CloudFront-Policy=([^;&\s]+)""").find(signCookie)
         if (cfMatch != null) {
             val raw = cfMatch.groupValues[1].replace('-', '+').replace('_', '=').replace('~', '/')
-            val decoded = runCatching {
-                String(android.util.Base64.decode(raw, android.util.Base64.DEFAULT))
-            }.getOrNull()
+            val decoded = decodeBase64(raw, urlSafe = false)?.let { String(it, Charsets.UTF_8) }
             if (decoded != null) {
                 val resMatch = Regex(""""Resource"\s*:\s*"(https?://[^"]+)"""").find(decoded)
                 if (resMatch != null) {
@@ -308,23 +397,35 @@ class MovieBoxProvider(
         return null
     }
 
-    private fun parsePlayInfo(data: JSONObject, sourceLabel: String): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
-        val streams = mutableListOf<ProviderStream>()
+    private fun extractCaptionsFromData(data: JSONObject): List<ProviderSubtitle> {
         val subs = mutableListOf<ProviderSubtitle>()
-
-        fun collectCaptions(arr: JSONArray?) {
+        fun collect(arr: JSONArray?) {
             if (arr == null) return
             for (i in 0 until arr.length()) {
                 val c = arr.optJSONObject(i) ?: continue
                 val url = c.optString("url", "").trim()
                 if (!url.startsWith("http")) continue
+                if (url.contains("aa348f2541d13ffe")) continue
+                val size = c.optString("size", "0").toLongOrNull() ?: c.optLong("size", 0L)
+                if (size in 1L..50L) continue
                 val name = c.optString("lanName", c.optString("lan", "Subtitle")).trim()
+                if (name.equals("in", ignoreCase = true) && size in 1L..100L) continue
                 subs.add(ProviderSubtitle(name.ifEmpty { "Subtitle" }, url))
             }
         }
+        collect(data.optJSONArray("extCaptions"))
+        collect(data.optJSONArray("subTitleList"))
+        collect(data.optJSONArray("captions"))
+        collect(data.optJSONArray("subtitles"))
+        return subs
+    }
 
-        collectCaptions(data.optJSONArray("captions"))
-        collectCaptions(data.optJSONArray("subtitles"))
+    private fun parsePlayInfo(data: JSONObject, sourceLabel: String): ParsedPlayResult {
+        val streams = mutableListOf<ProviderStream>()
+        val subs = extractCaptionsFromData(data).toMutableList()
+        val streamIds = mutableListOf<String>()
+        val resourceIds = mutableListOf<String>()
+        val missingResources = mutableListOf<Pair<String, String>>()
 
         val arrays = listOfNotNull(
             data.optJSONArray("streams"),
@@ -334,16 +435,33 @@ class MovieBoxProvider(
         for (arr in arrays) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val itemId = o.optString("id", "").trim()
+                val streamId = o.optString("streamId", "").trim()
+                val resourceId = o.optString("resourceId", "").trim()
+                if (streamId.isNotEmpty()) streamIds.add(streamId)
+                else if (itemId.isNotEmpty() && sourceLabel != "MovieBox Direct") streamIds.add(itemId)
+                if (resourceId.isNotEmpty()) resourceIds.add(resourceId)
+                else if (itemId.isNotEmpty() && sourceLabel == "MovieBox Direct") resourceIds.add(itemId)
+
                 val signCookie = o.optString("signCookie", "")
                 var url = o.optString("url", "").trim()
+                if (url.isEmpty()) {
+                    url = o.optString("resourceLink", "").trim()
+                }
                 if (url.isEmpty() && signCookie.isNotBlank()) {
                     url = parseDashFromSignCookie(signCookie).orEmpty()
                 }
-                if (!url.startsWith("http")) continue
 
                 val dur = o.optInt("duration", 0)
                 val size = o.optString("size", "0").toLongOrNull() ?: o.optLong("size", 0L)
-                if (isTrapOrPreview(url, dur, size)) continue
+                val isBadUrl = !url.startsWith("http") || isTrapOrPreview(url, dur, size)
+                if (isBadUrl) {
+                    val rid = resourceId.ifEmpty { if (sourceLabel == "MovieBox Direct") itemId else "" }
+                    if (rid.isNotEmpty()) {
+                        missingResources.add(rid to url)
+                    }
+                    continue
+                }
 
                 val resStr = o.optString("resolutions", o.optString("resolution", "0"))
                 val resNum = Regex("""(\d{3,4})""").find(resStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -376,7 +494,7 @@ class MovieBoxProvider(
                 )
             }
         }
-        return streams to subs
+        return ParsedPlayResult(streams, subs, streamIds, resourceIds, missingResources)
     }
 
     private fun detailsLabel(b: com.moviebox.tv.backend.ParsedBadges): String =

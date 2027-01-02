@@ -1,18 +1,24 @@
 package com.moviebox.tv.backend
 
+import android.util.Base64
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Minimal localhost HTTP relay proxy started only when handing header-protected
- * streams to external video players (mpv, mpvNova, MX Player, VLC).
+ * Localhost HTTP relay proxy for header-protected streams (AniFam HLS, MovieBox DASH/MP4, etc.).
+ * Rewrites HLS (.m3u8) and DASH (.mpd) manifests so variant playlists, keys, and media segments
+ * all route through the proxy with the required upstream headers intact.
  */
 class LocalRelayProxy {
     @Volatile
@@ -22,17 +28,30 @@ class LocalRelayProxy {
     private val running = AtomicBoolean(false)
 
     @Volatile
+    private var listenPort: Int = 0
+    @Volatile
     private var targetUrl: String = ""
     @Volatile
+    private var targetHost: String = ""
+    @Volatile
     private var targetHeaders: List<Pair<String, String>> = emptyList()
+
+    companion object {
+        private val HLS_URI_ATTR_RE = Regex("""URI="([^"]+)"""")
+        private val MPD_BASE_URL_RE = Regex("""<BaseURL([^>]*)>([^<]+)</BaseURL>""", RegexOption.IGNORE_CASE)
+        private val MPD_OPEN_TAG_RE = Regex("""<MPD\b[^>]*>""", RegexOption.IGNORE_CASE)
+        private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+    }
 
     fun start(url: String, headers: List<Pair<String, String>>): String? {
         stop()
         targetUrl = url
+        targetHost = url.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
         targetHeaders = headers
         return runCatching {
-            val ss = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+            val ss = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
             serverSocket = ss
+            listenPort = ss.localPort
             val pool = Executors.newCachedThreadPool()
             executor = pool
             running.set(true)
@@ -52,8 +71,153 @@ class LocalRelayProxy {
                 url.contains(".mkv", true) -> "video.mkv"
                 else -> "video.mp4"
             }
-            "http://127.0.0.1:${ss.localPort}/$ext"
+            "http://127.0.0.1:${ss.localPort}/proxy?url=${enc(url)}&file=$ext"
         }.getOrNull()
+    }
+
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    private fun dec(s: String): String = runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
+
+    private fun b64UrlEncode(s: String): String {
+        val bytes = s.toByteArray(Charsets.UTF_8)
+        return try {
+            Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        }
+    }
+
+    private fun b64UrlDecode(s: String): String? {
+        return runCatching {
+            val bytes = try {
+                Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP)
+            } catch (_: Throwable) {
+                java.util.Base64.getUrlDecoder().decode(s)
+            }
+            String(bytes, Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun proxyUrlFor(upstreamUrl: String): String =
+        "http://127.0.0.1:$listenPort/proxy?url=${enc(upstreamUrl)}"
+
+    private fun dashBaseUrlFor(upstreamDirUrl: String): String {
+        val normalized = if (upstreamDirUrl.endsWith("/")) upstreamDirUrl else "$upstreamDirUrl/"
+        return "http://127.0.0.1:$listenPort/dash/${b64UrlEncode(normalized)}/"
+    }
+
+    private fun resolveUpstreamUrl(requestTarget: String): String? {
+        val path = requestTarget.substringBefore('?')
+        val query = requestTarget.substringAfter('?', "")
+
+        if (path == "/proxy") {
+            for (pair in query.split('&')) {
+                val eq = pair.indexOf('=')
+                if (eq > 0 && pair.substring(0, eq) == "url") {
+                    val decoded = dec(pair.substring(eq + 1)).trim()
+                    if (decoded.startsWith("http://", true) || decoded.startsWith("https://", true)) {
+                        return decoded
+                    }
+                }
+            }
+            return targetUrl
+        }
+
+        if (path.startsWith("/dash/")) {
+            val rest = path.removePrefix("/dash/")
+            val slash = rest.indexOf('/')
+            if (slash > 0) {
+                val encodedBase = rest.substring(0, slash)
+                val relPath = rest.substring(slash + 1)
+                val baseStr = b64UrlDecode(encodedBase) ?: return null
+                val baseHttp = baseStr.toHttpUrlOrNull() ?: return null
+                val relWithQuery = if (query.isNotEmpty()) "$relPath?$query" else relPath
+                return baseHttp.resolve(relWithQuery)?.toString()
+            }
+        }
+
+        if (path == "/" || path.endsWith(".m3u8", true) || path.endsWith(".mpd", true) ||
+            path == "/video.mp4" || path == "/video.mkv"
+        ) {
+            return targetUrl
+        }
+
+        // Fallback: resolve unexpected relative paths against the original targetUrl directory
+        val baseHttp = targetUrl.toHttpUrlOrNull() ?: return targetUrl
+        val rel = requestTarget.trimStart('/')
+        return baseHttp.resolve(rel)?.toString() ?: targetUrl
+    }
+
+    private fun shouldSendSensitiveHeader(upstreamHost: String): Boolean {
+        if (targetHost.isEmpty() || upstreamHost.isEmpty()) return true
+        val u = upstreamHost.lowercase()
+        return u == targetHost || u.endsWith(".$targetHost") || targetHost.endsWith(".$u")
+    }
+
+    private fun isHlsManifest(url: String, contentType: String): Boolean {
+        val u = url.substringBefore('?').lowercase()
+        val ct = contentType.lowercase()
+        return u.endsWith(".m3u8") || ct.contains("mpegurl") || ct.contains("m3u8")
+    }
+
+    private fun isDashManifest(url: String, contentType: String): Boolean {
+        val u = url.substringBefore('?').lowercase()
+        val ct = contentType.lowercase()
+        return u.endsWith(".mpd") || ct.contains("dash+xml")
+    }
+
+    private fun rewriteHlsManifest(body: String, baseUrl: HttpUrl): String {
+        val lines = body.lines()
+        val out = StringBuilder(body.length + 256)
+        for (i in lines.indices) {
+            val line = lines[i]
+            val trimmed = line.trim()
+            val rewritten = when {
+                trimmed.isEmpty() -> line
+                trimmed.startsWith("#") -> {
+                    if (trimmed.contains("URI=\"")) {
+                        HLS_URI_ATTR_RE.replace(line) { m ->
+                            val rawUri = m.groupValues[1]
+                            val resolved = baseUrl.resolve(rawUri)?.toString()
+                            if (resolved != null) "URI=\"${proxyUrlFor(resolved)}\"" else m.value
+                        }
+                    } else {
+                        line
+                    }
+                }
+                else -> {
+                    val resolved = baseUrl.resolve(trimmed)?.toString()
+                    if (resolved != null) proxyUrlFor(resolved) else line
+                }
+            }
+            out.append(rewritten)
+            if (i < lines.lastIndex) out.append('\n')
+        }
+        return out.toString()
+    }
+
+    private fun dirUrlOf(url: HttpUrl): String {
+        val full = url.toString().substringBefore('?').substringBefore('#')
+        val lastSlash = full.lastIndexOf('/')
+        return if (lastSlash > "https://".length) full.substring(0, lastSlash + 1) else "$full/"
+    }
+
+    private fun rewriteDashManifest(body: String, baseUrl: HttpUrl): String {
+        var hasBaseUrl = false
+        val replaced = MPD_BASE_URL_RE.replace(body) { m ->
+            hasBaseUrl = true
+            val attrs = m.groupValues[1]
+            val rawBase = m.groupValues[2].trim()
+            val resolved = baseUrl.resolve(rawBase)?.toString() ?: rawBase
+            val dirUrl = if (resolved.endsWith("/")) resolved else {
+                resolved.toHttpUrlOrNull()?.let { dirUrlOf(it) } ?: resolved
+            }
+            "<BaseURL$attrs>${dashBaseUrlFor(dirUrl)}</BaseURL>"
+        }
+        if (hasBaseUrl) return replaced
+        val injectedBase = "<BaseURL>${dashBaseUrlFor(dirUrlOf(baseUrl))}</BaseURL>"
+        return MPD_OPEN_TAG_RE.replaceFirst(replaced) { m -> "${m.value}\n  $injectedBase" }
     }
 
     private fun handleClient(socket: Socket) {
@@ -64,6 +228,7 @@ class LocalRelayProxy {
                 val requestLine = reader.readLine() ?: return
                 val parts = requestLine.split(" ")
                 val method = parts.getOrNull(0)?.uppercase() ?: "GET"
+                val requestTarget = parts.getOrNull(1) ?: "/"
                 var rangeHeader: String? = null
                 while (true) {
                     val line = reader.readLine() ?: break
@@ -73,12 +238,16 @@ class LocalRelayProxy {
                     }
                 }
 
-                val reqBuilder = Request.Builder().url(targetUrl)
+                val upstreamUrl = resolveUpstreamUrl(requestTarget) ?: return
+                val upstreamParsed = upstreamUrl.toHttpUrlOrNull() ?: return
+                val sendSensitive = shouldSendSensitiveHeader(upstreamParsed.host)
+
+                val reqBuilder = Request.Builder().url(upstreamUrl)
                 if (method == "HEAD") reqBuilder.head() else reqBuilder.get()
                 for ((k, v) in targetHeaders) {
-                    if (!k.equals("X-Subtitle-Url", true)) {
-                        reqBuilder.header(k, v)
-                    }
+                    if (k.equals("X-Subtitle-Url", true)) continue
+                    if ((k.equals("Cookie", true) || k.equals("Authorization", true)) && !sendSensitive) continue
+                    reqBuilder.header(k, v)
                 }
                 if (!rangeHeader.isNullOrBlank()) {
                     reqBuilder.header("Range", rangeHeader)
@@ -86,9 +255,43 @@ class LocalRelayProxy {
 
                 NetworkModule.sharedClient.newCall(reqBuilder.build()).execute().use { resp ->
                     val out = sock.getOutputStream()
+                    val contentType = resp.header("Content-Type") ?: "application/octet-stream"
+                    val finalUrl = resp.request.url
+                    val isHls = resp.isSuccessful && isHlsManifest(finalUrl.toString(), contentType)
+                    val isDash = resp.isSuccessful && !isHls && isDashManifest(finalUrl.toString(), contentType)
+
+                    if ((isHls || isDash) && method != "HEAD") {
+                        val rawBytes = resp.body?.bytes() ?: ByteArray(0)
+                        val bodyText = if (rawBytes.size <= MAX_MANIFEST_BYTES) {
+                            String(rawBytes, Charsets.UTF_8)
+                        } else {
+                            null
+                        }
+                        val rewrittenBytes = if (bodyText != null) {
+                            val rewritten = if (isHls) {
+                                rewriteHlsManifest(bodyText, finalUrl)
+                            } else {
+                                rewriteDashManifest(bodyText, finalUrl)
+                            }
+                            rewritten.toByteArray(Charsets.UTF_8)
+                        } else {
+                            rawBytes
+                        }
+                        val ct = if (isHls) "application/vnd.apple.mpegurl" else "application/dash+xml"
+                        val header = buildString {
+                            append("HTTP/1.1 ${resp.code} ${resp.message.ifBlank { "OK" }}\r\n")
+                            append("Content-Type: $ct\r\n")
+                            append("Content-Length: ${rewrittenBytes.size}\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(header.toByteArray(Charsets.ISO_8859_1))
+                        out.write(rewrittenBytes)
+                        out.flush()
+                        return
+                    }
+
                     val statusLine = "HTTP/1.1 ${resp.code} ${resp.message.ifBlank { "OK" }}\r\n"
                     val sb = StringBuilder(statusLine)
-                    val contentType = resp.header("Content-Type") ?: "application/octet-stream"
                     sb.append("Content-Type: $contentType\r\n")
                     resp.header("Content-Length")?.let { sb.append("Content-Length: $it\r\n") }
                     resp.header("Content-Range")?.let { sb.append("Content-Range: $it\r\n") }

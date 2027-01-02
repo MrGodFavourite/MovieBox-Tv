@@ -8,7 +8,9 @@ import com.moviebox.tv.backend.ProviderDetails
 import com.moviebox.tv.backend.ProviderSeason
 import com.moviebox.tv.backend.ProviderStream
 import com.moviebox.tv.backend.ProviderSubtitle
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URLEncoder
@@ -34,10 +36,106 @@ class FourKHdHubProvider : BackendProvider {
         private val SEASON_ONLY_REGEX = Regex("""(?i)\b(?:Season|S)\s*0*(\d{1,2})\b""")
         private val EP_ONLY_REGEX = Regex("""(?i)\b(?:Episode|Ep|E)\s*0*(\d{1,3})\b""")
         private val JS_URL_REGEX = Regex("""(?:var\s+url|window\.location(?:\.href)?)\s*=\s*['"](https?://[^'"]+)['"]""")
+        private val PIXELDRAIN_SCRIPT_REGEX = Regex("""https?://pixeldrain\.com/u/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
     }
 
     @Volatile
     private var activeHost = HOSTS.first()
+
+    private fun decodeBase64(input: String, urlSafe: Boolean = false): ByteArray? {
+        val cleaned = input.trim()
+        if (cleaned.isEmpty()) return null
+        return try {
+            val flags = if (urlSafe) {
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
+            } else {
+                android.util.Base64.DEFAULT
+            }
+            android.util.Base64.decode(cleaned, flags)
+        } catch (_: Throwable) {
+            runCatching {
+                val pad = (4 - cleaned.length % 4) % 4
+                val padded = cleaned + "=".repeat(pad)
+                if (urlSafe) java.util.Base64.getUrlDecoder().decode(padded)
+                else java.util.Base64.getDecoder().decode(padded)
+            }.getOrNull()
+        }
+    }
+
+    private fun rot13(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (c in input) {
+            sb.append(
+                when (c) {
+                    in 'a'..'m', in 'A'..'M' -> (c.code + 13).toChar()
+                    in 'n'..'z', in 'N'..'Z' -> (c.code - 13).toChar()
+                    else -> c
+                }
+            )
+        }
+        return sb.toString()
+    }
+
+    private fun extractGreenMotorsPayload(html: String): String? {
+        val needle = "s("
+        var searchIdx = 0
+        while (true) {
+            val pos = html.indexOf(needle, searchIdx)
+            if (pos < 0) return null
+            val absPos = pos + needle.length
+            val rest = html.substring(absPos).trimStart()
+            val afterKey = when {
+                rest.startsWith("'o'") -> rest.substring(3)
+                rest.startsWith("\"o\"") -> rest.substring(3)
+                else -> {
+                    searchIdx = absPos
+                    continue
+                }
+            }
+            val afterComma = afterKey.trimStart().let {
+                if (it.startsWith(",")) it.substring(1) else null
+            }
+            if (afterComma == null) {
+                searchIdx = absPos
+                continue
+            }
+            val trimmed = afterComma.trimStart()
+            val quote = trimmed.firstOrNull()
+            if (quote != '\'' && quote != '"') {
+                searchIdx = absPos
+                continue
+            }
+            val payloadSlice = trimmed.substring(1)
+            val end = payloadSlice.indexOf(quote)
+            if (end >= 0) return payloadSlice.substring(0, end)
+            searchIdx = absPos
+        }
+    }
+
+    private fun decodeGreenMotorsPayload(payload: String): String? {
+        val step1 = decodeBase64(payload)?.toString(Charsets.UTF_8) ?: return null
+        val step2 = decodeBase64(step1)?.toString(Charsets.UTF_8) ?: return null
+        val step3 = rot13(step2)
+        val step4 = decodeBase64(step3)?.toString(Charsets.UTF_8) ?: return null
+        val json = runCatching { JSONObject(step4) }.getOrNull() ?: return null
+        val targetB64 = json.optString("o", "").trim().takeIf { it.isNotEmpty() } ?: return null
+        return decodeBase64(targetB64)?.toString(Charsets.UTF_8)?.trim()?.takeIf { it.startsWith("http") }
+    }
+
+    private fun unwrapWatchOnlineUrl(raw: String): String? {
+        val parsed = raw.toHttpUrlOrNull() ?: return null
+        val host = parsed.host.lowercase(Locale.US)
+        val isWrapper = host == "pages.dev" ||
+            host.endsWith(".pages.dev") ||
+            (host.contains("hubcloud") && parsed.encodedPath.contains("/play4u", ignoreCase = true))
+        if (!isWrapper) return null
+        val b64 = parsed.queryParameter("u")?.trim()?.trimEnd('=') ?: return null
+        val decoded = (decodeBase64(b64, urlSafe = false) ?: decodeBase64(b64, urlSafe = true))
+            ?.toString(Charsets.UTF_8)
+            ?.trim()
+            ?: return null
+        return decoded.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+    }
 
     private fun fetchHtml(pathOrUrl: String, referer: String? = null): Pair<String, String>? {
         val ordered = if (pathOrUrl.startsWith("http", true)) {
@@ -290,19 +388,66 @@ class FourKHdHubProvider : BackendProvider {
     }
 
     override fun resolveStream(stream: ProviderStream): ProviderStream {
+        val defaultHeaders = stream.headers.ifEmpty {
+            listOf(
+                "User-Agent" to UA,
+                "Referer" to "${activeHost.trimEnd('/')}/"
+            )
+        }
         val lower = stream.url.lowercase(Locale.US)
-        if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.contains(".m3u8")) return stream
-        val resolved = resolveHubCloudOrMirror(stream.url) ?: return stream
-        return stream.copy(url = resolved)
+        if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.contains(".m3u8")) {
+            return stream.copy(headers = defaultHeaders)
+        }
+        val resolved = resolveHubCloudOrMirror(stream.url, depth = 0) ?: return stream.copy(headers = defaultHeaders)
+        return stream.copy(url = resolved, headers = defaultHeaders)
     }
 
-    private fun resolveHubCloudOrMirror(mirrorUrl: String): String? {
-        if (!NetworkModule.isPublicUrl(mirrorUrl)) return null
-        if (mirrorUrl.contains("pixeldrain.com/u/", true)) {
-            val id = mirrorUrl.substringAfter("/u/").substringBefore("?").substringBefore("/")
+    private fun resolveGreenMotors(driveUrl: String, depth: Int): String? {
+        val (_, html) = fetchHtml(driveUrl) ?: return null
+        val payload = extractGreenMotorsPayload(html) ?: return null
+        val targetUrl = decodeGreenMotorsPayload(payload) ?: return null
+        val lower = targetUrl.lowercase(Locale.US)
+        return when {
+            lower.contains("hubcloud.") || lower.contains("hubdrive.") ||
+                lower.contains("greenmotors") || lower.contains("greenmountmotors") ->
+                resolveHubCloudOrMirror(targetUrl, depth + 1)
+            NetworkModule.isPublicUrl(targetUrl) -> targetUrl
+            else -> null
+        }
+    }
+
+    private fun resolveHubDrive(driveUrl: String, depth: Int): String? {
+        val (pageUrl, html) = fetchHtml(driveUrl) ?: return null
+        val doc = Jsoup.parse(html, pageUrl)
+        val hubCloudUrl = doc.select("a[href]")
+            .map { it.absUrl("href").trim() }
+            .firstOrNull { href ->
+                val parsed = href.toHttpUrlOrNull() ?: return@firstOrNull false
+                parsed.host.lowercase(Locale.US).contains("hubcloud") &&
+                    parsed.encodedPath.startsWith("/drive/")
+            }
+            ?: return null
+        return resolveHubCloudOrMirror(hubCloudUrl, depth + 1)
+    }
+
+    private fun resolveHubCloudOrMirror(mirrorUrl: String, depth: Int = 0): String? {
+        if (depth > 4) return null
+        val unwrappedInput = unwrapWatchOnlineUrl(mirrorUrl) ?: mirrorUrl
+        if (!NetworkModule.isPublicUrl(unwrappedInput)) return null
+
+        val lowerInput = unwrappedInput.lowercase(Locale.US)
+        if (lowerInput.contains("greenmotors") || lowerInput.contains("greenmountmotors")) {
+            return resolveGreenMotors(unwrappedInput, depth)
+        }
+        if (lowerInput.contains("hubdrive")) {
+            return resolveHubDrive(unwrappedInput, depth)
+        }
+        if (lowerInput.contains("pixeldrain.com/u/")) {
+            val id = unwrappedInput.substringAfter("/u/").substringBefore("?").substringBefore("/")
             if (id.isNotBlank()) return "https://pixeldrain.com/api/file/$id?download"
         }
-        val (page1Url, html) = fetchHtml(mirrorUrl) ?: return null
+
+        val (page1Url, html) = fetchHtml(unwrappedInput) ?: return null
         val doc = Jsoup.parse(html, page1Url)
 
         val jsNext = JS_URL_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim()
@@ -317,8 +462,9 @@ class FourKHdHubProvider : BackendProvider {
         }
 
         val doc2 = Jsoup.parse(page2Html, page2Url)
-        val candidates = doc2.select("a[href]")
+        val anchorCandidates = doc2.select("a[href]")
             .map { it.absUrl("href").trim() }
+            .map { unwrapWatchOnlineUrl(it) ?: it }
             .filter {
                 val l = it.lowercase(Locale.US)
                 l.startsWith("http") &&
@@ -332,7 +478,13 @@ class FourKHdHubProvider : BackendProvider {
                     if (id.isNotBlank()) "https://pixeldrain.com/api/file/$id?download" else it
                 } else it
             }
-            .distinct()
+
+        val scriptPixelDrain = PIXELDRAIN_SCRIPT_REGEX.findAll(page2Html)
+            .mapNotNull { m -> m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } }
+            .map { id -> "https://pixeldrain.com/api/file/$id?download" }
+            .toList()
+
+        val candidates = (anchorCandidates + scriptPixelDrain).distinct()
 
         for (cand in candidates.take(6)) {
             if (!NetworkModule.isPublicUrl(cand)) continue

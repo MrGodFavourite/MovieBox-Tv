@@ -50,6 +50,9 @@ data class NativePlaybackResponse(
     val episode: Int = 0,
     val coverUrl: String = "",
     val resumeSecs: Long = 0L,
+    val isTorrent: Boolean = false,
+    val isExternal: Boolean = false,
+    val fileIdx: Int? = null,
     val error: String? = null
 )
 
@@ -67,19 +70,15 @@ data class NativeDownloadStatus(
 data class NativeSourceEntry(val label: String, val key: String, val enabled: Boolean)
 
 @Immutable
-data class NativeCloudStreamRepo(
+data class NativeStremioAddon(
+    val id: String,
     val name: String,
-    val url: String,
-    val pluginCount: Int = 0
-)
-
-@Immutable
-data class NativeCloudStreamPlugin(
-    val internalName: String,
-    val name: String,
-    val language: String,
-    val installed: Boolean,
-    val enabled: Boolean
+    val version: String,
+    val description: String,
+    val maskedUrl: String,
+    val enabled: Boolean,
+    val resources: List<String>,
+    val hasCatalogs: Boolean
 )
 
 @Immutable
@@ -87,11 +86,11 @@ data class NativeSettingsResponse(
     val ok: Boolean,
     val autoUpdate: Boolean = true,
     val movieboxExtendedCompat: Boolean = false,
+    val showTorrentStreams: Boolean = false,
     val theme: String = "OLED",
     val downloadDir: String = "",
     val sources: List<NativeSourceEntry> = emptyList(),
-    val csRepos: List<NativeCloudStreamRepo> = emptyList(),
-    val csPlugins: List<NativeCloudStreamPlugin> = emptyList(),
+    val stremioAddons: List<NativeStremioAddon> = emptyList(),
     val browsePresets: List<String> = emptyList(),
     val error: String? = null
 )
@@ -187,6 +186,8 @@ object NativeBridge {
     fun runSelfTest(): NativeActionResponse = settingsAction("self_test")
 
     fun providers(): List<String> = KotlinBackend.enabledProviderLabels()
+
+    fun clearMemoryCaches() = KotlinBackend.clearMemoryCaches()
 
     fun stopPlayback() = KotlinBackend.stopPlayback()
 

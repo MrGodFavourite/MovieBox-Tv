@@ -758,7 +758,7 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
     // Series and dub pickers sit between the buttons and the stream list.
     var y = 776
     if (d.series && d.seasons.isNotEmpty()) {
-        Picker(d.seasons.map { "Season $it" }, d.seasonIndex, cursor, Zone.SEASONS, y, d.fetching)
+        Picker(d.seasons.map { if (it == 0) "Specials" else "Season $it" }, d.seasonIndex, cursor, Zone.SEASONS, y, d.fetching)
         y += 72
     }
     if (d.series && d.episodes.isNotEmpty()) {
@@ -1002,6 +1002,9 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
                                 s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
                                 if (s.imax) Chip("IMAX", Color(0xFF0B5FA5))
                                 s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
+                                if (s.isTorrent) Chip("TORRENT", Color(0xFF7A2E0E))
+                                if (s.isTorrent && s.seeders > 0) Chip("S:${s.seeders}", Color(0xFF1F6E43))
+                                if (s.isExternal) Chip("EXT", Color(0xFF5A3E7A))
                                 if (s.https) Chip("HTTPS", Color(0xFF14653A))
                             }
                             Spacer(Modifier.weight(1f))
@@ -1160,7 +1163,7 @@ private fun icon(item: MenuItem): ImageVector = when (item) {
     MenuItem.DOWNLOAD -> AppIcons.FileDownload
     MenuItem.HISTORY -> AppIcons.Schedule
     MenuItem.LIVE_TV -> AppIcons.Tv
-    MenuItem.EXTENSIONS -> AppIcons.Extension
+    MenuItem.ADDONS -> AppIcons.Extension
     MenuItem.SETTINGS -> Icons.Outlined.Settings
 }
 
@@ -1332,6 +1335,6 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
             }
         }
     }
-    Text("▲ Switch Source (MovieBox, Castle, PikaShow, 4KHDHub, MX Player, AniFam, CloudStream)  •  ◀ Menu", color = Dim, fontSize = 26.sp,
+    Text("▲ Switch Source (MovieBox, 4KHDHub, MX Player, AniFam, Stremio Addons)  •  ◀ Menu", color = Dim, fontSize = 26.sp,
         textAlign = TextAlign.Center, modifier = Modifier.at(1033, 1162).width(1207.dp))
 }

@@ -3,6 +3,7 @@ package com.moviebox.tv.backend
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 data class BackendConfig(
     var autoUpdate: Boolean = true,
@@ -13,8 +14,7 @@ data class BackendConfig(
     var fourkhdhubEnabled: Boolean = true,
     var mxplayerEnabled: Boolean = true,
     var anifamEnabled: Boolean = true,
-    var castleEnabled: Boolean = true,
-    var pikashowEnabled: Boolean = true
+    var showTorrentStreams: Boolean = false
 )
 
 data class StoredHistoryItem(
@@ -80,8 +80,7 @@ class JsonStore(
             cfg.fourkhdhubEnabled = o.optBoolean("fourkhdhub_enabled", true)
             cfg.mxplayerEnabled = o.optBoolean("mxplayer_enabled", true)
             cfg.anifamEnabled = o.optBoolean("anifam_enabled", true)
-            cfg.castleEnabled = o.optBoolean("castle_enabled", true)
-            cfg.pikashowEnabled = o.optBoolean("pikashow_enabled", true)
+            cfg.showTorrentStreams = o.optBoolean("show_torrent_streams", false)
         }
         cfg
     }
@@ -96,8 +95,7 @@ class JsonStore(
             put("fourkhdhub_enabled", cfg.fourkhdhubEnabled)
             put("mxplayer_enabled", cfg.mxplayerEnabled)
             put("anifam_enabled", cfg.anifamEnabled)
-            put("castle_enabled", cfg.castleEnabled)
-            put("pikashow_enabled", cfg.pikashowEnabled)
+            put("show_torrent_streams", cfg.showTorrentStreams)
         }
         writeAtomically(configFile, o.toString(2))
     }
@@ -231,17 +229,7 @@ class JsonStore(
         }
     }
 
-    fun toggleFavorite(item: StoredFavoriteItem): Boolean = synchronized(lock) {
-        val list = loadFavorites()
-        val removed = list.removeAll {
-            it.provider.equals(item.provider, true) && it.subjectId == item.subjectId
-        }
-        val nowFav = if (removed) {
-            false
-        } else {
-            list.add(0, item)
-            true
-        }
+    private fun saveFavoritesLocked(list: List<StoredFavoriteItem>) {
         val arr = JSONArray()
         for (f in list) {
             arr.put(JSONObject().apply {
@@ -256,7 +244,42 @@ class JsonStore(
         }
         val root = JSONObject().apply { put("items", arr) }
         writeAtomically(favoritesFile, root.toString(2))
+    }
+
+    fun toggleFavorite(item: StoredFavoriteItem): Boolean = synchronized(lock) {
+        val list = loadFavorites()
+        val removed = list.removeAll {
+            it.provider.equals(item.provider, true) && it.subjectId == item.subjectId
+        }
+        val nowFav = if (removed) {
+            false
+        } else {
+            list.add(0, item)
+            true
+        }
+        saveFavoritesLocked(list)
         nowFav
+    }
+
+    /**
+     * One-time migration helper: retains only supported built-in providers and any Stremio entries.
+     * Never called repeatedly, so disabled Stremio addons keep their history and favorites intact.
+     */
+    fun pruneProviders(shouldKeep: (provider: String) -> Boolean) = synchronized(lock) {
+        if (historyFile.exists()) {
+            val history = loadHistory()
+            val kept = history.filter { shouldKeep(it.provider.trim().lowercase(Locale.US)) }
+            if (kept.size != history.size) {
+                saveHistoryLocked(kept)
+            }
+        }
+        if (favoritesFile.exists()) {
+            val favs = loadFavorites()
+            val kept = favs.filter { shouldKeep(it.provider.trim().lowercase(Locale.US)) }
+            if (kept.size != favs.size) {
+                saveFavoritesLocked(kept)
+            }
+        }
     }
 
     fun clearCache(): Boolean = synchronized(lock) {

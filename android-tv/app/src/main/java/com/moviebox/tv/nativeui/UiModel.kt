@@ -33,7 +33,10 @@ data class Stream(
     val size: Long,
     val server: String,
     val addon: String,
-    val https: Boolean
+    val https: Boolean,
+    val isTorrent: Boolean = false,
+    val seeders: Int = 0,
+    val isExternal: Boolean = false
 )
 
 @Immutable

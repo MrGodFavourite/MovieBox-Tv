@@ -26,7 +26,7 @@
 
 <p>
   <a href="#highlights">Highlights</a> ·
-  <a href="#built-in-providers--extensions">Providers</a> ·
+  <a href="#built-in-providers--stremio-addons">Providers</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#themes">Themes</a> ·
   <a href="#installation">Installation</a> ·
@@ -42,7 +42,7 @@
 </div>
 
 > [!NOTE]
-> **MovieBox TV** is an independent, community-built Android TV application written in pure Kotlin + Jetpack Compose, inspired by [MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui) by **mesamirh** with Live TV, Castle, and PikaShow integrations adapted from [AnyFilm](https://github.com/solo12345689/AnyFilm) by **solo12345689**.
+> **MovieBox TV** is an independent, community-built Android TV application written in pure Kotlin + Jetpack Compose, inspired by [MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui) by **mesamirh** with Live TV integrations adapted from [AnyFilm](https://github.com/solo12345689/AnyFilm) by **solo12345689**.
 
 ---
 
@@ -52,7 +52,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>Unified Multi-Source Catalog</h3>
-      Browse trending movies, regional cinema, web series, and anime across <strong>6 built-in providers</strong>, <strong>CloudStream 3 (<code>.cs3</code>) extensions</strong>, and Stremio-compatible add-ons from one D-pad interface.
+      Browse trending movies, regional cinema, web series, and anime across <strong>4 built-in providers</strong> and <strong>Stremio addons</strong> (with Cinemeta pre-installed) from one D-pad interface.
     </td>
     <td width="50%" valign="top">
       <h3>Built-In Media3 + External Players</h3>
@@ -66,27 +66,24 @@
     </td>
     <td width="50%" valign="top">
       <h3>Smooth &amp; Lightweight on 1 GB TVs</h3>
-      Engineered for budget 32-bit Android TV boxes and Fire TV Sticks with zero heavy blur shaders, smooth focus/loading animations, offline downloads (internal or USB), phone-assisted addon setup, and in-app updates.
+      Engineered for budget 32-bit Android TV boxes and Fire TV Sticks with zero heavy blur shaders, smooth focus/loading animations, offline downloads (internal or USB), phone-assisted Stremio addon setup, and in-app updates.
     </td>
   </tr>
 </table>
 
 ---
 
-## Built-In Providers & Extensions
+## Built-In Providers & Stremio Addons
 
-Switch sources anytime directly from the **Home Source Menu** or search across enabled providers simultaneously:
+Switch sources anytime directly from the **Home Source Menu** or install any Stremio addon from **Settings → Sources & Addons → Stremio Addons**:
 
 | Source | Focus | Highlights |
 | :--- | :--- | :--- |
 | **MovieBox** | Movies, Series, Global & Regional | Multi-audio dubs, high-bitrate streams, rich metadata |
-| **Castle** | Trending, Movies, Web Series, Anime | Encrypted API with multi-host failover, dub switching, full-length HLS relay |
-| **PikaShow** | Bollywood, Hollywood, Web Series | Signed API catalog with 8-hour local cache and multi-server extraction |
 | **4KHDHub** | High-Bitrate Movies & Series | Multi-mirror 1080p/4K direct streams with quality & codec badges |
 | **MX Player** | Indian Movies, Web Series & Shows | Native catalog browsing and HLS stream playback |
 | **AniFam** | Anime | Sub & dub anime catalog and episode playback |
-| **CloudStream 3 (`.cs3`)** | Community Extensions | Install CloudStream repositories or direct `.cs3` plugins and browse them right from the Home Source Menu |
-| **Custom Add-ons** | Stremio / Nuvio-Style URLs | Add long manifest URLs from your phone browser via the local LAN bridge |
+| **Stremio Addons** | Catalogs, Metadata, Streams & Subtitles | Ships with **Cinemeta** ready out of the box; install any `https://.../manifest.json` or `stremio://...` addon from your phone browser (PIN-protected LAN bridge) or directly on TV |
 
 ---
 
@@ -126,7 +123,7 @@ MovieBox TV includes **12 zero-overhead flat themes** synchronized across Home, 
 ### Quick Setup
 1. Open **Settings** (or press <kbd>Menu</kbd> on your remote).
 2. Choose **Built-in Player (Media3)** or your preferred external player (**mpv**, **Nova**, **VLC**, **MX Player**).
-3. Toggle your preferred built-in providers or add **CloudStream 3** repositories under **Sources & Addons**.
+3. Toggle your preferred built-in providers or install **Stremio Addons** under **Sources & Addons**.
 4. Pick one of the 12 themes under **Appearance** and start watching.
 
 ---
@@ -161,7 +158,7 @@ Generated APKs are placed under `android-tv/app/build/outputs/apk/`.
 
 ## Community & Support
 
-- **Telegram Group:** Join the **[MovieBox TV Telegram Community](https://t.me/+zaQZHojweZA2Zjll)** for release announcements, CloudStream tips, and support.
+- **Telegram Group:** Join the **[MovieBox TV Telegram Community](https://t.me/+zaQZHojweZA2Zjll)** for release announcements, Stremio addon tips, and support.
 - **Bug Reports & Feature Requests:** Open a ticket on **[GitHub Issues](https://github.com/MrGodFavourite/MovieBox-Tv/issues)**.
 - **Storage Note:** USB drives formatted as FAT32 cannot store individual downloaded files larger than 4 GB.
 
@@ -170,8 +167,8 @@ Generated APKs are placed under `android-tv/app/build/outputs/apk/`.
 ## Credits
 
 - **[MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui)** by **mesamirh** — original project and core concept.
-- **[AnyFilm](https://github.com/solo12345689/AnyFilm)** by **solo12345689** — Live TV features and Castle / PikaShow provider logic (MIT License).
-- **[CloudStream 3](https://github.com/recloudstream/cloudstream)** — extension ecosystem compatibility.
+- **[AnyFilm](https://github.com/solo12345689/AnyFilm)** by **solo12345689** — Live TV features (MIT License).
+- **[Stremio Addon Protocol](https://github.com/Stremio/stremio-addon-sdk)** — open addon manifest, catalog, metadata, stream, and subtitle protocol.
 
 > This is an unofficial Android TV project. Please report issues in this repository rather than to upstream projects.
 

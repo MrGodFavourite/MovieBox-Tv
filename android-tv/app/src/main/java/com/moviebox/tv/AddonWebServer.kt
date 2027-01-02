@@ -11,11 +11,11 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Lightweight localhost/LAN HTTP server so Android TV users can paste CloudStream 3
- * repository URLs (`repo.json`, `plugins.json`, `cloudstreamrepo://`) or `.cs3` plugin URLs
+ * Lightweight localhost/LAN HTTP server so Android TV users can paste Stremio addon
+ * manifest URLs (`https://.../manifest.json`, `http://...`, or `stremio://...`)
  * from their phone browser without typing long URLs on a TV remote.
  */
-class CloudStreamWebServer(
+class AddonWebServer(
     private val onInstallUrl: (String) -> Pair<Boolean, String>
 ) {
     private val running = AtomicBoolean(false)
@@ -50,7 +50,7 @@ class CloudStreamWebServer(
                 val client = runCatching { ss.accept() }.getOrNull() ?: break
                 Thread { handleClient(client) }.start()
             }
-        }, "CloudStreamWebServer").apply {
+        }, "AddonWebServer").apply {
             isDaemon = true
             start()
         }
@@ -104,7 +104,7 @@ class CloudStreamWebServer(
                     val (ok, msg) = if (!checkPin(entered)) {
                         false to "Wrong PIN. After 5 wrong tries, reopen this screen on the TV."
                     } else if (rawUrl.isBlank()) {
-                        false to "Please enter a CloudStream repository or .cs3 URL."
+                        false to "Please enter a Stremio addon manifest URL."
                     } else {
                         onInstallUrl(rawUrl)
                     }
@@ -146,7 +146,7 @@ class CloudStreamWebServer(
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width,initial-scale=1">
-              <title>MovieBox TV — CloudStream Extensions</title>
+              <title>MovieBox TV — Stremio Addons</title>
               <style>
                 body{margin:0;padding:24px;background:#0d0f14;color:#eef1f6;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;}
                 .card{max-width:520px;margin:24px auto;background:#161a23;border:1px solid #262c3a;border-radius:16px;padding:24px;}
@@ -159,12 +159,12 @@ class CloudStreamWebServer(
             </head>
             <body>
               <div class="card">
-                <h1>Add CloudStream Repository or Plugin</h1>
-                <p>Paste a CloudStream 3 repository link (<code>repo.json</code>, <code>plugins.json</code>, or <code>cloudstreamrepo://...</code>) or a direct <code>.cs3</code> plugin URL to install on your TV.</p>
+                <h1>Add Stremio Addon</h1>
+                <p>Paste a Stremio addon link (<code>https://.../manifest.json</code>, <code>http://...</code> on LAN, or <code>stremio://...</code>) to install on your TV.</p>
                 $banner
                 <form method="POST" action="/install">
                   <input type="text" name="pin" inputmode="numeric" maxlength="6" placeholder="PIN shown on the TV" required />
-                  <input type="text" name="url" placeholder="https://example.com/repo.json or cloudstreamrepo://..." required autofocus />
+                  <input type="text" name="url" placeholder="https://example.com/manifest.json or stremio://..." required autofocus />
                   <button type="submit">Add to TV</button>
                 </form>
               </div>

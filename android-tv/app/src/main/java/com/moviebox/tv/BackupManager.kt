@@ -7,7 +7,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.ExecutorService
 
-/** Off-thread atomic backup and restore of CloudStream repos/plugins, settings, favorites, and history in public Documents. */
+/** Off-thread atomic backup and restore of Stremio addons, settings, favorites, and history in public Documents. */
 class BackupManager(
     private val filesDir: File,
     private val prefs: SharedPreferences,
@@ -15,8 +15,7 @@ class BackupManager(
     private val ioExecutor: ExecutorService
 ) {
     private val backupFiles = listOf(
-        "config/cloudstream_repos.json",
-        "config/cloudstream_plugins.json",
+        "config/stremio_addons.json",
         "config/config.json",
         "config/tv_config.json",
         "data/favorites.json",

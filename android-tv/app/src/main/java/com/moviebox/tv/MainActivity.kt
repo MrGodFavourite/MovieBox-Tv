@@ -116,8 +116,8 @@ class MainActivity : ComponentActivity() {
             onRunSelfTest = ::runMovieBoxSelfTest,
             onExportDiagnostics = ::exportDiagnostics,
             onExitApp = { finish() },
-            onCloudStreamUpdated = { reopen ->
-                if (::nativeUi.isInitialized) nativeUi.onCloudStreamUpdated(reopen)
+            onStremioUpdated = { reopen ->
+                if (::nativeUi.isInitialized) nativeUi.onStremioUpdated(reopen)
             }
         )
 
@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
             },
             onPickPlayer = { player.pickPlayer(null) },
             onPickDownloadFolder = { dialogs.showDownloadFolderPicker() },
-            onOpenCloudStreamInstaller = { dialogs.showPhoneCloudStreamInstaller() },
+            onOpenStremioInstaller = { dialogs.showStremioAddonInstaller() },
             onCheckUpdates = { updater.checkForUpdates(manual = true) },
             onThemeChanged = { theme -> palette.apply(theme, rootFrame) },
             onRunSelfTest = ::runMovieBoxSelfTest,
@@ -302,6 +302,7 @@ class MainActivity : ComponentActivity() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             Coil.imageLoader(this).memoryCache?.clear()
             clearMemoryCaches()
+            NativeBridge.clearMemoryCaches()
         }
     }
 

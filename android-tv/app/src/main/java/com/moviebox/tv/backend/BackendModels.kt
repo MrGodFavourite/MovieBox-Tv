@@ -44,7 +44,11 @@ data class ProviderStream(
     val isTorrent: Boolean = false,
     val seeders: Int = 0,
     /** "m3u8" or "mpd" when the URL alone does not show it. */
-    val streamType: String? = null
+    val streamType: String? = null,
+    /** True when the stream opens in an external app (externalUrl or YouTube ytId). */
+    val isExternal: Boolean = false,
+    /** Optional torrent file index from a Stremio stream object. */
+    val fileIdx: Int? = null
 ) {
     val isHttps: Boolean get() = url.startsWith("https://", ignoreCase = true)
 }

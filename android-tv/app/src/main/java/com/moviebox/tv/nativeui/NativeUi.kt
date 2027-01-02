@@ -152,7 +152,7 @@ fun filterOptions(d: Details, kind: FilterKind, filter: StreamFilter): List<Filt
 
 enum class MenuItem(val label: String) {
     SEARCH("Search"), BROWSE("Browse"), FAVORITE("Favorite / Unfavorite"), DOWNLOAD("Download"),
-    HISTORY("Watch History"), LIVE_TV("Live TV"), EXTENSIONS("CloudStream Extensions"), SETTINGS("Settings")
+    HISTORY("Watch History"), LIVE_TV("Live TV"), ADDONS("Stremio Addons"), SETTINGS("Settings")
 }
 
 enum class MenuArea { SIDE, TABS, KEYS }
@@ -202,7 +202,7 @@ fun homeRows(
 }
 
 private enum class PopupMode {
-    NONE, BROWSE, PROVIDER, SOURCES, EXTENSIONS, THEME, SUBTITLES, DOWNLOAD_SUBTITLES, HELP, OVERVIEW
+    NONE, BROWSE, PROVIDER, SOURCES, ADDONS, ADDON_ACTIONS, THEME, SUBTITLES, DOWNLOAD_SUBTITLES, HELP, OVERVIEW
 }
 
 /**
@@ -222,7 +222,7 @@ class NativeUi(
     private val onOpenMenuDrawer: () -> Unit,
     private val onPickPlayer: () -> Unit,
     private val onPickDownloadFolder: () -> Unit,
-    private val onOpenCloudStreamInstaller: () -> Unit,
+    private val onOpenStremioInstaller: () -> Unit,
     private val onCheckUpdates: () -> Unit,
     private val onThemeChanged: (String) -> Unit,
     private val onRunSelfTest: () -> Unit,
@@ -258,6 +258,7 @@ class NativeUi(
     private var readySignaled = false
     private var homeDirty = false
     private var popupMode = PopupMode.NONE
+    private var selectedAddonId: String? = null
     var settingsData by mutableStateOf<NativeSettingsResponse?>(null)
         private set
     var settings by mutableStateOf<SettingsCursor?>(null)
@@ -489,14 +490,18 @@ class NativeUi(
             lower == "b" -> cycleStreamFilter()
             lower == "/browse" -> openBrowsePopup()
             lower == "/settings" -> openSettings()
-            lower == "/config" || lower == "/extensions" || lower == "/cloudstream" -> openExtensionsPopup()
-            lower.startsWith("/cs add ") -> {
-                val url = trimmed.substring(8).trim()
-                if (url.isNotEmpty()) installCloudStreamUrl(url)
+            lower == "/config" || lower == "/addons" || lower == "/stremio" -> openAddonsPopup()
+            lower.startsWith("/addon add ") -> {
+                val url = trimmed.substring(11).trim()
+                if (url.isNotEmpty()) installStremioUrl(url)
+            }
+            lower.startsWith("/stremio add ") -> {
+                val url = trimmed.substring(13).trim()
+                if (url.isNotEmpty()) installStremioUrl(url)
             }
             lower.startsWith("/config add ") -> {
                 val url = trimmed.substring(12).trim()
-                if (url.isNotEmpty()) installCloudStreamUrl(url)
+                if (url.isNotEmpty()) installStremioUrl(url)
             }
             lower == "/favorites" -> runSearch("/favorites")
             lower == "/history" -> runSearch("/history")
@@ -1016,7 +1021,8 @@ class NativeUi(
             )
             1 -> listOf(
                 SettingRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active", pick, "Turn built-in streaming providers on or off"),
-                SettingRow("CloudStream Extensions", "${cfg.csPlugins.count { it.enabled }} Active • ${cfg.csRepos.size} Repos", pick, "Install, enable or add CloudStream 3 repositories & .cs3 plugins"),
+                SettingRow("Stremio Addons", "${cfg.stremioAddons.count { it.enabled }} Active • ${cfg.stremioAddons.size} Installed", pick, "Install, enable, refresh, or remove Stremio addons"),
+                SettingRow("Show Torrent Streams", "", SettingKind.TOGGLE, "Show magnet/torrent streams from Stremio addons (requires an external torrent player)", on = cfg.showTorrentStreams),
                 SettingRow("Live TV", "Open", pick, "Go to Live TV"),
                 SettingRow("Run Self-Test", "Run", pick, "Check that MovieBox playback is working")
             )
@@ -1099,9 +1105,10 @@ class NativeUi(
             }
             1 -> when (c.row) {
                 0 -> openSourcesPopup()
-                1 -> openExtensionsPopup()
-                2 -> onLiveTv()
-                3 -> onRunSelfTest()
+                1 -> openAddonsPopup()
+                2 -> runSettingsAction("toggle_torrent_streams")
+                3 -> onLiveTv()
+                4 -> onRunSelfTest()
             }
             2 -> when (c.row) {
                 0 -> openThemePopup()
@@ -1145,29 +1152,44 @@ class NativeUi(
         }
     }
 
-    private fun buildExtensionRows(cfg: NativeSettingsResponse): List<PopupRow> {
-        val pluginRows = cfg.csPlugins.map { p ->
-            val badge = when {
-                p.installed && p.enabled -> "On"
-                p.installed -> "Off"
-                else -> "Install"
-            }
-            PopupRow("${p.name} [${p.language}]", badge)
+    private fun buildAddonRows(cfg: NativeSettingsResponse): List<PopupRow> {
+        val addonRows = cfg.stremioAddons.map { a ->
+            val status = if (a.enabled) "On" else "Off"
+            val suffix = a.maskedUrl.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+            PopupRow("${a.name} v${a.version}", "$status$suffix")
         }
-        return pluginRows + PopupRow("Add CloudStream Repo / .cs3 (Phone Web)", "+")
+        return addonRows + listOf(
+            PopupRow("Install Stremio Addon (Phone Web / TV)", "+"),
+            PopupRow("Refresh All Addon Manifests", "↻")
+        )
     }
 
-    private fun openExtensionsPopup() {
+    private fun openAddonsPopup(selectedIndex: Int = 0) {
         io.execute {
             val cfg = NativeBridge.settingsGet()
             handler.post {
                 settingsData = cfg
-                val rows = buildExtensionRows(cfg)
-                popupMode = PopupMode.EXTENSIONS
+                val rows = buildAddonRows(cfg)
+                popupMode = PopupMode.ADDONS
+                selectedAddonId = null
                 popupScroll = 0
-                state = state.copy(popup = Popup("CloudStream Extensions", false, rows, emptyList(), 0, emptyList(), 0))
+                val sel = selectedIndex.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+                state = state.copy(popup = Popup("Stremio Addons", false, rows, emptyList(), sel, emptyList(), 0))
             }
         }
+    }
+
+    private fun openAddonActionsPopup(addon: NativeStremioAddon) {
+        selectedAddonId = addon.id
+        popupMode = PopupMode.ADDON_ACTIONS
+        popupScroll = 0
+        val rows = listOf(
+            PopupRow(if (addon.enabled) "Disable Addon" else "Enable Addon", if (addon.enabled) "On" else "Off"),
+            PopupRow("Refresh Manifest", "v${addon.version}"),
+            PopupRow("Remove Addon", "Delete"),
+            PopupRow("Back to Addons", "←")
+        )
+        state = state.copy(popup = Popup(addon.name, false, rows, emptyList(), 0, emptyList(), 0))
     }
 
     private fun openThemePopup() {
@@ -1189,17 +1211,17 @@ class NativeUi(
                 val currentIdx = fresh.indexOfFirst { it.equals(state.provider, ignoreCase = true) }.coerceAtLeast(0)
                 val rows = fresh.map { p ->
                     val isActive = p.equals(state.provider, ignoreCase = true)
-                    val isCloudStream = p.lowercase(Locale.US) !in builtInLabels
+                    val isStremio = p.lowercase(Locale.US) !in builtInLabels
                     val badge = when {
-                        isActive && isCloudStream -> "Active • CloudStream"
+                        isActive && isStremio -> "Active • Stremio"
                         isActive -> "Active"
-                        isCloudStream -> "CloudStream"
+                        isStremio -> "Stremio"
                         else -> ""
                     }
                     PopupRow(p, badge)
                 } + PopupRow(
-                    "Manage CloudStream Extensions…",
-                    "${cfg.csPlugins.count { it.enabled }} active • ${cfg.csPlugins.size} total"
+                    "Manage Stremio Addons…",
+                    "${cfg.stremioAddons.count { it.enabled }} active • ${cfg.stremioAddons.size} total"
                 )
                 popupMode = PopupMode.PROVIDER
                 popupScroll = 0
@@ -1221,7 +1243,7 @@ class NativeUi(
             "",
             "Tips:",
             "  • Use Quick Menu -> Download Folder to pick USB storage",
-            "  • Use Quick Menu -> CloudStream Extensions to add CloudStream repos or .cs3 plugins",
+            "  • Use Quick Menu -> Stremio Addons to install or manage Stremio addons",
             "  • Live TV launches directly with built-in Media3 player"
         )
         popupMode = PopupMode.HELP
@@ -1229,7 +1251,7 @@ class NativeUi(
         state = state.copy(popup = Popup("Help", true, emptyList(), lines, 0, emptyList(), 0))
     }
 
-    fun onCloudStreamUpdated(reopenExtensions: Boolean = false) {
+    fun onStremioUpdated(reopenAddons: Boolean = false) {
         if (io.isShutdown) return
         io.execute {
             val cfg = NativeBridge.settingsGet()
@@ -1238,23 +1260,24 @@ class NativeUi(
                 settingsData = cfg
                 settingsTick++
                 state = state.copy(providers = providers)
-                if (reopenExtensions) {
-                    val rows = buildExtensionRows(cfg)
-                    popupMode = PopupMode.EXTENSIONS
+                if (reopenAddons) {
+                    val rows = buildAddonRows(cfg)
+                    popupMode = PopupMode.ADDONS
+                    selectedAddonId = null
                     popupScroll = 0
                     state = state.copy(
                         providers = providers,
-                        popup = Popup("CloudStream Extensions", false, rows, emptyList(), 0, emptyList(), 0)
+                        popup = Popup("Stremio Addons", false, rows, emptyList(), 0, emptyList(), 0)
                     )
                 }
             }
         }
     }
 
-    private fun installCloudStreamUrl(url: String) {
-        state = state.copy(message = "Adding CloudStream repository\u2026")
+    private fun installStremioUrl(url: String) {
+        state = state.copy(message = "Installing Stremio addon\u2026")
         io.execute {
-            val res = NativeBridge.settingsAction("add_cs_repo", url)
+            val res = NativeBridge.settingsAction("add_stremio_addon", url)
             val cfg = NativeBridge.settingsGet()
             val providers = NativeBridge.providers()
             handler.post {
@@ -1266,7 +1289,7 @@ class NativeUi(
                     message = msg
                 )
                 clearBannerMessageSoon(msg, 4000L)
-                if (popupMode == PopupMode.EXTENSIONS) openExtensionsPopup()
+                if (popupMode == PopupMode.ADDONS) openAddonsPopup()
             }
         }
     }
@@ -1397,7 +1420,11 @@ class NativeUi(
     private fun handlePopupKey(code: Int, popup: Popup): Boolean {
         when (code) {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                closePopup()
+                if (popupMode == PopupMode.ADDON_ACTIONS) {
+                    openAddonsPopup()
+                } else {
+                    closePopup()
+                }
                 return true
             }
             KeyEvent.KEYCODE_DPAD_UP -> {
@@ -1448,9 +1475,9 @@ class NativeUi(
                 loadHome(state.provider, tabId = "preset:$idx")
             }
             PopupMode.PROVIDER -> {
-                if (idx == popup.rows.lastIndex && popup.rows.getOrNull(idx)?.label?.startsWith("Manage CloudStream") == true) {
+                if (idx == popup.rows.lastIndex && popup.rows.getOrNull(idx)?.label?.startsWith("Manage Stremio") == true) {
                     closePopup()
-                    openExtensionsPopup()
+                    openAddonsPopup()
                     return
                 }
                 val chosen = popup.rows.getOrNull(idx)?.label ?: return
@@ -1494,27 +1521,73 @@ class NativeUi(
                     }
                 }
             }
-            PopupMode.EXTENSIONS -> {
-                val plugins = settingsData?.csPlugins.orEmpty()
-                if (idx >= plugins.size) {
-                    closePopup()
-                    onOpenCloudStreamInstaller()
+            PopupMode.ADDONS -> {
+                val addons = settingsData?.stremioAddons.orEmpty()
+                when {
+                    idx < addons.size -> openAddonActionsPopup(addons[idx])
+                    idx == addons.size -> {
+                        closePopup()
+                        onOpenStremioInstaller()
+                    }
+                    else -> {
+                        state = state.copy(message = "Refreshing Stremio addons\u2026")
+                        io.execute {
+                            val res = NativeBridge.settingsAction("refresh_all_stremio_addons", "")
+                            val updated = NativeBridge.settingsGet()
+                            val providers = NativeBridge.providers()
+                            handler.post {
+                                settingsData = updated
+                                settingsTick++
+                                val rows = buildAddonRows(updated)
+                                val msg = res.message.ifBlank { res.error }
+                                state = state.copy(
+                                    providers = providers,
+                                    message = msg,
+                                    popup = Popup("Stremio Addons", false, rows, emptyList(), idx.coerceAtMost(rows.lastIndex), emptyList(), 0)
+                                )
+                                clearBannerMessageSoon(msg, 4000L)
+                            }
+                        }
+                    }
+                }
+            }
+            PopupMode.ADDON_ACTIONS -> {
+                val addonId = selectedAddonId
+                if (addonId.isNullOrBlank() || idx == 3) {
+                    openAddonsPopup()
                     return
                 }
-                val plugin = plugins[idx]
-                state = state.copy(message = if (plugin.installed) "Updating ${plugin.name}\u2026" else "Installing ${plugin.name}\u2026")
+                val action = when (idx) {
+                    0 -> "toggle_stremio_addon"
+                    1 -> "refresh_stremio_addon"
+                    2 -> "remove_stremio_addon"
+                    else -> return
+                }
+                val busyMsg = when (idx) {
+                    0 -> "Updating addon\u2026"
+                    1 -> "Refreshing manifest\u2026"
+                    else -> "Removing addon\u2026"
+                }
+                state = state.copy(message = busyMsg)
                 io.execute {
-                    val res = NativeBridge.settingsAction("toggle_cs_plugin", plugin.internalName)
+                    val res = NativeBridge.settingsAction(action, addonId)
                     val updated = NativeBridge.settingsGet()
                     val providers = NativeBridge.providers()
                     handler.post {
                         settingsData = updated
-                        val rows = buildExtensionRows(updated)
+                        settingsTick++
+                        val rows = buildAddonRows(updated)
                         val msg = res.message.ifBlank { res.error }
+                        popupMode = PopupMode.ADDONS
+                        selectedAddonId = null
+                        popupScroll = 0
+                        val nextSel = updated.stremioAddons
+                            .indexOfFirst { it.id.equals(addonId, ignoreCase = true) }
+                            .takeIf { it >= 0 } ?: 0
                         state = state.copy(
                             providers = providers,
                             message = msg,
-                            popup = Popup("CloudStream Extensions", false, rows, emptyList(), idx.coerceAtMost(rows.lastIndex), emptyList(), 0)
+                            popup = Popup("Stremio Addons", false, rows, emptyList(), nextSel.coerceAtMost(rows.lastIndex), emptyList(), 0)
                         )
                         clearBannerMessageSoon(msg, 4000L)
                     }
@@ -1938,7 +2011,7 @@ class NativeUi(
                     }
                     MenuItem.HISTORY -> runSearch("/history")
                     MenuItem.LIVE_TV -> onLiveTv()
-                    MenuItem.EXTENSIONS -> openExtensionsPopup()
+                    MenuItem.ADDONS -> openAddonsPopup()
                     MenuItem.SETTINGS -> openSettings()
                     MenuItem.SEARCH -> Unit
                 }

@@ -60,7 +60,7 @@ class DialogManager(
     private val onRunSelfTest: () -> Unit,
     private val onExportDiagnostics: () -> Unit,
     private val onExitApp: () -> Unit,
-    private val onCloudStreamUpdated: (Boolean) -> Unit = {}
+    private val onStremioUpdated: (Boolean) -> Unit = {}
 ) {
     private var menuDialog: Dialog? = null
     private var tvInputDialog: Dialog? = null
@@ -131,7 +131,7 @@ class DialogManager(
 
         // 1) Provider Switcher Pill Bar
         val providers = getProviders().ifEmpty {
-            listOf("MovieBox", "Castle", "PikaShow", "4KHDHub", "MX Player", "AniFam")
+            listOf("MovieBox", "4KHDHub", "MX Player", "AniFam")
         }
         val providerButtons = ArrayList<Button>(providers.size)
         val providerBar = LinearLayout(activity).apply {
@@ -578,7 +578,7 @@ class DialogManager(
 
     fun showDownloadFolderPicker() = pickDownloadFolder()
 
-    fun showPhoneCloudStreamInstaller() = showPhoneCloudStreamWebDialog()
+    fun showStremioAddonInstaller() = showStremioAddonDialog()
 
     fun pickDownloadFolder() {
         val choices = ArrayList<DownloadChoice>()
@@ -958,38 +958,45 @@ class DialogManager(
         firstRow?.requestFocus()
     }
 
-    private fun showPhoneCloudStreamWebDialog() {
+    private fun showStremioAddonDialog() {
         val dp = palette::dp
         val statusTv = TextView(activity).apply {
-            text = "Waiting for CloudStream repo or .cs3 URL from your phone browser..."
+            text = "Paste a Stremio addon URL below or send it from your phone browser."
             setTextColor(palette.colText)
-            alpha = 0.75f
-            textSize = 14f
+            alpha = 0.78f
+            textSize = 13f
             setPadding(0, dp(10), 0, dp(12))
         }
         var addedAny = false
-        val server = CloudStreamWebServer { rawUrl ->
+        var installing = false
+
+        fun installFromUrl(rawUrl: String, onDone: ((Boolean, String) -> Unit)? = null) {
             val safeUrl = rawUrl.trim()
             if (safeUrl.isEmpty() || safeUrl.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) {
-                activity.runOnUiThread { statusTv.text = "Rejected invalid URL." }
-                return@CloudStreamWebServer false to "Rejected invalid URL."
+                val msg = "Rejected invalid URL."
+                activity.runOnUiThread { statusTv.text = msg }
+                onDone?.invoke(false, msg)
+                return
             }
-            activity.runOnUiThread { statusTv.text = "Fetching: $safeUrl" }
-            val res = com.moviebox.tv.nativeui.NativeBridge.settingsAction("add_cs_repo", safeUrl)
-            val msg = if (res.ok) res.message.ifBlank { "Repository added." } else (res.error ?: "Failed to add repository.")
+            val masked = com.moviebox.tv.backend.stremio.StremioUrl.maskUrl(safeUrl)
+            activity.runOnUiThread { statusTv.text = "Fetching: $masked" }
+            val res = com.moviebox.tv.nativeui.NativeBridge.settingsAction("add_stremio_addon", safeUrl)
+            val msg = if (res.ok) res.message.ifBlank { "Addon installed." } else (res.error ?: "Failed to install addon.")
             if (res.ok) addedAny = true
             activity.runOnUiThread {
                 statusTv.text = msg
                 Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
-                if (res.ok) onCloudStreamUpdated(false)
+                if (res.ok) onStremioUpdated(false)
             }
-            res.ok to msg
+            onDone?.invoke(res.ok, msg)
         }
-        val url = runCatching { server.start() }.getOrNull()
-        if (url == null) {
-            Toast.makeText(activity, "Could not start local web server.", Toast.LENGTH_SHORT).show()
-            return
+
+        val server = AddonWebServer { rawUrl ->
+            var result: Pair<Boolean, String> = false to "Failed to install addon."
+            installFromUrl(rawUrl) { ok, msg -> result = ok to msg }
+            result
         }
+        val localUrl = runCatching { server.start() }.getOrNull()
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -997,32 +1004,107 @@ class DialogManager(
             background = rounded(palette.colDrawerBg, palette.colDrawerBorder, 1, 14)
         }
         val titleTv = TextView(activity).apply {
-            text = "Add CloudStream Repo / Plugin"
+            text = "Install Stremio Addon"
             setTextColor(Color.WHITE)
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
         }
         val hintTv = TextView(activity).apply {
-            text = "Open this link on your phone (same Wi-Fi) and paste any CloudStream repo.json, plugins.json, cloudstreamrepo:// or .cs3 URL:"
+            text = if (localUrl != null) {
+                "Open this link on your phone (same Wi-Fi) or enter a Stremio manifest URL directly:"
+            } else {
+                "Enter a Stremio addon manifest URL (https://.../manifest.json or stremio://...):"
+            }
             setTextColor(palette.colTextDim)
-            textSize = 14f
-            setPadding(0, dp(10), 0, dp(10))
+            textSize = 13f
+            setPadding(0, dp(8), 0, dp(10))
         }
-        val urlTv = TextView(activity).apply {
-            text = "$url\nPIN: ${server.pin}"
-            setTextColor(palette.colCyan)
-            textSize = 20f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = rounded(palette.colCardBg, palette.colCardBorder, 1, 8)
-        }
-        lateinit var dlg: AlertDialog
-        val closeBtn = buildDialogButton("Close") { dlg.dismiss() }
         root.addView(titleTv)
         root.addView(hintTv)
-        root.addView(urlTv)
+
+        if (localUrl != null) {
+            val urlTv = TextView(activity).apply {
+                text = "$localUrl\nPIN: ${server.pin}"
+                setTextColor(palette.colCyan)
+                textSize = 18f
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = rounded(palette.colCardBg, palette.colCardBorder, 1, 8)
+            }
+            root.addView(
+                urlTv,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            )
+        }
+
+        val input = EditText(activity).apply {
+            id = View.generateViewId()
+            hint = "https://.../manifest.json or stremio://..."
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            textSize = 14f
+            setTextColor(palette.colText)
+            setHintTextColor(palette.colIconMuted)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(palette.colCardBg, palette.colCardBorder, 1, 8)
+            setOnFocusChangeListener { _, hasFocus ->
+                background = rounded(
+                    palette.colCardBg,
+                    if (hasFocus) palette.colAccent else palette.colCardBorder,
+                    if (hasFocus) 2 else 1,
+                    8
+                )
+            }
+        }
+        root.addView(
+            input,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
         root.addView(statusTv)
-        root.addView(closeBtn)
+
+        lateinit var dlg: AlertDialog
+        val installBtn = buildDialogButton("Install") {
+            if (installing) return@buildDialogButton
+            val raw = input.text.toString().trim()
+            if (raw.isEmpty()) {
+                statusTv.text = "Enter an addon manifest URL first."
+                return@buildDialogButton
+            }
+            installing = true
+            Thread {
+                try {
+                    installFromUrl(raw) { ok, _ ->
+                        if (ok) {
+                            activity.runOnUiThread { input.setText("") }
+                        }
+                    }
+                } finally {
+                    installing = false
+                }
+            }.start()
+        }
+        val closeBtn = buildDialogButton("Close") { dlg.dismiss() }
+
+        val btnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(installBtn)
+            addView(
+                closeBtn,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(10) }
+            )
+        }
+        root.addView(btnRow)
 
         dlg = AlertDialog.Builder(activity)
             .setView(root)
@@ -1031,7 +1113,7 @@ class DialogManager(
         dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.setOnDismissListener {
             server.stop()
-            onCloudStreamUpdated(addedAny)
+            onStremioUpdated(addedAny)
         }
         dlg.show()
         closeBtn.requestFocus()

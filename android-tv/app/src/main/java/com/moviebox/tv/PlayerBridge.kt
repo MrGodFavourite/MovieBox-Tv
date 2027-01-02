@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService
 /**
  * Launches either the Built-in Media3 ExoPlayer or external Android video players
  * (mpv, mpvNova, MX Player, VLC, Just Player) and syncs resume progress.
+ * Torrent/magnet and external-only streams are strictly routed to external apps.
  */
 class PlayerBridge(
     private val activity: Activity,
@@ -53,6 +54,16 @@ class PlayerBridge(
             Toast.makeText(activity, playback.error ?: "Unable to play stream.", Toast.LENGTH_LONG).show()
             return
         }
+        // Torrent / magnet streams must NEVER be sent to BuiltInPlayerActivity.
+        if (playback.isTorrent || playback.url.startsWith("magnet:", ignoreCase = true)) {
+            openTorrent(playback)
+            return
+        }
+        // External-only links (e.g. Stremio externalUrl / ytId) must NEVER be sent to BuiltInPlayerActivity.
+        if (playback.isExternal) {
+            openExternal(playback)
+            return
+        }
         activePlayback = playback
         saveSession(playback)
         val headers = buildList {
@@ -62,6 +73,99 @@ class PlayerBridge(
             }
         }
         openVideo(playback.url, headers, playback.title.ifBlank { "MovieBox" })
+    }
+
+    private fun openTorrent(playback: NativePlaybackResponse) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(playback.url)).apply {
+            putExtra("title", playback.title.ifBlank { "MovieBox" })
+            if (playback.fileIdx != null) {
+                putExtra("fileIdx", playback.fileIdx)
+            }
+        }
+        val apps = activity.packageManager.queryIntentActivities(intent, 0)
+            .distinctBy { it.activityInfo.packageName }
+            .filter { it.activityInfo.packageName != activity.packageName }
+
+        if (apps.isEmpty()) {
+            palette.showStyledDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("Torrent player required")
+                    .setMessage(
+                        "No torrent-capable player app is installed on this TV. " +
+                            "Install a magnet/torrent player app, or turn off Show Torrent Streams in Settings > Sources & Addons."
+                    )
+                    .setPositiveButton("OK", null)
+            )
+            return
+        }
+
+        if (playback.series || playback.fileIdx != null) {
+            Toast.makeText(activity, "If your torrent player asks, pick the episode file.", Toast.LENGTH_LONG).show()
+        }
+
+        if (apps.size == 1) {
+            val pkg = apps.first().activityInfo.packageName
+            runCatching {
+                activity.startActivity(Intent(intent).setPackage(pkg))
+            }.onFailure {
+                Toast.makeText(activity, "Could not open torrent app.", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+
+        val entries = apps.map { it.activityInfo.packageName to it.loadLabel(activity.packageManager).toString() }
+        val labels = entries.map { it.second }.toTypedArray()
+        palette.showStyledDialog(
+            AlertDialog.Builder(activity)
+                .setTitle("Open torrent with")
+                .setItems(labels) { _, i ->
+                    val pkg = entries[i].first
+                    runCatching {
+                        activity.startActivity(Intent(intent).setPackage(pkg))
+                    }.onFailure {
+                        Toast.makeText(activity, "Could not open ${entries[i].second}.", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+        )
+    }
+
+    private fun openExternal(playback: NativePlaybackResponse) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(playback.url))
+        val apps = activity.packageManager.queryIntentActivities(intent, 0)
+            .distinctBy { it.activityInfo.packageName }
+            .filter { it.activityInfo.packageName != activity.packageName }
+
+        if (apps.isEmpty()) {
+            Toast.makeText(activity, "No installed app can open this external link.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        if (apps.size == 1) {
+            val pkg = apps.first().activityInfo.packageName
+            runCatching {
+                activity.startActivity(Intent(intent).setPackage(pkg))
+            }.onFailure {
+                Toast.makeText(activity, "Could not open external link.", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+
+        val entries = apps.map { it.activityInfo.packageName to it.loadLabel(activity.packageManager).toString() }
+        val labels = entries.map { it.second }.toTypedArray()
+        palette.showStyledDialog(
+            AlertDialog.Builder(activity)
+                .setTitle("Open link with")
+                .setItems(labels) { _, i ->
+                    val pkg = entries[i].first
+                    runCatching {
+                        activity.startActivity(Intent(intent).setPackage(pkg))
+                    }.onFailure {
+                        Toast.makeText(activity, "Could not open ${entries[i].second}.", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+        )
     }
 
     private fun builtInIntent(

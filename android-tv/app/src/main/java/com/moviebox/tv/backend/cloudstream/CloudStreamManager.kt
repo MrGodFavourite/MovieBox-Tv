@@ -55,6 +55,8 @@ class CloudStreamManager(
     private val loadedPlugins = LinkedHashMap<String, Plugin>()
     private val loadedProviders = LinkedHashMap<String, List<CloudStreamProviderAdapter>>()
     private val lastLoadErrors = LinkedHashMap<String, String>()
+    private val installLock = Any()
+    private var pluginCache: List<StoredCsPlugin>? = null
 
     init {
         AcraApplication.context = appContext
@@ -201,6 +203,7 @@ class CloudStreamManager(
     }
 
     fun loadPlugins(): MutableList<StoredCsPlugin> = synchronized(lock) {
+        pluginCache?.let { cached -> return cached.mapTo(mutableListOf()) { it.copy() } }
         val out = mutableListOf<StoredCsPlugin>()
         if (!pluginsFile.exists()) return out
         runCatching {
@@ -219,7 +222,9 @@ class CloudStreamManager(
                     }
                 }
                 val localPath = o.optString("local_file", "")
-                val fileExists = localPath.isNotBlank() && File(localPath).isFile
+                // Only load code from the private plugin folder, even if a restored backup says otherwise.
+                val fileExists = localPath.isNotBlank() && File(localPath).isFile &&
+                    File(localPath).canonicalFile.parentFile == pluginsDir.canonicalFile
                 out.add(
                     StoredCsPlugin(
                         internalName = internal,
@@ -237,6 +242,7 @@ class CloudStreamManager(
                 )
             }
         }
+        pluginCache = out.map { it.copy() }
         out
     }
 
@@ -258,6 +264,7 @@ class CloudStreamManager(
             })
         }
         writeAtomically(pluginsFile, arr.toString(2))
+        pluginCache = null
     }
 
     fun parsePluginsJsonArray(jsonText: String, repoUrl: String): List<StoredCsPlugin> =
@@ -331,6 +338,7 @@ class CloudStreamManager(
             return false to "Repository '$repoName' returned 0 active plugins."
         }
 
+        val updates = mutableListOf<StoredCsPlugin>()
         synchronized(lock) {
             val repos = loadRepos()
             repos.removeAll { it.url.equals(url, ignoreCase = true) }
@@ -343,7 +351,11 @@ class CloudStreamManager(
                 val k = p.internalName.lowercase(Locale.US)
                 val prev = byKey[k]
                 if (prev != null) {
+                    val newer = prev.installed && p.version > prev.version
+                    if (newer) updates.add(p.copy(enabled = prev.enabled))
                     byKey[k] = p.copy(
+                        // Stays on the old version until the new file is really installed.
+                        version = if (prev.installed) prev.version else p.version,
                         installed = prev.installed,
                         enabled = prev.enabled,
                         localFile = prev.localFile
@@ -354,6 +366,8 @@ class CloudStreamManager(
             }
             savePluginsLocked(byKey.values.sortedBy { it.name.lowercase(Locale.US) })
         }
+
+        for (u in updates) installPlugin(u.internalName, u)
 
         return true to "Added repository '$repoName' (${discovered.size} plugins available)."
     }
@@ -395,8 +409,25 @@ class CloudStreamManager(
         return true to "Repository removed."
     }
 
-    fun installPlugin(internalName: String): Pair<Boolean, String> {
-        val target = synchronized(lock) {
+    /** Re-downloads plugins lost in a restore, then picks up newer versions from every repo. */
+    fun refreshInstalled() {
+        val missing = synchronized(lock) {
+            runCatching {
+                val arr = JSONArray(pluginsFile.readText())
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                    .filter { it.optBoolean("installed") && !File(it.optString("local_file")).isFile }
+                    .map { it.optString("internal_name") }
+            }.getOrDefault(emptyList())
+        }
+        missing.forEach { runCatching { installPlugin(it) } }
+        loadRepos().forEach { runCatching { addRepositoryOrPlugin(it.url) } }
+    }
+
+    fun installPlugin(internalName: String, update: StoredCsPlugin? = null): Pair<Boolean, String> =
+        synchronized(installLock) { installLocked(internalName, update) }
+
+    private fun installLocked(internalName: String, update: StoredCsPlugin?): Pair<Boolean, String> {
+        val target = update ?: synchronized(lock) {
             loadPlugins().firstOrNull {
                 it.internalName.equals(internalName, ignoreCase = true) ||
                     it.name.equals(internalName, ignoreCase = true)
@@ -454,7 +485,15 @@ class CloudStreamManager(
             val list = loadPlugins()
             val updated = list.map { p ->
                 if (p.internalName.equals(target.internalName, ignoreCase = true)) {
-                    p.copy(installed = true, enabled = res.first, localFile = destFile.absolutePath)
+                    val keepOff = update != null && !update.enabled
+                    if (keepOff) unloadPluginLocked(target.internalName)
+                    p.copy(
+                        installed = true,
+                        enabled = res.first && !keepOff,
+                        localFile = destFile.absolutePath,
+                        version = target.version,
+                        url = target.url
+                    )
                 } else p
             }
             savePluginsLocked(updated)
@@ -572,6 +611,7 @@ class CloudStreamManager(
     private fun unloadPluginLocked(internalName: String) {
         val key = internalName.lowercase(Locale.US)
         loadedPlugins.remove(key)?.let { plugin ->
+            com.lagradost.cloudstream3.utils.ExtractorRegistry.extractors.removeAll(plugin.registeredExtractors.toSet())
             runCatching { plugin.beforeUnload() }
         }
         loadedProviders.remove(key)?.forEach { adapter ->

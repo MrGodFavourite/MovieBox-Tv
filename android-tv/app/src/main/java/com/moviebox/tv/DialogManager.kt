@@ -1009,7 +1009,7 @@ class DialogManager(
             setPadding(0, dp(10), 0, dp(10))
         }
         val urlTv = TextView(activity).apply {
-            text = url
+            text = "$url\nPIN: ${server.pin}"
             setTextColor(palette.colCyan)
             textSize = 20f
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)

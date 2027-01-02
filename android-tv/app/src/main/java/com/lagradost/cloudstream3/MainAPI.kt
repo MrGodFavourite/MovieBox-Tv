@@ -1,6 +1,15 @@
 package com.lagradost.cloudstream3
 
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.json.JsonMapper
+import com.fasterxml.jackson.module.kotlin.KotlinModule
+import com.lagradost.cloudstream3.utils.AppUtils
 import com.lagradost.cloudstream3.utils.ExtractorLink
+
+val mapper: JsonMapper = JsonMapper.builder()
+    .addModule(KotlinModule.Builder().build())
+    .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+    .build()
 
 abstract class MainAPI {
     open var name: String = "NONE"
@@ -43,171 +52,175 @@ abstract class MainAPI {
         callback: (ExtractorLink) -> Unit
     ): Boolean = false
 
-    open fun fixUrl(url: String): String = fixUrlHelper(url, mainUrl)
-
-    open fun fixUrlNull(url: String?): String? {
-        if (url.isNullOrBlank()) return null
-        return fixUrl(url)
-    }
-
-    fun newMovieSearchResponse(
-        name: String,
-        url: String,
-        type: TvType = TvType.Movie,
-        fix: Boolean = true,
-        initializer: MovieSearchResponse.() -> Unit = {}
-    ): MovieSearchResponse {
-        val fixed = if (fix) fixUrl(url) else url
-        return MovieSearchResponse(
-            name = name,
-            url = fixed,
-            apiName = this.name,
-            type = type
-        ).apply(initializer)
-    }
-
-    fun newTvSeriesSearchResponse(
-        name: String,
-        url: String,
-        type: TvType = TvType.TvSeries,
-        fix: Boolean = true,
-        initializer: TvSeriesSearchResponse.() -> Unit = {}
-    ): TvSeriesSearchResponse {
-        val fixed = if (fix) fixUrl(url) else url
-        return TvSeriesSearchResponse(
-            name = name,
-            url = fixed,
-            apiName = this.name,
-            type = type
-        ).apply(initializer)
-    }
-
-    fun newAnimeSearchResponse(
-        name: String,
-        url: String,
-        type: TvType = TvType.Anime,
-        fix: Boolean = true,
-        initializer: AnimeSearchResponse.() -> Unit = {}
-    ): AnimeSearchResponse {
-        val fixed = if (fix) fixUrl(url) else url
-        return AnimeSearchResponse(
-            name = name,
-            url = fixed,
-            apiName = this.name,
-            type = type
-        ).apply(initializer)
-    }
-
-    fun newLiveSearchResponse(
-        name: String,
-        url: String,
-        type: TvType = TvType.Live,
-        fix: Boolean = true,
-        initializer: LiveSearchResponse.() -> Unit = {}
-    ): LiveSearchResponse {
-        val fixed = if (fix) fixUrl(url) else url
-        return LiveSearchResponse(
-            name = name,
-            url = fixed,
-            apiName = this.name,
-            type = type
-        ).apply(initializer)
-    }
-
-    suspend fun newMovieLoadResponse(
-        name: String,
-        url: String,
-        type: TvType = TvType.Movie,
-        data: Any?,
-        initializer: suspend MovieLoadResponse.() -> Unit = {}
-    ): MovieLoadResponse {
-        val dataStr = when (data) {
-            is String -> data
-            null -> ""
-            else -> com.lagradost.cloudstream3.utils.AppUtils.toJson(data)
-        }
-        return MovieLoadResponse(
-            name = name,
-            url = fixUrl(url),
-            apiName = this.name,
-            type = type,
-            dataUrl = dataStr
-        ).apply { initializer() }
-    }
-
-    suspend fun newTvSeriesLoadResponse(
-        name: String,
-        url: String,
-        type: TvType = TvType.TvSeries,
-        episodes: List<Episode>,
-        initializer: suspend TvSeriesLoadResponse.() -> Unit = {}
-    ): TvSeriesLoadResponse {
-        return TvSeriesLoadResponse(
-            name = name,
-            url = fixUrl(url),
-            apiName = this.name,
-            type = type,
-            episodes = episodes
-        ).apply { initializer() }
-    }
-
-    suspend fun newAnimeLoadResponse(
-        name: String,
-        url: String,
-        type: TvType = TvType.Anime,
-        comingSoonIfNone: Boolean = true,
-        initializer: suspend AnimeLoadResponse.() -> Unit = {}
-    ): AnimeLoadResponse {
-        val resp = AnimeLoadResponse(
-            name = name,
-            url = fixUrl(url),
-            apiName = this.name,
-            type = type
-        )
-        resp.initializer()
-        if (comingSoonIfNone && resp.episodes.values.all { it.isEmpty() }) {
-            resp.comingSoon = true
-        }
-        return resp
-    }
-
-    fun newEpisode(
-        data: Any?,
-        initializer: Episode.() -> Unit = {}
-    ): Episode {
-        val dataStr = when (data) {
-            is String -> data
-            null -> ""
-            else -> com.lagradost.cloudstream3.utils.AppUtils.toJson(data)
-        }
-        return Episode(data = dataStr).apply(initializer)
-    }
-
-    fun newHomePageResponse(
-        name: String,
-        list: List<SearchResponse>,
-        hasNext: Boolean = true
-    ): HomePageResponse = HomePageResponse(
-        items = listOf(HomePageList(name, list)),
-        hasNext = hasNext
-    )
-
-    fun newHomePageResponse(
-        list: HomePageList,
-        hasNext: Boolean = true
-    ): HomePageResponse = HomePageResponse(
-        items = listOf(list),
-        hasNext = hasNext
-    )
-
-    fun newHomePageResponse(
-        list: List<HomePageList>,
-        hasNext: Boolean = true
-    ): HomePageResponse = HomePageResponse(
-        items = list,
-        hasNext = hasNext
-    )
 }
+
+fun MainAPI.fixUrl(url: String): String = fixUrlHelper(url, mainUrl)
+
+fun MainAPI.fixUrlNull(url: String?): String? = if (url.isNullOrBlank()) null else fixUrl(url)
+
+fun MainAPI.newMovieSearchResponse(
+    name: String,
+    url: String,
+    type: TvType = TvType.Movie,
+    fix: Boolean = true,
+    initializer: MovieSearchResponse.() -> Unit = {}
+): MovieSearchResponse = MovieSearchResponse(
+    name = name,
+    url = if (fix) fixUrl(url) else url,
+    apiName = this.name,
+    type = type
+).apply(initializer)
+
+fun MainAPI.newTvSeriesSearchResponse(
+    name: String,
+    url: String,
+    type: TvType = TvType.TvSeries,
+    fix: Boolean = true,
+    initializer: TvSeriesSearchResponse.() -> Unit = {}
+): TvSeriesSearchResponse = TvSeriesSearchResponse(
+    name = name,
+    url = if (fix) fixUrl(url) else url,
+    apiName = this.name,
+    type = type
+).apply(initializer)
+
+fun MainAPI.newAnimeSearchResponse(
+    name: String,
+    url: String,
+    type: TvType = TvType.Anime,
+    fix: Boolean = true,
+    initializer: AnimeSearchResponse.() -> Unit = {}
+): AnimeSearchResponse = AnimeSearchResponse(
+    name = name,
+    url = if (fix) fixUrl(url) else url,
+    apiName = this.name,
+    type = type
+).apply(initializer)
+
+fun MainAPI.newLiveSearchResponse(
+    name: String,
+    url: String,
+    type: TvType = TvType.Live,
+    fix: Boolean = true,
+    initializer: LiveSearchResponse.() -> Unit = {}
+): LiveSearchResponse = LiveSearchResponse(
+    name = name,
+    url = if (fix) fixUrl(url) else url,
+    apiName = this.name,
+    type = type
+).apply(initializer)
+
+private fun dataString(data: Any?): String = when (data) {
+    is String -> data
+    null -> ""
+    else -> AppUtils.run { data.toJson() }
+}
+
+suspend fun <T> MainAPI.newMovieLoadResponse(
+    name: String,
+    url: String,
+    type: TvType,
+    data: T?,
+    initializer: suspend MovieLoadResponse.() -> Unit = {}
+): MovieLoadResponse = MovieLoadResponse(
+    name = name, url = fixUrl(url), apiName = this.name, type = type, dataUrl = dataString(data)
+).apply { initializer() }
+
+suspend fun MainAPI.newMovieLoadResponse(
+    name: String,
+    url: String,
+    type: TvType,
+    dataUrl: String,
+    initializer: suspend MovieLoadResponse.() -> Unit = {}
+): MovieLoadResponse = MovieLoadResponse(
+    name = name, url = fixUrl(url), apiName = this.name, type = type, dataUrl = dataUrl
+).apply { initializer() }
+
+suspend fun MainAPI.newTvSeriesLoadResponse(
+    name: String,
+    url: String,
+    type: TvType,
+    episodes: List<Episode>,
+    initializer: suspend TvSeriesLoadResponse.() -> Unit = {}
+): TvSeriesLoadResponse = TvSeriesLoadResponse(
+    name = name, url = fixUrl(url), apiName = this.name, type = type, episodes = episodes
+).apply { initializer() }
+
+suspend fun MainAPI.newAnimeLoadResponse(
+    name: String,
+    url: String,
+    type: TvType,
+    comingSoonIfNone: Boolean = true,
+    initializer: suspend AnimeLoadResponse.() -> Unit = {}
+): AnimeLoadResponse {
+    val resp = AnimeLoadResponse(name = name, url = fixUrl(url), apiName = this.name, type = type)
+    resp.initializer()
+    if (comingSoonIfNone && resp.episodes.values.all { it.isEmpty() }) resp.comingSoon = true
+    return resp
+}
+
+suspend fun MainAPI.newLiveStreamLoadResponse(
+    name: String,
+    url: String,
+    dataUrl: String,
+    initializer: suspend LiveStreamLoadResponse.() -> Unit = {}
+): LiveStreamLoadResponse = LiveStreamLoadResponse(
+    name = name, url = fixUrl(url), apiName = this.name, dataUrl = dataUrl
+).apply { initializer() }
+
+fun MainAPI.newEpisode(
+    url: String,
+    initializer: Episode.() -> Unit = {},
+    fix: Boolean = true
+): Episode = Episode(data = if (fix) fixUrl(url) else url).apply(initializer)
+
+fun <T> MainAPI.newEpisode(
+    data: T,
+    initializer: Episode.() -> Unit = {}
+): Episode = Episode(data = dataString(data)).apply(initializer)
+
+fun newHomePageResponse(
+    name: String,
+    list: List<SearchResponse>,
+    hasNext: Boolean? = null
+): HomePageResponse = HomePageResponse(listOf(HomePageList(name, list)), hasNext ?: list.isNotEmpty())
+
+fun newHomePageResponse(
+    data: MainPageRequest,
+    list: List<SearchResponse>,
+    hasNext: Boolean? = null
+): HomePageResponse = HomePageResponse(
+    listOf(HomePageList(data.name, list, data.horizontalImages)), hasNext ?: list.isNotEmpty()
+)
+
+fun newHomePageResponse(list: HomePageList, hasNext: Boolean? = null): HomePageResponse =
+    HomePageResponse(listOf(list), hasNext ?: list.list.isNotEmpty())
+
+fun newHomePageResponse(list: List<HomePageList>, hasNext: Boolean? = null): HomePageResponse =
+    HomePageResponse(list, hasNext ?: list.any { it.list.isNotEmpty() })
+
+fun mainPageOf(vararg elements: Pair<String, String>): List<MainPageData> =
+    elements.map { (data, name) -> MainPageData(name = name, data = data) }
+
+fun mainPageOf(vararg elements: MainPageData): List<MainPageData> = elements.toList()
+
+fun mainPage(url: String, name: String, horizontalImages: Boolean = false): MainPageData =
+    MainPageData(name, url, horizontalImages)
+
+fun List<SearchResponse>.toNewSearchResponseList(hasNext: Boolean? = null): SearchResponseList =
+    SearchResponseList(this, hasNext ?: isNotEmpty())
+
+fun newSearchResponseList(list: List<SearchResponse>, hasNext: Boolean? = null): SearchResponseList =
+    list.toNewSearchResponseList(hasNext)
+
+suspend fun newSubtitleFile(
+    lang: String,
+    url: String,
+    initializer: suspend SubtitleFile.() -> Unit = {}
+): SubtitleFile = SubtitleFile(lang, url).apply { initializer() }
+
+fun base64DecodeArray(string: String): ByteArray =
+    android.util.Base64.decode(string, android.util.Base64.DEFAULT)
 
 internal fun fixUrlHelper(url: String, baseUrl: String): String {
     val trimmed = url.trim()

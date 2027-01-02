@@ -91,6 +91,7 @@ object KotlinBackend {
             )
             cloudStream = CloudStreamManager(appCtx, configDir, filesDir, cacheDir)
             cloudStream.loadAllInstalledPlugins()
+            Thread { runCatching { cloudStream.refreshInstalled() } }.start()
             initialized = true
             true
         }
@@ -105,7 +106,23 @@ object KotlinBackend {
         val norm = nameOrKey.trim().lowercase(Locale.US)
         return allProviders().firstOrNull {
             it.label.lowercase(Locale.US) == norm || it.key.lowercase(Locale.US) == norm
-        } ?: movieBox
+        } ?: if (norm.isEmpty()) movieBox else UnavailableProvider(nameOrKey.trim())
+    }
+
+    /** Stands in for a plugin that did not load, instead of silently using MovieBox. */
+    private class UnavailableProvider(name: String) : BackendProvider {
+        override val label: String = name
+        override val key: String = name
+        private fun fail(): Nothing =
+            throw IllegalStateException("$label is not loaded. Check CloudStream plugins in Settings.")
+        override fun homepage(tabId: String, page: Int): List<ProviderCatalogItem> = fail()
+        override fun search(query: String, page: Int): List<ProviderCatalogItem> = fail()
+        override fun details(subjectId: String): ProviderDetails = fail()
+        override fun streams(
+            details: ProviderDetails,
+            season: Int,
+            episode: Int
+        ): Pair<List<ProviderStream>, List<ProviderSubtitle>> = fail()
     }
 
     private fun isProviderEnabled(cfg: BackendConfig, p: BackendProvider): Boolean = when (p.key) {
@@ -465,9 +482,10 @@ object KotlinBackend {
         }
 
         val playsDirect = cur.provider.key == "mxplayer" || resolved.url.startsWith("magnet:", true)
-        val needsProxy = !playsDirect && (resolved.headers.isNotEmpty() || CastleProvider.hasInMemoryPlaylist(resolved.url))
+        val hiddenType = resolved.streamType?.takeIf { !resolved.url.contains(".$it", true) }
+        val needsProxy = !playsDirect && (resolved.headers.isNotEmpty() || hiddenType != null || CastleProvider.hasInMemoryPlaylist(resolved.url))
         val (finalUrl, finalHeaders) = if (needsProxy) {
-            val proxied = proxy.start(resolved.url, resolved.headers)
+            val proxied = proxy.start(resolved.url, resolved.headers, resolved.streamType)
             if (proxied != null) proxied to emptyList() else resolved.url to resolved.headers
         } else {
             proxy.stop()
@@ -561,6 +579,9 @@ object KotlinBackend {
         }
         if (!resolved.url.startsWith("http", true)) {
             return NativeActionResponse(ok = false, error = "Only HTTP/HTTPS streams can be downloaded.")
+        }
+        if (resolved.streamType != null) {
+            return NativeActionResponse(ok = false, error = "HLS/DASH streams can't be downloaded. Pick a direct source.")
         }
         val destDir = File(customDir.ifBlank { store.resolvedDownloadDir() })
         val subUrl = cur.subtitles.getOrNull(subtitleIndex)?.url ?: resolved.subtitleUrl

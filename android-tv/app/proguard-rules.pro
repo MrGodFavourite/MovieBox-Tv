@@ -12,7 +12,12 @@
 -keep class com.google.gson.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class okhttp3.** { *; }
--keep class kotlin.coroutines.** { *; }
+# Plugins call the Kotlin stdlib directly, so none of it may be removed or renamed
+-keep class kotlin.** { *; }
+-keep class okio.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-dontwarn com.fasterxml.jackson.**
+-dontwarn java.beans.**
 -keep class kotlinx.coroutines.** { *; }
 -keepattributes Signature,RuntimeVisibleAnnotations,AnnotationDefault,InnerClasses,EnclosingMethod
 

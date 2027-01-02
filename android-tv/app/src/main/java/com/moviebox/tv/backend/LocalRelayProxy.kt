@@ -47,8 +47,12 @@ class LocalRelayProxy {
         private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
     }
 
-    fun start(url: String, headers: List<Pair<String, String>>): String? {
+    @Volatile
+    private var targetType: String? = null
+
+    fun start(url: String, headers: List<Pair<String, String>>, type: String? = null): String? {
         stop()
+        targetType = type
         targetUrl = url
         targetHost = url.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
         targetHeaders = headers
@@ -70,8 +74,8 @@ class LocalRelayProxy {
                 }
             }
             val ext = when {
-                url.contains(".m3u8", true) -> "stream.m3u8"
-                url.contains(".mpd", true) -> "stream.mpd"
+                type == "m3u8" || url.contains(".m3u8", true) -> "stream.m3u8"
+                type == "mpd" || url.contains(".mpd", true) -> "stream.mpd"
                 url.contains(".mkv", true) -> "video.mkv"
                 else -> "video.mp4"
             }
@@ -324,8 +328,11 @@ class LocalRelayProxy {
                     val out = sock.getOutputStream()
                     val contentType = resp.header("Content-Type") ?: "application/octet-stream"
                     val finalUrl = resp.request.url
-                    val isHls = resp.isSuccessful && isHlsManifest(finalUrl.toString(), contentType)
-                    val isDash = resp.isSuccessful && !isHls && isDashManifest(finalUrl.toString(), contentType)
+                    val isMain = upstreamUrl == targetUrl
+                    val isHls = resp.isSuccessful &&
+                        ((isMain && targetType == "m3u8") || isHlsManifest(finalUrl.toString(), contentType))
+                    val isDash = resp.isSuccessful && !isHls &&
+                        ((isMain && targetType == "mpd") || isDashManifest(finalUrl.toString(), contentType))
 
                     if ((isHls || isDash) && method != "HEAD") {
                         val rawBytes = resp.body?.bytes() ?: ByteArray(0)

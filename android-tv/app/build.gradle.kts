@@ -119,6 +119,11 @@ dependencies {
     implementation("org.jsoup:jsoup:1.18.1")
     implementation("com.google.code.gson:gson:2.11.0")
 
+    // Same libraries and versions CloudStream plugins are compiled against.
+    implementation("com.github.Blatzar:NiceHttp:0.4.11")
+    // Keep Jackson at 2.13.1: newer versions break on API 24-25 TVs.
+    implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

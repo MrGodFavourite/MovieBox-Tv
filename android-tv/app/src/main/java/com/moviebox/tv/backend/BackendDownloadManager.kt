@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class BackendDownloadManager {
     private val executor = Executors.newSingleThreadExecutor()
-    private val cancelled = AtomicBoolean(false)
+    @Volatile
+    private var cancelled = AtomicBoolean(false)
 
     @Volatile
     private var currentTask: Future<*>? = null
@@ -41,7 +42,12 @@ class BackendDownloadManager {
         subtitleUrl: String? = null
     ): Pair<Boolean, String> {
         cancel()
-        cancelled.set(false)
+        // One flag per task, so a new download cannot un-cancel the old one.
+        val cancelled = AtomicBoolean(false)
+        this.cancelled = cancelled
+        if (url.substringBefore('?').let { it.endsWith(".m3u8", true) || it.endsWith(".mpd", true) }) {
+            return false to "HLS/DASH streams can't be downloaded. Pick a direct source."
+        }
 
         val safeName = title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifEmpty { "MovieBox_Video" }
         val ext = when {
@@ -51,7 +57,7 @@ class BackendDownloadManager {
         }
         destDir.mkdirs()
         val outFile = File(destDir, "$safeName.$ext")
-        val partFile = File(destDir, "$safeName.$ext.part")
+        val partFile = File(destDir, "$safeName.${Integer.toHexString(url.substringBefore('?').hashCode())}.$ext.part")
 
         currentStatus = NativeDownloadStatus(
             active = true,
@@ -74,6 +80,11 @@ class BackendDownloadManager {
                 }
 
                 NetworkModule.sharedClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.code == 416) partFile.delete()
+                    val type = resp.header("Content-Type").orEmpty().lowercase()
+                    if (resp.isSuccessful && (type.contains("mpegurl") || type.contains("dash+xml"))) {
+                        throw IllegalStateException("This source is a playlist, not a video file.")
+                    }
                     if (!resp.isSuccessful && resp.code != 206) {
                         currentStatus = NativeDownloadStatus(
                             active = false,

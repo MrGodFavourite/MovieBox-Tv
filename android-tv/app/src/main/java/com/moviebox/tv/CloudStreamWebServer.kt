@@ -21,6 +21,18 @@ class CloudStreamWebServer(
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var worker: Thread? = null
+    private var wrongTries = 0
+
+    /** Shown only on the TV screen; required with every install request. */
+    val pin: String = (100000 + java.security.SecureRandom().nextInt(900000)).toString()
+
+    @Synchronized
+    private fun checkPin(entered: String): Boolean {
+        if (wrongTries >= 5) return false
+        if (entered == pin) return true
+        wrongTries++
+        return false
+    }
 
     val url: String
         get() {
@@ -86,7 +98,12 @@ class CloudStreamWebServer(
                         ?.let { URLDecoder.decode(it, "UTF-8") }
                         ?.trim()
                         .orEmpty()
-                    val (ok, msg) = if (rawUrl.isBlank()) {
+                    val entered = body.split("&")
+                        .firstOrNull { it.startsWith("pin=") }
+                        ?.substringAfter("pin=")?.trim().orEmpty()
+                    val (ok, msg) = if (!checkPin(entered)) {
+                        false to "Wrong PIN. After 5 wrong tries, reopen this screen on the TV."
+                    } else if (rawUrl.isBlank()) {
                         false to "Please enter a CloudStream repository or .cs3 URL."
                     } else {
                         onInstallUrl(rawUrl)
@@ -146,6 +163,7 @@ class CloudStreamWebServer(
                 <p>Paste a CloudStream 3 repository link (<code>repo.json</code>, <code>plugins.json</code>, or <code>cloudstreamrepo://...</code>) or a direct <code>.cs3</code> plugin URL to install on your TV.</p>
                 $banner
                 <form method="POST" action="/install">
+                  <input type="text" name="pin" inputmode="numeric" maxlength="6" placeholder="PIN shown on the TV" required />
                   <input type="text" name="url" placeholder="https://example.com/repo.json or cloudstreamrepo://..." required autofocus />
                   <button type="submit">Add to TV</button>
                 </form>

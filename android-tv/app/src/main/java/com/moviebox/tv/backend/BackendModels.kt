@@ -42,7 +42,9 @@ data class ProviderStream(
     val headers: List<Pair<String, String>> = emptyList(),
     val subtitleUrl: String? = null,
     val isTorrent: Boolean = false,
-    val seeders: Int = 0
+    val seeders: Int = 0,
+    /** "m3u8" or "mpd" when the URL alone does not show it. */
+    val streamType: String? = null
 ) {
     val isHttps: Boolean get() = url.startsWith("https://", ignoreCase = true)
 }

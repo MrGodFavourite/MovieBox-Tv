@@ -161,9 +161,6 @@ data class SearchResponseList(
     val hasNext: Boolean = false
 )
 
-fun List<SearchResponse>.toNewSearchResponseList(hasNext: Boolean = false): SearchResponseList =
-    SearchResponseList(this, hasNext)
-
 data class Episode(
     var data: String,
     var name: String? = null,
@@ -340,7 +337,7 @@ data class LiveStreamLoadResponse(
 
 data class HomePageList(
     val name: String,
-    val list: List<SearchResponse>,
+    var list: List<SearchResponse>,
     val isHorizontalImages: Boolean = false
 )
 
@@ -362,13 +359,10 @@ data class MainPageRequest(
 )
 
 data class SubtitleFile(
-    val lang: String,
-    val url: String,
-    val headers: Map<String, String>? = null
+    var lang: String,
+    var url: String,
+    var headers: Map<String, String>? = null
 )
-
-fun mainPageOf(vararg elements: Pair<String, String>): List<MainPageData> =
-    elements.map { (data, name) -> MainPageData(name = name, data = data) }
 
 fun getQualityFromString(str: String?): SearchQuality? {
     val s = str?.lowercase()?.replace(" ", "")?.trim() ?: return null

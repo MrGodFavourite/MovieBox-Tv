@@ -62,7 +62,8 @@ class BackupManager(
                 val f = File(src, File(rel).name)
                 if (f.isFile && f.length() > 0) {
                     val dst = File(filesDir, rel)
-                    copyAtomically(f, dst)
+                    // A late restore must never replace newer local data.
+                    if (!dst.isFile || dst.length() == 0L) copyAtomically(f, dst)
                 }
             }
         } catch (_: Exception) {

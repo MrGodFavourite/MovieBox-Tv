@@ -14,6 +14,10 @@ abstract class Plugin {
     val registeredApis: MutableList<MainAPI> = mutableListOf()
     val registeredExtractors: MutableList<ExtractorApi> = mutableListOf()
 
+    var resources: android.content.res.Resources? = null
+    var openSettings: ((context: Context) -> Unit)? = null
+    var filename: String? = null
+
     open fun load(context: Context) {
         load()
     }

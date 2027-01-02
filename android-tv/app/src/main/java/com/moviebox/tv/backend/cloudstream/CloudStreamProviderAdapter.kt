@@ -28,6 +28,11 @@ import com.moviebox.tv.backend.ProviderSubtitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -46,7 +51,24 @@ class CloudStreamProviderAdapter(
         .trim('_')
 
     private val loadCache = ConcurrentHashMap<String, LoadResponse>()
-    private val episodeDataCache = ConcurrentHashMap<String, Map<Pair<Int, Int>, String>>()
+    private val episodeDataCache = ConcurrentHashMap<String, Map<Pair<Int, Int>, List<Pair<String, String>>>>()
+
+    /** Hard time limit for plugin code, which may block or never return. */
+    private fun <T> bounded(seconds: Long, block: suspend () -> T): T {
+        val task = pool.submit(Callable { runBlocking(Dispatchers.IO) { block() } })
+        return try {
+            task.get(seconds, TimeUnit.SECONDS)
+        } catch (e: TimeoutException) {
+            task.cancel(true)
+            throw IllegalStateException("$label timed out after ${seconds}s")
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
+    }
+
+    private companion object {
+        val pool = Executors.newCachedThreadPool()
+    }
 
     private fun isSeriesType(type: TvType?): Boolean = when (type) {
         TvType.TvSeries, TvType.Anime, TvType.Cartoon, TvType.AsianDrama, TvType.OVA -> true
@@ -97,7 +119,7 @@ class CloudStreamProviderAdapter(
                 for (idx in indicesToTry) {
                     val mp = api.mainPage[idx]
                     val resp = runCatching {
-                        api.getMainPage(safePage, MainPageRequest(mp.name, mp.data, mp.horizontalImages))
+                        bounded(30) { api.getMainPage(safePage, MainPageRequest(mp.name, mp.data, mp.horizontalImages)) }
                     }.onFailure { lastErr = it }.getOrNull()
                     resp?.items?.forEach { list ->
                         list.list.forEach { sr ->
@@ -110,7 +132,7 @@ class CloudStreamProviderAdapter(
                 }
             } else if (api.hasMainPage) {
                 val resp = runCatching {
-                    api.getMainPage(safePage, MainPageRequest("", "", false))
+                    bounded(30) { api.getMainPage(safePage, MainPageRequest("", "", false)) }
                 }.onFailure { lastErr = it }.getOrNull()
                 resp?.items?.forEach { list ->
                     list.list.forEach { sr ->
@@ -134,16 +156,16 @@ class CloudStreamProviderAdapter(
         val safePage = page.coerceAtLeast(1)
         return runBlocking(Dispatchers.IO) {
             var lastErr: Throwable? = null
-            var list = runCatching { api.search(q, safePage)?.items }
+            var list = runCatching { bounded(30) { api.search(q, safePage) }?.items }
                 .onFailure { lastErr = it }
                 .getOrNull()
             if (list.isNullOrEmpty() && safePage == 1) {
-                list = runCatching { api.search(q) }
+                list = runCatching { bounded(30) { api.search(q) } }
                     .onFailure { lastErr = it }
                     .getOrNull()
             }
             if (list.isNullOrEmpty() && safePage == 1) {
-                list = runCatching { api.quickSearch(q) }
+                list = runCatching { bounded(20) { api.quickSearch(q) } }
                     .onFailure { lastErr = it }
                     .getOrNull()
             }
@@ -162,41 +184,39 @@ class CloudStreamProviderAdapter(
     }
 
     override fun details(subjectId: String): ProviderDetails {
-        val loaded = runBlocking(Dispatchers.IO) { api.load(subjectId) }
+        val loaded = bounded(45) { api.load(subjectId) }
             ?: throw IllegalStateException("$label could not load title details.")
         loadCache[subjectId] = loaded
 
-        val allEpisodes: List<Episode> = when (loaded) {
-            is TvSeriesLoadResponse -> loaded.episodes
-            is AnimeLoadResponse -> loaded.episodes.values.firstOrNull().orEmpty()
+        // Anime keeps one list per dub/sub track; keep all of them.
+        val tracks: List<Pair<String, List<Episode>>> = when (loaded) {
+            is TvSeriesLoadResponse -> listOf("" to loaded.episodes)
+            is AnimeLoadResponse -> loaded.episodes.map { (dub, eps) ->
+                (if (loaded.episodes.size > 1) dub.name else "") to eps
+            }
             else -> emptyList()
         }
 
         val isSeries = loaded is TvSeriesLoadResponse ||
-            loaded is AnimeLoadResponse ||
-            allEpisodes.isNotEmpty()
+            loaded is AnimeLoadResponse
 
         val seasons = mutableListOf<ProviderSeason>()
         if (isSeries) {
-            val bySeason = linkedMapOf<Int, MutableList<Pair<Int, String>>>()
-            var fallbackEp = 1
-            for (ep in allEpisodes) {
-                val sNum = (ep.season ?: 1).coerceAtLeast(1)
-                val bucket = bySeason.getOrPut(sNum) { mutableListOf() }
-                val eNum = (ep.episode ?: (bucket.size + 1)).coerceAtLeast(1)
-                bucket.add(eNum to ep.data)
-                fallbackEp++
-            }
-            val epMap = HashMap<Pair<Int, Int>, String>()
-            for ((sNum, eps) in bySeason.toSortedMap()) {
-                val sorted = eps.sortedBy { it.first }
-                val epNums = mutableListOf<Int>()
-                for ((eNum, data) in sorted) {
-                    epNums.add(eNum)
-                    epMap[sNum to eNum] = data
+            val epMap = LinkedHashMap<Pair<Int, Int>, MutableList<Pair<String, String>>>()
+            for ((tag, episodes) in tracks) {
+                val counts = HashMap<Int, Int>()
+                for (ep in episodes) {
+                    val sNum = (ep.season ?: 1).coerceAtLeast(0)
+                    val next = (counts[sNum] ?: 0) + 1
+                    counts[sNum] = next
+                    val eNum = (ep.episode ?: next).coerceAtLeast(1)
+                    epMap.getOrPut(sNum to eNum) { mutableListOf() }.add(tag to ep.data)
                 }
-                seasons.add(ProviderSeason(sNum, epNums.distinct()))
             }
+            // Specials (season 0) go last so a series still opens on season 1.
+            epMap.keys.groupBy { it.first }.entries
+                .sortedBy { if (it.key == 0) Int.MAX_VALUE else it.key }
+                .forEach { (s, keys) -> seasons.add(ProviderSeason(s, keys.map { it.second }.sorted())) }
             episodeDataCache[subjectId] = epMap
         }
 
@@ -229,50 +249,52 @@ class CloudStreamProviderAdapter(
         episode: Int
     ): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
         val loaded = loadCache[details.id] ?: run {
-            val fresh = runBlocking(Dispatchers.IO) { api.load(details.id) }
+            val fresh = bounded(45) { api.load(details.id) }
             if (fresh != null) {
                 loadCache[details.id] = fresh
             }
             fresh
         }
 
-        val dataString: String = when {
-            details.series -> {
-                val map = episodeDataCache[details.id]
-                map?.get(season to episode)
-                    ?: map?.entries?.firstOrNull { it.key.first == season }?.value
-                    ?: map?.values?.firstOrNull()
-                    ?: when (loaded) {
-                        is TvSeriesLoadResponse -> loaded.episodes.firstOrNull()?.data
-                        is AnimeLoadResponse -> loaded.episodes.values.firstOrNull()?.firstOrNull()?.data
-                        else -> null
-                    }
-                    ?: details.id
-            }
-            loaded is MovieLoadResponse -> loaded.dataUrl.ifBlank { details.id }
-            loaded is LiveStreamLoadResponse -> loaded.dataUrl.ifBlank { details.id }
-            else -> details.id
+        val targets: List<Pair<String, String>> = when {
+            details.series -> episodeDataCache[details.id]?.get(season to episode)
+                ?: throw IllegalStateException("S${season}E$episode is not listed by $label.")
+            loaded is MovieLoadResponse -> listOf("" to loaded.dataUrl.ifBlank { details.id })
+            loaded is LiveStreamLoadResponse -> listOf("" to loaded.dataUrl.ifBlank { details.id })
+            else -> listOf("" to details.id)
         }
 
         val links = mutableListOf<ExtractorLink>()
+        val linkTags = ConcurrentHashMap<String, String>()
         val subs = mutableListOf<SubtitleFile>()
 
-        runBlocking(Dispatchers.IO) {
-            api.loadLinks(
-                data = dataString,
-                isCasting = false,
-                subtitleCallback = { sub ->
-                    if (sub.url.isNotBlank()) synchronized(subs) { subs.add(sub) }
-                },
-                callback = { link ->
-                    if (link.url.isNotBlank()) synchronized(links) { links.add(link) }
+        var failure: Throwable? = null
+        for ((tag, data) in targets) {
+            // Keep whatever was found before an error or timeout.
+            runCatching {
+                bounded(60) {
+                    api.loadLinks(
+                        data = data,
+                        isCasting = false,
+                        subtitleCallback = { sub ->
+                            if (sub.url.isNotBlank()) synchronized(subs) { subs.add(sub) }
+                        },
+                        callback = { link ->
+                            if (link.url.isNotBlank()) {
+                                if (tag.isNotEmpty()) linkTags[link.url.trim()] = tag
+                                synchronized(links) { links.add(link) }
+                            }
+                        }
+                    )
                 }
-            )
+            }.onFailure { failure = it }
         }
+        val found = synchronized(links) { links.toList() }
+        if (found.isEmpty()) failure?.let { throw IllegalStateException(it.message ?: it.javaClass.simpleName, it) }
 
         val seenUrls = HashSet<String>()
         val outStreams = mutableListOf<ProviderStream>()
-        for (link in links) {
+        for (link in found) {
             val u = link.url.trim()
             if (u.isEmpty() || !seenUrls.add(u)) continue
             val parsed = MetadataParser.parseBadges("${link.name} ${link.source}")
@@ -298,7 +320,13 @@ class CloudStreamProviderAdapter(
             outStreams.add(
                 ProviderStream(
                     url = u,
-                    server = link.name.ifBlank { link.source.ifBlank { label } },
+                    server = link.name.ifBlank { link.source.ifBlank { label } } +
+                        (linkTags[u]?.let { " [$it]" } ?: ""),
+                    streamType = when (link.type) {
+                        ExtractorLinkType.M3U8 -> "m3u8"
+                        ExtractorLinkType.DASH -> "mpd"
+                        else -> null
+                    },
                     addon = label,
                     filename = link.name,
                     resolution = res,
@@ -315,7 +343,7 @@ class CloudStreamProviderAdapter(
 
         outStreams.sortByDescending { it.resolution }
 
-        val outSubs = subs
+        val outSubs = synchronized(subs) { subs.toList() }
             .distinctBy { it.url }
             .map { ProviderSubtitle(name = it.lang.ifBlank { "Subtitle" }, url = it.url) }
 

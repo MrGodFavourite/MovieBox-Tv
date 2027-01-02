@@ -2,8 +2,8 @@ package com.lagradost.cloudstream3.utils
 
 import android.os.Handler
 import android.os.Looper
-import com.google.gson.reflect.TypeToken
-import com.lagradost.cloudstream3.CloudStreamGson
+import com.fasterxml.jackson.core.type.TypeReference
+import com.lagradost.cloudstream3.mapper
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import kotlinx.coroutines.CoroutineScope
@@ -46,11 +46,11 @@ open class ExtractorLink(
     open val source: String,
     open val name: String,
     open val url: String,
-    open val referer: String = "",
-    open val quality: Int = Qualities.Unknown.value,
-    open val type: ExtractorLinkType = inferType(url),
-    open val headers: Map<String, String> = emptyMap(),
-    open val extractorData: String? = null
+    open var referer: String = "",
+    open var quality: Int = Qualities.Unknown.value,
+    open var type: ExtractorLinkType = inferType(url),
+    open var headers: Map<String, String> = emptyMap(),
+    open var extractorData: String? = null
 ) {
     constructor(
         source: String,
@@ -89,39 +89,16 @@ open class ExtractorLink(
     }
 }
 
-class ExtractorLinkBuilder(
-    var source: String,
-    var name: String,
-    var url: String,
-    var type: ExtractorLinkType? = null
-) {
-    var referer: String = ""
-    var quality: Int = Qualities.Unknown.value
-    var headers: Map<String, String> = emptyMap()
-    var extractorData: String? = null
-
-    fun build(): ExtractorLink = ExtractorLink(
-        source = source,
-        name = name,
-        url = url,
-        referer = referer,
-        quality = quality,
-        type = type ?: ExtractorLink.inferType(url),
-        headers = headers,
-        extractorData = extractorData
-    )
-}
-
 suspend fun newExtractorLink(
     source: String,
     name: String,
     url: String,
     type: ExtractorLinkType? = null,
-    initializer: suspend ExtractorLinkBuilder.() -> Unit = {}
+    initializer: suspend ExtractorLink.() -> Unit = {}
 ): ExtractorLink {
-    val builder = ExtractorLinkBuilder(source, name, url, type)
-    builder.initializer()
-    return builder.build()
+    val link = ExtractorLink(source = source, name = name, url = url, type = type ?: ExtractorLink.inferType(url))
+    link.initializer()
+    return link
 }
 
 fun getQualityFromName(qualityName: String?): Int {
@@ -224,17 +201,15 @@ suspend fun loadExtractor(
 ): Boolean = loadExtractor(url, null, subtitleCallback, callback)
 
 object AppUtils {
-    inline fun <reified T> parseJson(text: String): T {
-        val type = object : TypeToken<T>() {}.type
-        return CloudStreamGson.gson.fromJson(text, type)
+    inline fun <reified T> parseJson(value: String): T =
+        mapper.readValue(value, object : TypeReference<T>() {})
+
+    inline fun <reified T> tryParseJson(value: String?): T? {
+        if (value.isNullOrBlank()) return null
+        return runCatching { parseJson<T>(value) }.getOrNull()
     }
 
-    inline fun <reified T> tryParseJson(text: String?): T? {
-        if (text.isNullOrBlank()) return null
-        return runCatching { parseJson<T>(text) }.getOrNull()
-    }
-
-    fun toJson(obj: Any): String = CloudStreamGson.gson.toJson(obj)
+    fun Any.toJson(): String = if (this is String) this else mapper.writeValueAsString(this)
 }
 
 object M3u8Helper {

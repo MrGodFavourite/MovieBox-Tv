@@ -58,7 +58,7 @@ open class ExtractorLink(
         url: String,
         referer: String,
         quality: Int,
-        isM3u8: Boolean = false,
+        isM3u8: Boolean,
         headers: Map<String, String> = emptyMap(),
         extractorData: String? = null
     ) : this(

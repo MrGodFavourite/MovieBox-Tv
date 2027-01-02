@@ -186,12 +186,12 @@ class MovieBoxBackendTest {
                 append((ch.code xor mask).toChar())
             }
         }
-        assertEquals(sampleUrl, PikaShowProvider.decodeLayerA(enc))
+        assertEquals(sampleUrl, PikaShowProvider.decodeLayerA(enc).first().second)
 
         val headers = PikaShowProvider.parseCookieHeaders(
-            "Referer=https://embed.example.com/|User-Agent=CustomUA/1.0|session=abc",
+            "Referer=https://embed.example.com/;User-Agent=CustomUA/1.0;session=abc",
             "DefaultUA"
-        )
+        ).toMap()
         assertEquals("https://embed.example.com/", headers["Referer"])
         assertEquals("CustomUA/1.0", headers["User-Agent"])
         assertEquals("session=abc", headers["Cookie"])

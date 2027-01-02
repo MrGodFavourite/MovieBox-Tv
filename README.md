@@ -150,7 +150,7 @@ MovieBox TV includes **12 zero-overhead flat themes** synchronized across Home, 
 Requires **JDK 17** and the Android SDK (`compileSdk 34`, `minSdk 24`):
 
 ```bash
-git clone -b kotlin-rewrite https://github.com/MrGodFavourite/MovieBox-Tv.git
+git clone https://github.com/MrGodFavourite/MovieBox-Tv.git
 cd MovieBox-Tv/android-tv
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```

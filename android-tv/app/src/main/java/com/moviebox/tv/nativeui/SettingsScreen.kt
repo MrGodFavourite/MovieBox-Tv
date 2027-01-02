@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moviebox.tv.AppTheme
 
-val SETTINGS_SECTIONS = listOf("General", "Sources & Addons", "Appearance", "Storage & Updates")
+val SETTINGS_SECTIONS = listOf("General", "Sources & Extensions", "Appearance", "Storage & Updates")
 
 enum class SettingKind { PICKER, VALUE, TOGGLE, STATUS }
 

@@ -851,7 +851,7 @@ private fun icon(item: MenuItem): ImageVector = when (item) {
     MenuItem.DOWNLOAD -> AppIcons.FileDownload
     MenuItem.HISTORY -> AppIcons.Schedule
     MenuItem.LIVE_TV -> AppIcons.Tv
-    MenuItem.ADDONS -> AppIcons.Extension
+    MenuItem.EXTENSIONS -> AppIcons.Extension
     MenuItem.SETTINGS -> Icons.Outlined.Settings
 }
 
@@ -1023,6 +1023,6 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
             }
         }
     }
-    Text("▲ Switch Source (MovieBox, 4KHDHub, Dramachi, MX Player, AniFam, Addons)  •  ◀ Menu", color = Dim, fontSize = 26.sp,
+    Text("▲ Switch Source (MovieBox, 4KHDHub, MX Player, AniFam, CloudStream)  •  ◀ Menu", color = Dim, fontSize = 26.sp,
         textAlign = TextAlign.Center, modifier = Modifier.at(1033, 1162).width(1207.dp))
 }

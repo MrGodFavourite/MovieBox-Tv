@@ -67,14 +67,19 @@ data class NativeDownloadStatus(
 data class NativeSourceEntry(val label: String, val key: String, val enabled: Boolean)
 
 @Immutable
-data class NativeAddonEntry(val name: String, val url: String, val enabled: Boolean)
+data class NativeCloudStreamRepo(
+    val name: String,
+    val url: String,
+    val pluginCount: Int = 0
+)
 
 @Immutable
-data class NativeAddonCatalog(
-    val label: String,
-    val manifestUrl: String,
-    val type: String,
-    val catalogId: String
+data class NativeCloudStreamPlugin(
+    val internalName: String,
+    val name: String,
+    val language: String,
+    val installed: Boolean,
+    val enabled: Boolean
 )
 
 @Immutable
@@ -85,9 +90,9 @@ data class NativeSettingsResponse(
     val theme: String = "OLED",
     val downloadDir: String = "",
     val sources: List<NativeSourceEntry> = emptyList(),
-    val addons: List<NativeAddonEntry> = emptyList(),
+    val csRepos: List<NativeCloudStreamRepo> = emptyList(),
+    val csPlugins: List<NativeCloudStreamPlugin> = emptyList(),
     val browsePresets: List<String> = emptyList(),
-    val addonCatalogs: List<NativeAddonCatalog> = emptyList(),
     val error: String? = null
 )
 
@@ -101,9 +106,7 @@ data class NativeActionResponse(
 )
 
 /**
- * Pure Kotlin drop-in replacement for the old JNI bridge.
- * Preserves the exact API contract expected by `NativeUi.kt`, `Screens.kt`,
- * `SettingsScreen.kt`, `DialogManager.kt`, and `MainActivity.kt` with zero `.so` / Rust dependencies.
+ * Pure Kotlin backend bridge for the Compose Android TV UI (zero Rust/JNI).
  */
 object NativeBridge {
     val isAvailable: Boolean

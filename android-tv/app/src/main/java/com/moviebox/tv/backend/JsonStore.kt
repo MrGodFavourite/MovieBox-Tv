@@ -11,18 +11,8 @@ data class BackendConfig(
     var downloadDir: String? = null,
     var movieboxEnabled: Boolean = true,
     var fourkhdhubEnabled: Boolean = true,
-    var dramachiEnabled: Boolean = true,
     var mxplayerEnabled: Boolean = true,
-    var anifamEnabled: Boolean = true,
-    var bdixCircleFtpEnabled: Boolean = false,
-    var bdixDhakaFlixEnabled: Boolean = false,
-    var addonsEnabled: Boolean = true
-)
-
-data class StoredAddon(
-    val name: String,
-    val manifestUrl: String,
-    var enabled: Boolean = true
+    var anifamEnabled: Boolean = true
 )
 
 data class StoredHistoryItem(
@@ -51,7 +41,7 @@ data class StoredFavoriteItem(
 )
 
 /**
- * Thread-safe synchronized JSON store compatible with `main`'s config/data/backup layout.
+ * Thread-safe synchronized JSON store for app config, watch history, and favorites.
  */
 class JsonStore(
     private val configDir: File,
@@ -62,31 +52,8 @@ class JsonStore(
     private val lock = Any()
 
     private val configFile = File(configDir, "config.json")
-    private val addonsFile = File(configDir, "addons_config.json")
-    private val addonsSeededFile = File(configDir, "addons_seeded.json")
     private val historyFile = File(dataDir, "history.json")
     private val favoritesFile = File(dataDir, "favorites.json")
-
-    companion object {
-        val DEFAULT_ADDONS: List<Pair<String, String>> = listOf(
-            "Torrentio" to "https://torrentio.strem.fun/manifest.json",
-            "NoTorrent2" to "https://addon.notorrent2.workers.dev/manifest.json",
-            "HDHub" to "https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjEwODBwLDcyMHAsNDgwcCIsInNvcnQiOiJkZXNjIn0/manifest.json",
-            "Absolute Cinema" to "https://cinema.debrid.in/manifest.json",
-            "PenguPlay" to "https://pengu.uk/manifest.json",
-            "WebStreamrMBG" to "https://87d6a6ef6b58-webstreamrmbg.baby-beamup.club/manifest.json",
-            "FlixNest" to "https://flixnest.app/flix-streams/manifest.json",
-            "TorrentClaw" to "https://torrentclaw.com/api/stremio/manifest.json",
-            "Nebula Streams" to "https://nebulastreams.onrender.com/manifest.json",
-            "AnimeStream" to "https://animestream-addon.keypop3750.workers.dev/manifest.json",
-            "YAStream" to "https://yastream.tamthai.de/manifest.json",
-            "Pipe" to "https://pipe.boringways.workers.dev/manifest.json",
-            "CNCVerse Bridge" to "https://cncverse.dpdns.org/manifest.json",
-            "ShowBox" to "https://showbox.codiv.dpdns.org/manifest.json",
-            "PlavioHD" to "https://hd.plavio.site/manifest.json",
-            "DesiTVHub" to "https://manifest.desitvhub.eu.org/manifest.json"
-        )
-    }
 
     private fun writeAtomically(file: File, content: String) {
         file.parentFile?.mkdirs()
@@ -109,12 +76,8 @@ class JsonStore(
             cfg.downloadDir = o.optString("download_dir", "").ifBlank { null }
             cfg.movieboxEnabled = o.optBoolean("moviebox_enabled", true)
             cfg.fourkhdhubEnabled = o.optBoolean("fourkhdhub_enabled", true)
-            cfg.dramachiEnabled = o.optBoolean("dramachi_enabled", true)
             cfg.mxplayerEnabled = o.optBoolean("mxplayer_enabled", true)
             cfg.anifamEnabled = o.optBoolean("anifam_enabled", true)
-            cfg.bdixCircleFtpEnabled = o.optBoolean("bdix_circleftp_enabled", false)
-            cfg.bdixDhakaFlixEnabled = o.optBoolean("bdix_dhakaflix_enabled", false)
-            cfg.addonsEnabled = o.optBoolean("addons_enabled", true)
         }
         cfg
     }
@@ -127,76 +90,14 @@ class JsonStore(
             if (!cfg.downloadDir.isNullOrBlank()) put("download_dir", cfg.downloadDir)
             put("moviebox_enabled", cfg.movieboxEnabled)
             put("fourkhdhub_enabled", cfg.fourkhdhubEnabled)
-            put("dramachi_enabled", cfg.dramachiEnabled)
             put("mxplayer_enabled", cfg.mxplayerEnabled)
             put("anifam_enabled", cfg.anifamEnabled)
-            put("bdix_circleftp_enabled", cfg.bdixCircleFtpEnabled)
-            put("bdix_dhakaflix_enabled", cfg.bdixDhakaFlixEnabled)
-            put("addons_enabled", cfg.addonsEnabled)
         }
         writeAtomically(configFile, o.toString(2))
     }
 
     fun resolvedDownloadDir(cfg: BackendConfig = loadConfig()): String =
         cfg.downloadDir?.takeIf { it.isNotBlank() } ?: defaultDownloadDir
-
-    fun loadAddons(): MutableList<StoredAddon> = synchronized(lock) {
-        val list = mutableListOf<StoredAddon>()
-        if (addonsFile.exists()) {
-            runCatching {
-                val arr = JSONArray(addonsFile.readText())
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val url = o.optString("manifest_url", o.optString("url", "")).trim()
-                    if (url.isEmpty()) continue
-                    val name = o.optString("name", url)
-                    val enabled = o.optBoolean("enabled", true)
-                    list.add(StoredAddon(name, url, enabled))
-                }
-            }
-        }
-        val seeded = HashSet<String>()
-        if (addonsSeededFile.exists()) {
-            runCatching {
-                val arr = JSONArray(addonsSeededFile.readText())
-                for (i in 0 until arr.length()) seeded.add(arr.optString(i).lowercase())
-            }
-        }
-        var changed = false
-        for ((name, url) in DEFAULT_ADDONS) {
-            val key = url.trim().trimEnd('/').lowercase()
-            if (key !in seeded) {
-                seeded.add(key)
-                if (list.none { it.manifestUrl.trim().trimEnd('/').lowercase() == key }) {
-                    list.add(StoredAddon(name, url, true))
-                }
-                changed = true
-            }
-        }
-        if (changed || !addonsFile.exists()) {
-            saveAddonsLocked(list)
-            val sArr = JSONArray()
-            seeded.forEach { sArr.put(it) }
-            writeAtomically(addonsSeededFile, sArr.toString())
-        }
-        list
-    }
-
-    fun saveAddons(list: List<StoredAddon>) = synchronized(lock) {
-        saveAddonsLocked(list)
-    }
-
-    private fun saveAddonsLocked(list: List<StoredAddon>) {
-        val arr = JSONArray()
-        for (a in list) {
-            arr.put(JSONObject().apply {
-                put("name", a.name)
-                put("manifest_url", a.manifestUrl)
-                put("enabled", a.enabled)
-            })
-        }
-        writeAtomically(addonsFile, arr.toString(2))
-    }
 
     fun loadHistory(): MutableList<StoredHistoryItem> = synchronized(lock) {
         val out = mutableListOf<StoredHistoryItem>()

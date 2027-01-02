@@ -2,11 +2,18 @@
 -keep class com.moviebox.tv.MainActivity { *; }
 -keep class com.moviebox.tv.LiveTvActivity { *; }
 -keep class com.moviebox.tv.KeepAliveService { *; }
+-keep class com.moviebox.tv.BuiltInPlayerActivity { *; }
 
-# Keep Rust JNI bridge
--keep class com.moviebox.tv.nativeui.NativeBridge {
-    native <methods>;
-}
+# Keep CloudStream 3 runtime compatibility shim and dependencies accessed by .cs3 DEX plugins
+-keep class com.lagradost.cloudstream3.** { *; }
+-keep interface com.lagradost.cloudstream3.** { *; }
+-keep @interface com.lagradost.cloudstream3.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class okhttp3.** { *; }
+-keep class kotlin.coroutines.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keepattributes Signature,RuntimeVisibleAnnotations,AnnotationDefault,InnerClasses,EnclosingMethod
 
 # Keep reflective StorageVolume path getters used on API 24-29
 -keepclassmembers class android.os.storage.StorageVolume {
@@ -14,13 +21,13 @@
     public java.lang.String getPath();
 }
 
-
 # OkHttp / DoH optional platform integrations
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+-dontwarn com.lagradost.cloudstream3.**
 
 # Media3 / ExoPlayer / ClearKey / OkHttpDataSource
 -keep class androidx.media3.** { *; }

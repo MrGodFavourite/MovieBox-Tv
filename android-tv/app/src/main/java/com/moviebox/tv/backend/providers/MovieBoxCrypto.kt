@@ -130,7 +130,7 @@ object MovieBoxCrypto {
     }
 
     fun generateXClientBuild(tsMs: Long, randPart: Int = Random.nextInt(0, 1000)): String {
-        val stamp = "${tsMs / 1000}${"%03d".format(tsMs % 1000)}000$randPart"
+        val stamp = "${tsMs / 1000}${String.format(java.util.Locale.US, "%03d", tsMs % 1000)}000$randPart"
         val hash = md5Hex("$STOCK_CERT_SHA256$BUILD_TAG_SALT$stamp".toByteArray(Charsets.UTF_8))
         return "$stamp.$hash-"
     }
@@ -273,6 +273,10 @@ object MovieBoxCrypto {
             headers["x-play-mode"] = "2"
             headers["x-family-mode"] = "0"
             headers["x-idle-data"] = "1"
+            headers["x-child-uid"] = "0"
+            headers["x-content-mode"] = "0"
+            headers["x-pm-active"] = "0"
+            headers["x-pm-level"] = "0"
         }
         if (options.extendedHeaders) {
             headers["x-timestamp"] = timestampMs.toString()

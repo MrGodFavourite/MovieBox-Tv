@@ -1,9 +1,11 @@
 package com.moviebox.tv.backend
 
 import android.util.Base64
+import com.moviebox.tv.backend.providers.MovieBoxProvider
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import okhttp3.Response
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
@@ -16,9 +18,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Localhost HTTP relay proxy for header-protected streams (AniFam HLS, MovieBox DASH/MP4, etc.).
+ * Localhost HTTP relay proxy for header-protected streams (AniFam HLS, MovieBox H5/DASH/MP4, CloudStream, etc.).
  * Rewrites HLS (.m3u8) and DASH (.mpd) manifests so variant playlists, keys, and media segments
- * all route through the proxy with the required upstream headers intact.
+ * all route through the proxy with the required upstream headers intact, and automatically retries
+ * MovieBox H5 CDN 403 responses with the alternate Referer (matching H5ProxyWorker).
  */
 class LocalRelayProxy {
     @Volatile
@@ -143,7 +146,6 @@ class LocalRelayProxy {
             return targetUrl
         }
 
-        // Fallback: resolve unexpected relative paths against the original targetUrl directory
         val baseHttp = targetUrl.toHttpUrlOrNull() ?: return targetUrl
         val rel = requestTarget.trimStart('/')
         return baseHttp.resolve(rel)?.toString() ?: targetUrl
@@ -223,6 +225,56 @@ class LocalRelayProxy {
             replaced.substring(openMatch.range.last + 1)
     }
 
+    private fun buildUpstreamRequest(
+        upstreamUrl: String,
+        method: String,
+        sendSensitive: Boolean,
+        rangeHeader: String?,
+        refererOverride: String? = null
+    ): Request {
+        val reqBuilder = Request.Builder().url(upstreamUrl)
+        if (method == "HEAD") reqBuilder.head() else reqBuilder.get()
+        for ((k, v) in targetHeaders) {
+            if (k.equals("X-Subtitle-Url", true)) continue
+            if ((k.equals("Cookie", true) || k.equals("Authorization", true)) && !sendSensitive) continue
+            if (refererOverride != null && k.equals("Referer", true)) continue
+            reqBuilder.header(k, v)
+        }
+        if (refererOverride != null) {
+            reqBuilder.header("Referer", refererOverride)
+        }
+        if (!rangeHeader.isNullOrBlank()) {
+            reqBuilder.header("Range", rangeHeader)
+        }
+        return reqBuilder.build()
+    }
+
+    private fun executeUpstreamWithFallback(
+        upstreamUrl: String,
+        method: String,
+        sendSensitive: Boolean,
+        rangeHeader: String?
+    ): Response {
+        val firstResp = NetworkModule.sharedClient.newCall(
+            buildUpstreamRequest(upstreamUrl, method, sendSensitive, rangeHeader)
+        ).execute()
+        if (firstResp.code == 403 || firstResp.code == 401) {
+            val currentRef = targetHeaders.firstOrNull { it.first.equals("Referer", true) }?.second.orEmpty()
+            val altRef = when {
+                currentRef.contains("123movienow.cc", true) -> MovieBoxProvider.H5_WEB_REFERER_ROOT
+                currentRef.contains("h5.aoneroom.com", true) -> MovieBoxProvider.H5_CDN_PRIMARY_REFERER
+                else -> null
+            }
+            if (altRef != null) {
+                firstResp.close()
+                return NetworkModule.sharedClient.newCall(
+                    buildUpstreamRequest(upstreamUrl, method, sendSensitive, rangeHeader, refererOverride = altRef)
+                ).execute()
+            }
+        }
+        return firstResp
+    }
+
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
             try {
@@ -245,18 +297,7 @@ class LocalRelayProxy {
                 val upstreamParsed = upstreamUrl.toHttpUrlOrNull() ?: return
                 val sendSensitive = shouldSendSensitiveHeader(upstreamParsed.host)
 
-                val reqBuilder = Request.Builder().url(upstreamUrl)
-                if (method == "HEAD") reqBuilder.head() else reqBuilder.get()
-                for ((k, v) in targetHeaders) {
-                    if (k.equals("X-Subtitle-Url", true)) continue
-                    if ((k.equals("Cookie", true) || k.equals("Authorization", true)) && !sendSensitive) continue
-                    reqBuilder.header(k, v)
-                }
-                if (!rangeHeader.isNullOrBlank()) {
-                    reqBuilder.header("Range", rangeHeader)
-                }
-
-                NetworkModule.sharedClient.newCall(reqBuilder.build()).execute().use { resp ->
+                executeUpstreamWithFallback(upstreamUrl, method, sendSensitive, rangeHeader).use { resp ->
                     val out = sock.getOutputStream()
                     val contentType = resp.header("Content-Type") ?: "application/octet-stream"
                     val finalUrl = resp.request.url

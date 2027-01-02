@@ -129,7 +129,7 @@ class DialogManager(
 
         // 1) Provider Switcher Pill Bar
         val providers = getProviders().ifEmpty {
-            listOf("MovieBox", "4KHDHub", "Dramachi", "MX Player", "AniFam", "Addons")
+            listOf("MovieBox", "4KHDHub", "MX Player", "AniFam")
         }
         val providerButtons = ArrayList<Button>(providers.size)
         val providerBar = LinearLayout(activity).apply {
@@ -565,7 +565,7 @@ class DialogManager(
 
     fun showDownloadFolderPicker() = pickDownloadFolder()
 
-    fun showPhoneAddonInstaller() = showPhoneAddonWebDialog()
+    fun showPhoneCloudStreamInstaller() = showPhoneCloudStreamWebDialog()
 
     fun pickDownloadFolder() {
         val choices = ArrayList<DownloadChoice>()
@@ -945,26 +945,31 @@ class DialogManager(
         firstRow?.requestFocus()
     }
 
-    private fun showPhoneAddonWebDialog() {
+    private fun showPhoneCloudStreamWebDialog() {
         val dp = palette::dp
         val statusTv = TextView(activity).apply {
-            text = "Waiting for URL from your phone browser..."
+            text = "Waiting for CloudStream repo or .cs3 URL from your phone browser..."
             setTextColor(palette.colText)
             alpha = 0.75f
             textSize = 14f
             setPadding(0, dp(10), 0, dp(12))
         }
-        val server = AddonWebServer { url ->
-            val safeUrl = url.trim()
+        val server = CloudStreamWebServer { rawUrl ->
+            val safeUrl = rawUrl.trim()
             if (safeUrl.isEmpty() || safeUrl.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) {
-                statusTv.text = "Rejected invalid addon URL."
-                return@AddonWebServer
+                activity.runOnUiThread { statusTv.text = "Rejected invalid URL." }
+                return@CloudStreamWebServer false to "Rejected invalid URL."
             }
-            send("/config add $safeUrl\r")
-            statusTv.text = "Sent to MovieBox-Tv: $safeUrl"
-            Toast.makeText(activity, "Installing addon from phone...", Toast.LENGTH_SHORT).show()
+            activity.runOnUiThread { statusTv.text = "Fetching: $safeUrl" }
+            val res = com.moviebox.tv.nativeui.NativeBridge.settingsAction("add_cs_repo", safeUrl)
+            val msg = if (res.ok) res.message.ifBlank { "Repository added." } else (res.error ?: "Failed to add repository.")
+            activity.runOnUiThread {
+                statusTv.text = msg
+                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            }
+            res.ok to msg
         }
-        val url = server.start()
+        val url = runCatching { server.start() }.getOrNull()
         if (url == null) {
             Toast.makeText(activity, "Could not start local web server.", Toast.LENGTH_SHORT).show()
             return
@@ -976,13 +981,13 @@ class DialogManager(
             background = rounded(palette.colDrawerBg, palette.colDrawerBorder, 1, 14)
         }
         val titleTv = TextView(activity).apply {
-            text = "Add Addons from Phone"
+            text = "Add CloudStream Repo / Plugin"
             setTextColor(Color.WHITE)
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
         }
         val hintTv = TextView(activity).apply {
-            text = "Open this link on your phone (same Wi-Fi) and paste any Stremio / AIOStreams manifest URL:"
+            text = "Open this link on your phone (same Wi-Fi) and paste any CloudStream repo.json, plugins.json, cloudstreamrepo:// or .cs3 URL:"
             setTextColor(palette.colTextDim)
             textSize = 14f
             setPadding(0, dp(10), 0, dp(10))

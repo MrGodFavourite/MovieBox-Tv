@@ -1,5 +1,6 @@
 package com.moviebox.tv.backend
 
+import com.moviebox.tv.backend.cloudstream.CloudStreamManager
 import com.moviebox.tv.backend.providers.MovieBoxCrypto
 import com.moviebox.tv.backend.providers.MovieBoxProvider
 import org.junit.Assert.assertEquals
@@ -42,6 +43,51 @@ class MovieBoxBackendTest {
         assertTrue(prov.isTrapOrPreview("https://cdn.example.com/preview/clip.mp4", 120, 50_000_000L))
         assertTrue(prov.isTrapOrPreview("https://cdn.example.com/low/360p/clip.mp4", 120, 50_000_000L))
         assertTrue(prov.isTrapOrPreview("https://cdn.example.com/video.mp4", 15, 2_000_000L))
+        assertTrue(prov.isTrapOrPreview("https://macdn.aoneroom.com/b164fbfb4347792950bdfbfb563d39d9.mp4", 120, 50_000_000L))
+        assertTrue(prov.isTrapOrPreview("https://cdn.example.com/please_update.mp4", 120, 50_000_000L))
         assertFalse(prov.isTrapOrPreview("https://cdn.example.com/movie.mp4", 5400, 1_500_000_000L))
+    }
+
+    @Test
+    fun cloudStreamParsesRepoAndPluginsJson() {
+        assertEquals(
+            "https://example.com/repo.json",
+            CloudStreamManager.normalizeRepoUrl("cloudstreamrepo://example.com/repo.json")
+        )
+        val repoJson = """
+            {
+              "name": "Sample Repo",
+              "description": "Test extensions",
+              "pluginLists": ["https://example.com/plugins.json"]
+            }
+        """.trimIndent()
+        val (name, desc, lists) = CloudStreamManager.parseRepoManifest(repoJson, "https://example.com/repo.json")
+        assertEquals("Sample Repo", name)
+        assertEquals("Test extensions", desc)
+        assertEquals(listOf("https://example.com/plugins.json"), lists)
+
+        val pluginsJson = """
+            [
+              {
+                "internalName": "StreamPlay",
+                "name": "StreamPlay",
+                "url": "https://example.com/StreamPlay.cs3",
+                "version": 5,
+                "language": "en",
+                "status": 1,
+                "tvTypes": ["Movie", "TvSeries"]
+              },
+              {
+                "internalName": "DownProvider",
+                "name": "DownProvider",
+                "url": "https://example.com/Down.cs3",
+                "status": 0
+              }
+            ]
+        """.trimIndent()
+        val plugins = CloudStreamManager.parsePluginsJsonArray(pluginsJson, "https://example.com/repo.json")
+        assertEquals(1, plugins.size)
+        assertEquals("StreamPlay", plugins[0].internalName)
+        assertEquals(listOf("Movie", "TvSeries"), plugins[0].tvTypes)
     }
 }

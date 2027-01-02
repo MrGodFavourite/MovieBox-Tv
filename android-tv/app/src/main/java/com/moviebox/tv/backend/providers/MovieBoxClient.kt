@@ -144,7 +144,11 @@ class MovieBoxClient {
         useTvPool: Boolean,
         authToken: String?
     ): JSONObject? {
-        val pool = if (useTvPool) TV_HOST_POOL else CLASSIC_HOST_POOL
+        val pool = when {
+            useTvPool -> TV_HOST_POOL
+            extendedCompat -> CLASSIC_HOST_POOL + "https://apig.inmoviebox.com"
+            else -> CLASSIC_HOST_POOL
+        }
         val isPlayInfo = pathAndQuery.contains("/play-info")
         val isLegacyList = pathAndQuery.contains("/resource?")
         val isResPos = pathAndQuery.contains("/resource-position")

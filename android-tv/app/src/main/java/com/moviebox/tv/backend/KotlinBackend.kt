@@ -2,11 +2,8 @@ package com.moviebox.tv.backend
 
 import android.content.Context
 import android.os.Environment
-import com.moviebox.tv.backend.providers.AddonProvider
+import com.moviebox.tv.backend.cloudstream.CloudStreamManager
 import com.moviebox.tv.backend.providers.AniFamProvider
-import com.moviebox.tv.backend.providers.CircleFtpProvider
-import com.moviebox.tv.backend.providers.DhakaFlixProvider
-import com.moviebox.tv.backend.providers.DramachiProvider
 import com.moviebox.tv.backend.providers.FourKHdHubProvider
 import com.moviebox.tv.backend.providers.MovieBoxProvider
 import com.moviebox.tv.backend.providers.MxPlayerProvider
@@ -14,7 +11,8 @@ import com.moviebox.tv.nativeui.Card
 import com.moviebox.tv.nativeui.Details
 import com.moviebox.tv.nativeui.Home
 import com.moviebox.tv.nativeui.NativeActionResponse
-import com.moviebox.tv.nativeui.NativeAddonEntry
+import com.moviebox.tv.nativeui.NativeCloudStreamPlugin
+import com.moviebox.tv.nativeui.NativeCloudStreamRepo
 import com.moviebox.tv.nativeui.NativeDetailsResponse
 import com.moviebox.tv.nativeui.NativeDownloadStatus
 import com.moviebox.tv.nativeui.NativeHomeResponse
@@ -39,8 +37,8 @@ private data class DetailsSession(
 )
 
 /**
- * 100% Pure Kotlin backend implementing all 18 NativeBridge operations directly
- * without Rust, NDK, or JNI.
+ * 100% Pure Kotlin backend implementing all NativeBridge operations directly
+ * without Rust, NDK, or JNI, with built-in providers and CloudStream 3 `.cs3` plugin support.
  */
 object KotlinBackend {
     @Volatile
@@ -48,8 +46,8 @@ object KotlinBackend {
 
     private lateinit var store: JsonStore
     private lateinit var movieBox: MovieBoxProvider
-    private lateinit var addons: AddonProvider
-    private lateinit var providersList: List<BackendProvider>
+    private lateinit var builtInProviders: List<BackendProvider>
+    private lateinit var cloudStream: CloudStreamManager
 
     private val proxy = LocalRelayProxy()
     private val downloader = BackendDownloadManager()
@@ -77,25 +75,27 @@ object KotlinBackend {
             store = JsonStore(configDir, dataDir, cacheDir, dlDir)
             val cfg = store.loadConfig()
             movieBox = MovieBoxProvider().apply { client.extendedCompat = cfg.movieboxExtendedCompat }
-            addons = AddonProvider(store)
-            providersList = listOf(
+            builtInProviders = listOf(
                 movieBox,
                 FourKHdHubProvider(),
-                DramachiProvider(),
                 MxPlayerProvider(),
-                AniFamProvider(),
-                CircleFtpProvider(),
-                DhakaFlixProvider(),
-                addons
+                AniFamProvider()
             )
+            cloudStream = CloudStreamManager(appCtx, configDir, filesDir, cacheDir)
+            cloudStream.loadAllInstalledPlugins()
             initialized = true
             true
         }
     }
 
+    private fun allProviders(): List<BackendProvider> {
+        if (!initialized) return emptyList()
+        return builtInProviders + cloudStream.activeProviders()
+    }
+
     private fun resolveProvider(nameOrKey: String): BackendProvider {
         val norm = nameOrKey.trim().lowercase(Locale.US)
-        return providersList.firstOrNull {
+        return allProviders().firstOrNull {
             it.label.lowercase(Locale.US) == norm || it.key.lowercase(Locale.US) == norm
         } ?: movieBox
     }
@@ -103,20 +103,18 @@ object KotlinBackend {
     private fun isProviderEnabled(cfg: BackendConfig, p: BackendProvider): Boolean = when (p.key) {
         "moviebox" -> cfg.movieboxEnabled
         "fourkhdhub" -> cfg.fourkhdhubEnabled
-        "dramachi" -> cfg.dramachiEnabled
         "mxplayer" -> cfg.mxplayerEnabled
         "anifam" -> cfg.anifamEnabled
-        "bdix_circleftp" -> cfg.bdixCircleFtpEnabled
-        "bdix_dhakaflix" -> cfg.bdixDhakaFlixEnabled
-        "addons" -> cfg.addonsEnabled || store.loadAddons().any { it.enabled }
         else -> true
     }
 
     fun enabledProviderLabels(): List<String> {
         if (!initialized) return listOf("MovieBox")
         val cfg = store.loadConfig()
-        // Register each provider at most once (fixes main's duplicate Addons bug).
-        val labels = providersList.filter { isProviderEnabled(cfg, it) }.map { it.label }
+        val labels = allProviders()
+            .filter { isProviderEnabled(cfg, it) }
+            .map { it.label }
+            .distinctBy { it.lowercase(Locale.US) }
         return labels.ifEmpty { listOf("MovieBox") }
     }
 
@@ -192,13 +190,8 @@ object KotlinBackend {
         val defaultTitle = when (prov.key) {
             "moviebox" -> "Trending Now"
             "fourkhdhub" -> "Latest on 4KHDHub"
-            "dramachi" -> "Browse Dramachi"
             "mxplayer" -> "MX Player"
             "anifam" -> "AniFam"
-            "addons" -> {
-                val idx = tabId.removePrefix("addon:").toIntOrNull() ?: 0
-                addons.curatedCatalogs().getOrNull(idx)?.label ?: "Popular Movies"
-            }
             else -> prov.label
         }
         val title = when (preset) {
@@ -554,11 +547,14 @@ object KotlinBackend {
 
     fun settingsGet(): NativeSettingsResponse {
         val cfg = store.loadConfig()
-        val sources = providersList.map { p ->
+        val sources = builtInProviders.map { p ->
             NativeSourceEntry(p.label, p.key, isProviderEnabled(cfg, p))
         }
-        val addonEntries = store.loadAddons().map { a ->
-            NativeAddonEntry(a.name, a.manifestUrl, a.enabled)
+        val csRepos = cloudStream.loadRepos().map { r ->
+            NativeCloudStreamRepo(r.name, r.url, r.pluginCount)
+        }
+        val csPlugins = cloudStream.loadPlugins().map { p ->
+            NativeCloudStreamPlugin(p.internalName, p.name, p.language, p.installed, p.enabled)
         }
         return NativeSettingsResponse(
             ok = true,
@@ -567,9 +563,9 @@ object KotlinBackend {
             theme = cfg.activeTheme,
             downloadDir = store.resolvedDownloadDir(cfg),
             sources = sources,
-            addons = addonEntries,
-            browsePresets = listOf("Trending", "Top Rated", "Newest"),
-            addonCatalogs = addons.curatedCatalogs()
+            csRepos = csRepos,
+            csPlugins = csPlugins,
+            browsePresets = listOf("Trending", "Top Rated", "Newest")
         )
     }
 
@@ -581,12 +577,8 @@ object KotlinBackend {
                 when (p.key) {
                     "moviebox" -> cfg.movieboxEnabled = !cfg.movieboxEnabled
                     "fourkhdhub" -> cfg.fourkhdhubEnabled = !cfg.fourkhdhubEnabled
-                    "dramachi" -> cfg.dramachiEnabled = !cfg.dramachiEnabled
                     "mxplayer" -> cfg.mxplayerEnabled = !cfg.mxplayerEnabled
                     "anifam" -> cfg.anifamEnabled = !cfg.anifamEnabled
-                    "bdix_circleftp" -> cfg.bdixCircleFtpEnabled = !cfg.bdixCircleFtpEnabled
-                    "bdix_dhakaflix" -> cfg.bdixDhakaFlixEnabled = !cfg.bdixDhakaFlixEnabled
-                    "addons" -> cfg.addonsEnabled = !cfg.addonsEnabled
                 }
                 store.saveConfig(cfg)
                 NativeActionResponse(ok = true, message = "Updated ${p.label}")
@@ -631,36 +623,25 @@ object KotlinBackend {
                     }
                 }.getOrElse { NativeActionResponse(ok = false, error = "Invalid history payload.") }
             }
-            "toggle_addon" -> {
-                val list = store.loadAddons()
-                val found = list.firstOrNull { it.manifestUrl == value }
-                if (found != null) {
-                    found.enabled = !found.enabled
-                    store.saveAddons(list)
-                    NativeActionResponse(ok = true, message = "${found.name}: ${if (found.enabled) "Enabled" else "Disabled"}")
-                } else {
-                    NativeActionResponse(ok = false, error = "Addon not found.")
-                }
+            "add_cs_repo" -> {
+                val (ok, msg) = cloudStream.addRepositoryOrPlugin(value)
+                NativeActionResponse(ok = ok, message = if (ok) msg else "", error = if (ok) null else msg)
             }
-            "add_addon" -> {
-                val norm = addons.normalizeManifestUrl(value)
-                val manifest = addons.fetchManifest(norm)
-                val name = manifest?.optString("name", "")?.trim().orEmpty().ifBlank { norm.substringAfter("://").substringBefore("/") }
-                val list = store.loadAddons()
-                list.removeAll { it.manifestUrl == norm }
-                list.add(StoredAddon(name, norm, true))
-                store.saveAddons(list)
-                NativeActionResponse(ok = true, message = "Installed addon: $name")
+            "remove_cs_repo" -> {
+                val (ok, msg) = cloudStream.removeRepository(value)
+                NativeActionResponse(ok = ok, message = if (ok) msg else "", error = if (ok) null else msg)
             }
-            "remove_addon" -> {
-                val list = store.loadAddons()
-                val removed = list.removeAll { it.manifestUrl == value }
-                if (removed) {
-                    store.saveAddons(list)
-                    NativeActionResponse(ok = true, message = "Addon removed.")
-                } else {
-                    NativeActionResponse(ok = false, error = "Addon not found.")
-                }
+            "toggle_cs_plugin" -> {
+                val (ok, msg) = cloudStream.togglePlugin(value)
+                NativeActionResponse(ok = ok, message = if (ok) msg else "", error = if (ok) null else msg)
+            }
+            "install_cs_plugin" -> {
+                val (ok, msg) = cloudStream.installPlugin(value)
+                NativeActionResponse(ok = ok, message = if (ok) msg else "", error = if (ok) null else msg)
+            }
+            "remove_cs_plugin" -> {
+                val (ok, msg) = cloudStream.removePlugin(value)
+                NativeActionResponse(ok = ok, message = if (ok) msg else "", error = if (ok) null else msg)
             }
             "self_test" -> {
                 val (passed, report) = movieBox.client.runSelfTest()

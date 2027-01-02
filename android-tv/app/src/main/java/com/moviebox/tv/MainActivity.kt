@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
             },
             onPickPlayer = { player.pickPlayer(null) },
             onPickDownloadFolder = { dialogs.showDownloadFolderPicker() },
-            onOpenAddonInstaller = { dialogs.showPhoneAddonInstaller() },
+            onOpenCloudStreamInstaller = { dialogs.showPhoneCloudStreamInstaller() },
             onCheckUpdates = { updater.checkForUpdates(manual = true) },
             onThemeChanged = { theme -> palette.apply(theme, rootFrame) },
             onRunSelfTest = ::runMovieBoxSelfTest,

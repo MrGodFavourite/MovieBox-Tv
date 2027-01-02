@@ -152,7 +152,7 @@ fun filterOptions(d: Details, kind: FilterKind, filter: StreamFilter): List<Filt
 
 enum class MenuItem(val label: String) {
     SEARCH("Search"), BROWSE("Browse"), FAVORITE("Favorite / Unfavorite"), DOWNLOAD("Download"),
-    HISTORY("Watch History"), LIVE_TV("Live TV"), ADDONS("Addons & Sources"), SETTINGS("Settings")
+    HISTORY("Watch History"), LIVE_TV("Live TV"), EXTENSIONS("CloudStream Extensions"), SETTINGS("Settings")
 }
 
 enum class MenuArea { SIDE, TABS, KEYS }
@@ -202,7 +202,7 @@ fun homeRows(
 }
 
 private enum class PopupMode {
-    NONE, BROWSE, PROVIDER, SOURCES, ADDONS, THEME, SUBTITLES, DOWNLOAD_SUBTITLES, HELP, OVERVIEW
+    NONE, BROWSE, PROVIDER, SOURCES, EXTENSIONS, THEME, SUBTITLES, DOWNLOAD_SUBTITLES, HELP, OVERVIEW
 }
 
 /**
@@ -222,7 +222,7 @@ class NativeUi(
     private val onOpenMenuDrawer: () -> Unit,
     private val onPickPlayer: () -> Unit,
     private val onPickDownloadFolder: () -> Unit,
-    private val onOpenAddonInstaller: () -> Unit,
+    private val onOpenCloudStreamInstaller: () -> Unit,
     private val onCheckUpdates: () -> Unit,
     private val onThemeChanged: (String) -> Unit,
     private val onRunSelfTest: () -> Unit,
@@ -363,7 +363,7 @@ class NativeUi(
                     message = res.error
                 )
                 home = if (rowsFor(res.home).isEmpty()) HomeCursor(row = -1, top = 1) else HomeCursor()
-                noMore = res.provider.equals("Addons", ignoreCase = true)
+                noMore = res.home.results.isEmpty()
                 if (!readySignaled) {
                     readySignaled = true
                     onReady()
@@ -489,10 +489,14 @@ class NativeUi(
             lower == "b" -> cycleStreamFilter()
             lower == "/browse" -> openBrowsePopup()
             lower == "/settings" -> openSettings()
-            lower == "/config" || lower == "/addons" -> openAddonsPopup()
+            lower == "/config" || lower == "/extensions" || lower == "/cloudstream" -> openExtensionsPopup()
+            lower.startsWith("/cs add ") -> {
+                val url = trimmed.substring(8).trim()
+                if (url.isNotEmpty()) installCloudStreamUrl(url)
+            }
             lower.startsWith("/config add ") -> {
                 val url = trimmed.substring(12).trim()
-                if (url.isNotEmpty()) installAddonUrl(url)
+                if (url.isNotEmpty()) installCloudStreamUrl(url)
             }
             lower == "/favorites" -> runSearch("/favorites")
             lower == "/history" -> runSearch("/history")
@@ -666,7 +670,7 @@ class NativeUi(
         }
     }
 
-    /** Adds streams from slower addons while the first ones are already playable. */
+    /** Adds streams from slower providers while the first ones are already playable. */
     private fun pollStreamsIfLoading(seq: Long) {
         if (state.details?.loadingMore != true) return
         handler.postDelayed({
@@ -904,13 +908,9 @@ class NativeUi(
             val cfg = NativeBridge.settingsGet()
             handler.post {
                 settingsData = cfg
-                val rows = if (state.provider.equals("Addons", ignoreCase = true) && cfg.addonCatalogs.isNotEmpty()) {
-                    cfg.addonCatalogs.map { PopupRow(it.label, "") }
-                } else {
-                    cfg.browsePresets.ifEmpty {
-                        listOf("Trending Now", "Top Rated (All-Time)", "Top Rated (Recent Releases)", "Most Watched")
-                    }.map { PopupRow(it, "") }
-                }
+                val rows = cfg.browsePresets.ifEmpty {
+                    listOf("Trending", "Top Rated", "Newest")
+                }.map { PopupRow(it, "") }
                 popupMode = PopupMode.BROWSE
                 popupScroll = 0
                 state = state.copy(popup = Popup("Browse", false, rows, emptyList(), 0, emptyList(), 0))
@@ -973,8 +973,8 @@ class NativeUi(
                     value, "Choose which side the app opens on")
             )
             1 -> listOf(
-                SettingRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active", pick, "Turn streaming providers on or off"),
-                SettingRow("Addons Manager", "${cfg.addons.count { it.enabled }} Enabled", pick, "Enable, disable or add addons"),
+                SettingRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active", pick, "Turn built-in streaming providers on or off"),
+                SettingRow("CloudStream Extensions", "${cfg.csPlugins.count { it.enabled }} Active • ${cfg.csRepos.size} Repos", pick, "Install, enable or add CloudStream 3 repositories & .cs3 plugins"),
                 SettingRow("Live TV", "Open", pick, "Go to Live TV"),
                 SettingRow("Run Self-Test", "Run", pick, "Check that MovieBox playback is working")
             )
@@ -1057,7 +1057,7 @@ class NativeUi(
             }
             1 -> when (c.row) {
                 0 -> openSourcesPopup()
-                1 -> openAddonsPopup()
+                1 -> openExtensionsPopup()
                 2 -> onLiveTv()
                 3 -> onRunSelfTest()
             }
@@ -1103,16 +1103,27 @@ class NativeUi(
         }
     }
 
-    private fun openAddonsPopup() {
+    private fun buildExtensionRows(cfg: NativeSettingsResponse): List<PopupRow> {
+        val pluginRows = cfg.csPlugins.map { p ->
+            val badge = when {
+                p.installed && p.enabled -> "On"
+                p.installed -> "Off"
+                else -> "Install"
+            }
+            PopupRow("${p.name} [${p.language}]", badge)
+        }
+        return pluginRows + PopupRow("Add CloudStream Repo / .cs3 (Phone Web)", "+")
+    }
+
+    private fun openExtensionsPopup() {
         io.execute {
             val cfg = NativeBridge.settingsGet()
             handler.post {
                 settingsData = cfg
-                val rows = cfg.addons.map { PopupRow(it.name, if (it.enabled) "On" else "Off") } +
-                    PopupRow("Add addon URL (Phone Web)", "")
-                popupMode = PopupMode.ADDONS
+                val rows = buildExtensionRows(cfg)
+                popupMode = PopupMode.EXTENSIONS
                 popupScroll = 0
-                state = state.copy(popup = Popup("Addons", false, rows, emptyList(), 0, emptyList(), 0))
+                state = state.copy(popup = Popup("CloudStream Extensions", false, rows, emptyList(), 0, emptyList(), 0))
             }
         }
     }
@@ -1160,7 +1171,7 @@ class NativeUi(
             "",
             "Tips:",
             "  • Use Quick Menu -> Download Folder to pick USB storage",
-            "  • Use Quick Menu -> Addons & Sources to install Stremio addons",
+            "  • Use Quick Menu -> CloudStream Extensions to add CloudStream repos or .cs3 plugins",
             "  • Live TV launches directly with built-in Media3 player"
         )
         popupMode = PopupMode.HELP
@@ -1168,17 +1179,17 @@ class NativeUi(
         state = state.copy(popup = Popup("Help", true, emptyList(), lines, 0, emptyList(), 0))
     }
 
-    private fun installAddonUrl(url: String) {
-        state = state.copy(message = "Installing addon\u2026")
+    private fun installCloudStreamUrl(url: String) {
+        state = state.copy(message = "Adding CloudStream repository\u2026")
         io.execute {
-            val res = NativeBridge.settingsAction("add_addon", url)
+            val res = NativeBridge.settingsAction("add_cs_repo", url)
             val providers = NativeBridge.providers()
             handler.post {
                 state = state.copy(
                     providers = providers,
                     message = res.message.ifBlank { res.error }
                 )
-                if (popupMode == PopupMode.ADDONS) openAddonsPopup()
+                if (popupMode == PopupMode.EXTENSIONS) openExtensionsPopup()
             }
         }
     }
@@ -1357,8 +1368,7 @@ class NativeUi(
         when (popupMode) {
             PopupMode.BROWSE -> {
                 closePopup()
-                val isAddons = state.provider.equals("Addons", ignoreCase = true)
-                loadHome(state.provider, tabId = if (isAddons) "addon:$idx" else "preset:$idx")
+                loadHome(state.provider, tabId = "preset:$idx")
             }
             PopupMode.PROVIDER -> {
                 val chosen = popup.rows.getOrNull(idx)?.label ?: return
@@ -1402,26 +1412,26 @@ class NativeUi(
                     }
                 }
             }
-            PopupMode.ADDONS -> {
-                val addons = settingsData?.addons.orEmpty()
-                if (idx >= addons.size) {
+            PopupMode.EXTENSIONS -> {
+                val plugins = settingsData?.csPlugins.orEmpty()
+                if (idx >= plugins.size) {
                     closePopup()
-                    onOpenAddonInstaller()
+                    onOpenCloudStreamInstaller()
                     return
                 }
-                val addon = addons[idx]
+                val plugin = plugins[idx]
+                state = state.copy(message = if (plugin.installed) "Updating ${plugin.name}\u2026" else "Installing ${plugin.name}\u2026")
                 io.execute {
-                    val res = NativeBridge.settingsAction("toggle_addon", addon.url)
+                    val res = NativeBridge.settingsAction("toggle_cs_plugin", plugin.internalName)
                     val updated = NativeBridge.settingsGet()
                     val providers = NativeBridge.providers()
                     handler.post {
                         settingsData = updated
-                        val rows = updated.addons.map { PopupRow(it.name, if (it.enabled) "On" else "Off") } +
-                            PopupRow("Add addon URL (Phone Web)", "")
+                        val rows = buildExtensionRows(updated)
                         state = state.copy(
                             providers = providers,
                             message = res.message.ifBlank { res.error },
-                            popup = Popup("Addons", false, rows, emptyList(), idx, emptyList(), 0)
+                            popup = Popup("CloudStream Extensions", false, rows, emptyList(), idx.coerceAtMost(rows.lastIndex), emptyList(), 0)
                         )
                     }
                 }
@@ -1844,7 +1854,7 @@ class NativeUi(
                     }
                     MenuItem.HISTORY -> runSearch("/history")
                     MenuItem.LIVE_TV -> onLiveTv()
-                    MenuItem.ADDONS -> openAddonsPopup()
+                    MenuItem.EXTENSIONS -> openExtensionsPopup()
                     MenuItem.SETTINGS -> openSettings()
                     MenuItem.SEARCH -> Unit
                 }

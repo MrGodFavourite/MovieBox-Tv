@@ -9,19 +9,25 @@ import com.moviebox.tv.backend.ProviderDub
 import com.moviebox.tv.backend.ProviderSeason
 import com.moviebox.tv.backend.ProviderStream
 import com.moviebox.tv.backend.ProviderSubtitle
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * MovieBox provider using the REAL endpoints from `main`:
- * - Home: `/wefeed-mobile-bff/tab-operating?page={page}&tabId={tabId}&version=`
- * - Search: POST `/wefeed-mobile-bff/subject-api/search/v2`
- * - Details: `/wefeed-mobile-bff/subject-api/get?subjectId={id}` + `season-info`
- * - Streams: `play-info/v2`, `resource/v2`, `resource-position/v2` (v1 fallback), H5 `/wefeed-h5api-bff/subject/play`, TV BFF `play-info/v2`
- * - Subtitles: `get-stream-captions` / `get-ext-captions` / inline captions
+ * MovieBox provider with both Mobile BFF and full H5 Web API resolution
+ * (ported from `main`'s `website.rs` and `H5StreamResolver` / `PlaybackRequestPatch`):
+ * - Home: Mobile `tab-operating` with H5 `trending` + `h5-api/home` fallback
+ * - Search: Mobile `subject-api/search/v2` with H5 `h5-api/subject/search` fallback
+ * - Details: Mobile `subject-api/get` + `season-info` with H5 `web/subject/detail` fallback
+ * - Streams: Mobile `play-info/v2`, `resource/v2`, `resource-position/v2`, full H5 `web/subject/play`
+ *   + `web/subject/download` (using `detail_path`, SPA referer, `X-No-High-Risk-Restrict: 1`, and
+ *   `(0,0) <-> (1,1)` fallback), and TV BFF `play-info/v2`
+ * - Subtitles: Mobile `get-stream-captions` / `get-ext-captions` + H5 `web/subject/caption`
  */
 class MovieBoxProvider(
     val client: MovieBoxClient = MovieBoxClient()
@@ -30,9 +36,23 @@ class MovieBoxProvider(
     override val key: String = "moviebox"
 
     companion object {
-        private val H5_HOSTS = listOf("https://h5.aoneroom.com", "https://h5-api.aoneroom.com")
+        private const val H5_WEB_BASE = "https://h5.aoneroom.com"
+        private const val H5_API_BASE = "https://h5-api.aoneroom.com"
+        private const val H5_MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        const val H5_CDN_PRIMARY_REFERER = "https://123movienow.cc/"
+        const val H5_WEB_REFERER_ROOT = "https://h5.aoneroom.com/"
         private val LOW_PATH_RE = Regex("""/low/\d+p/""", RegexOption.IGNORE_CASE)
+        private val PLACEHOLDER_MARKERS = listOf(
+            "macdn.aoneroom.com",
+            "b164fbfb4347792950bdfbfb563d39d9",
+            "please_update",
+            "update_app"
+        )
     }
+
+    private val detailPathCache = ConcurrentHashMap<String, String>()
+    private val subjectTitleCache = ConcurrentHashMap<String, String>()
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
@@ -56,7 +76,17 @@ class MovieBoxProvider(
         }
     }
 
+    private fun harvestSubjectMeta(o: JSONObject) {
+        val sid = o.optString("subjectId", o.optString("id", "")).trim()
+        if (sid.isEmpty()) return
+        val dp = o.optString("detailPath", "").trim()
+        if (dp.isNotEmpty()) detailPathCache[sid] = dp
+        val title = o.optString("title", o.optString("name", "")).trim()
+        if (title.isNotEmpty()) subjectTitleCache[sid] = title
+    }
+
     private fun parseSubject(o: JSONObject): ProviderCatalogItem? {
+        harvestSubjectMeta(o)
         val sid = o.optString("subjectId", o.optString("id", "")).trim()
         val title = o.optString("title", o.optString("name", "")).trim()
         if (sid.isEmpty() || title.isEmpty()) return null
@@ -77,21 +107,94 @@ class MovieBoxProvider(
         )
     }
 
-    override fun homepage(tabId: String, page: Int): List<ProviderCatalogItem> {
-        val trimmedTab = tabId.trim()
-        val safeTab = if (
-            trimmedTab.isEmpty() ||
-            trimmedTab.startsWith("preset:", ignoreCase = true) ||
-            trimmedTab.startsWith("addon:", ignoreCase = true)
-        ) {
-            "2"
-        } else {
-            trimmedTab
-        }
-        val raw = client.get("/wefeed-mobile-bff/tab-operating?page=${page.coerceAtLeast(1)}&tabId=${enc(safeTab)}&version=")
-        val data = client.unwrapData(raw) ?: return emptyList()
-        val groups = data.optJSONArray("items") ?: return emptyList()
+    private fun fetchH5Json(url: String, referer: String = H5_WEB_REFERER_ROOT): JSONObject? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", H5_MOBILE_UA)
+            .header("Accept", "application/json")
+            .header("Referer", referer)
+            .header("Origin", H5_WEB_BASE)
+            .header("X-No-High-Risk-Restrict", "1")
+            .get()
+            .build()
+        return runCatching {
+            NetworkModule.sharedClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty().trim()
+                if (!body.startsWith("{")) return@use null
+                JSONObject(body)
+            }
+        }.getOrNull()
+    }
 
+    private fun postH5Json(url: String, bodyJson: JSONObject, referer: String = H5_WEB_REFERER_ROOT): JSONObject? {
+        val mediaType = "application/json".toMediaType()
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", H5_MOBILE_UA)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("Referer", referer)
+            .header("Origin", H5_WEB_BASE)
+            .header("X-No-High-Risk-Restrict", "1")
+            .post(bodyJson.toString().toByteArray(Charsets.UTF_8).toRequestBody(mediaType))
+            .build()
+        return runCatching {
+            NetworkModule.sharedClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty().trim()
+                if (!body.startsWith("{")) return@use null
+                JSONObject(body)
+            }
+        }.getOrNull()
+    }
+
+    private fun resolveDetailPath(subjectId: String): String {
+        detailPathCache[subjectId]?.takeIf { it.isNotBlank() }?.let { return it }
+
+        // 1. Direct H5 detail lookup
+        val detailJson = fetchH5Json("$H5_WEB_BASE/wefeed-h5-bff/web/subject/detail?subjectId=${enc(subjectId)}")
+        val data = detailJson?.optJSONObject("data")
+        val subj = data?.optJSONObject("subject") ?: data
+        if (subj != null) {
+            harvestSubjectMeta(subj)
+            val dp = subj.optString("detailPath", "").trim()
+            if (dp.isNotEmpty()) return dp
+        }
+
+        // 2. Search H5 by cached title if direct detail lacked detailPath
+        val cachedTitle = subjectTitleCache[subjectId]
+        if (!cachedTitle.isNullOrBlank()) {
+            val payload = JSONObject().apply {
+                put("keyword", cachedTitle)
+                put("page", 1)
+                put("perPage", 20)
+                put("subjectType", 0)
+            }
+            val searchJson = postH5Json("$H5_API_BASE/wefeed-h5api-bff/subject/search", payload)
+            val sData = searchJson?.optJSONObject("data")
+            val items = sData?.optJSONArray("items")
+                ?: sData?.optJSONArray("results")?.optJSONObject(0)?.optJSONArray("subjects")
+            if (items != null) {
+                for (i in 0 until items.length()) {
+                    val obj = items.optJSONObject(i) ?: continue
+                    harvestSubjectMeta(obj)
+                }
+            }
+            detailPathCache[subjectId]?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return ""
+    }
+
+    private fun h5PageReferer(subjectId: String, detailPath: String): String {
+        return if (detailPath.isNotBlank()) {
+            "$H5_WEB_BASE/spa/videoPlayPage/movies/${enc(detailPath)}?id=${enc(subjectId)}&type=/movie/detail"
+        } else {
+            H5_WEB_REFERER_ROOT
+        }
+    }
+
+    private fun collectHomepageItems(data: JSONObject): List<ProviderCatalogItem> {
         val out = mutableListOf<ProviderCatalogItem>()
         val seen = HashSet<String>()
 
@@ -100,8 +203,17 @@ class MovieBoxProvider(
             if (seen.add(item.id)) out.add(item)
         }
 
+        data.optJSONArray("subjectList")?.let { arr ->
+            for (i in 0 until arr.length()) addSubject(arr.optJSONObject(i))
+        }
+        val groups = data.optJSONArray("items")
+            ?: data.optJSONArray("operatingList")
+            ?: return out
         for (i in 0 until groups.length()) {
             val group = groups.optJSONObject(i) ?: continue
+            if (group.has("subjectId") && group.has("title")) {
+                addSubject(group)
+            }
             group.optJSONObject("banner")?.optJSONArray("banners")?.let { banners ->
                 for (j in 0 until banners.length()) addSubject(banners.optJSONObject(j)?.optJSONObject("subject"))
             }
@@ -115,23 +227,53 @@ class MovieBoxProvider(
         return out
     }
 
-    override fun search(query: String, page: Int): List<ProviderCatalogItem> {
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val body = JSONObject().apply {
-            put("keyword", q)
-            put("page", page.coerceAtLeast(1))
-            put("perPage", 15)
-            put("subjectType", 0)
+    override fun homepage(tabId: String, page: Int): List<ProviderCatalogItem> {
+        val trimmedTab = tabId.trim()
+        val safeTab = if (
+            trimmedTab.isEmpty() ||
+            trimmedTab.startsWith("preset:", ignoreCase = true)
+        ) {
+            "2"
+        } else {
+            trimmedTab
         }
-        val raw = client.post("/wefeed-mobile-bff/subject-api/search/v2", body) ?: return emptyList()
-        val data = client.unwrapData(raw) ?: raw
+        val safePage = page.coerceAtLeast(1)
 
+        // 1. Primary Mobile BFF
+        val raw = client.get("/wefeed-mobile-bff/tab-operating?page=$safePage&tabId=${enc(safeTab)}&version=")
+        val data = client.unwrapData(raw)
+        if (data != null) {
+            val mobileItems = collectHomepageItems(data)
+            if (mobileItems.isNotEmpty()) return mobileItems
+        }
+
+        // 2. Fallback: H5 Web Trending
+        val h5Trend = fetchH5Json("$H5_WEB_BASE/wefeed-h5-bff/web/subject/trending?page=${safePage - 1}&perPage=36")
+        val h5TrendData = h5Trend?.optJSONObject("data")
+        if (h5TrendData != null) {
+            val items = collectHomepageItems(h5TrendData)
+            if (items.isNotEmpty()) return items
+        }
+
+        // 3. Fallback: H5 API Home
+        if (safePage == 1) {
+            val h5Home = fetchH5Json("$H5_API_BASE/wefeed-h5api-bff/home?host=moviebox.ph")
+            val h5HomeData = h5Home?.optJSONObject("data")
+            if (h5HomeData != null) {
+                val items = collectHomepageItems(h5HomeData)
+                if (items.isNotEmpty()) return items
+            }
+        }
+        return emptyList()
+    }
+
+    private fun parseSearchPayload(data: JSONObject): List<ProviderCatalogItem> {
         val subjectsArr: JSONArray? = data.optJSONArray("results")
             ?.optJSONObject(0)
             ?.optJSONArray("subjects")
             ?: data.optJSONArray("items")
             ?: data.optJSONArray("list")
+            ?: data.optJSONArray("subjectList")
 
         if (subjectsArr == null) return emptyList()
         val out = mutableListOf<ProviderCatalogItem>()
@@ -143,11 +285,48 @@ class MovieBoxProvider(
         return out
     }
 
+    override fun search(query: String, page: Int): List<ProviderCatalogItem> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val body = JSONObject().apply {
+            put("keyword", q)
+            put("page", page.coerceAtLeast(1))
+            put("perPage", 20)
+            put("subjectType", 0)
+        }
+
+        // 1. Primary Mobile BFF search
+        val raw = client.post("/wefeed-mobile-bff/subject-api/search/v2", body)
+        val data = client.unwrapData(raw) ?: raw
+        if (data != null) {
+            val items = parseSearchPayload(data)
+            if (items.isNotEmpty()) return items
+        }
+
+        // 2. Fallback: H5 API search
+        val h5Raw = postH5Json("$H5_API_BASE/wefeed-h5api-bff/subject/search", body)
+        val h5Data = h5Raw?.optJSONObject("data") ?: h5Raw
+        if (h5Data != null) {
+            val items = parseSearchPayload(h5Data)
+            if (items.isNotEmpty()) return items
+        }
+        return emptyList()
+    }
+
     override fun details(subjectId: String): ProviderDetails {
         val raw = client.get("/wefeed-mobile-bff/subject-api/get?subjectId=${enc(subjectId)}")
-        val data = client.unwrapData(raw)
-            ?: return ProviderDetails(id = subjectId, provider = label, title = "MovieBox #$subjectId")
+        var data = client.unwrapData(raw)
+        var usedH5 = false
+        if (data == null) {
+            val h5Detail = fetchH5Json("$H5_WEB_BASE/wefeed-h5-bff/web/subject/detail?subjectId=${enc(subjectId)}")
+            data = h5Detail?.optJSONObject("data")
+            usedH5 = data != null
+        }
+        if (data == null) {
+            return ProviderDetails(id = subjectId, provider = label, title = subjectTitleCache[subjectId] ?: "MovieBox #$subjectId")
+        }
         val subj = data.optJSONObject("subject") ?: data
+        harvestSubjectMeta(subj)
 
         val stype = subj.optInt("subjectType", subj.optInt("stype", 1))
         val isSeries = stype == 2
@@ -170,6 +349,7 @@ class MovieBoxProvider(
         if (dubArr != null) {
             for (i in 0 until dubArr.length()) {
                 val d = dubArr.optJSONObject(i) ?: continue
+                harvestSubjectMeta(d)
                 val dSid = d.optString("subjectId", "").trim()
                 val dLang = d.optString("lanName", d.optString("language", "")).trim()
                 if (dSid.isNotEmpty() && dLang.isNotEmpty()) {
@@ -180,9 +360,14 @@ class MovieBoxProvider(
 
         val seasons = mutableListOf<ProviderSeason>()
         if (isSeries) {
-            val seasonRaw = client.get("/wefeed-mobile-bff/subject-api/season-info?subjectId=${enc(subjectId)}")
-            val sData = client.unwrapData(seasonRaw)
-            val sArr = sData?.optJSONArray("seasons") ?: sData?.optJSONArray("list")
+            val inlineSeasons = data.optJSONObject("resource")?.optJSONArray("seasons")
+            val sArr = if (!usedH5) {
+                val seasonRaw = client.get("/wefeed-mobile-bff/subject-api/season-info?subjectId=${enc(subjectId)}")
+                val sData = client.unwrapData(seasonRaw)
+                sData?.optJSONArray("seasons") ?: sData?.optJSONArray("list") ?: inlineSeasons
+            } else {
+                inlineSeasons
+            }
             if (sArr != null) {
                 for (i in 0 until sArr.length()) {
                     val sObj = sArr.optJSONObject(i) ?: continue
@@ -228,6 +413,7 @@ class MovieBoxProvider(
         episode: Int
     ): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
         val sid = details.id
+        if (details.title.isNotBlank()) subjectTitleCache.putIfAbsent(sid, details.title)
         val se = if (details.series) season.coerceAtLeast(1) else 0
         val ep = if (details.series) episode.coerceAtLeast(1) else 0
 
@@ -245,7 +431,7 @@ class MovieBoxProvider(
         }
         client.get(playPath)?.let { raw ->
             val data = client.unwrapData(raw) ?: raw
-            val parsed = parsePlayInfo(data, "MovieBox")
+            val parsed = parsePlayInfo(data, "MovieBox", isH5 = false)
             allStreams.addAll(parsed.streams)
             allSubs.addAll(parsed.subs)
             streamIds.addAll(parsed.streamIds)
@@ -260,7 +446,7 @@ class MovieBoxProvider(
         }
         client.get(resPath)?.let { raw ->
             val data = client.unwrapData(raw) ?: raw
-            val parsed = parsePlayInfo(data, "MovieBox Direct")
+            val parsed = parsePlayInfo(data, "MovieBox Direct", isH5 = false)
             allStreams.addAll(parsed.streams)
             allSubs.addAll(parsed.subs)
             streamIds.addAll(parsed.streamIds)
@@ -277,17 +463,19 @@ class MovieBoxProvider(
             }
         }
 
-        // 3. Fallback: H5 Web API (/wefeed-h5api-bff/subject/play) & TV BFF
+        // 3. Full H5 Web API Resolver (matching H5StreamResolver.smali: detailPath + play + download + captions)
         if (allStreams.isEmpty()) {
             val (h5St, h5Subs) = fetchH5Streams(sid, se, ep)
             allStreams.addAll(h5St)
             allSubs.addAll(h5Subs)
         }
+
+        // 4. TV BFF fallback
         if (allStreams.isEmpty()) {
             val tvPath = "/wefeed-tv-bff/subject/play-info/v2?subjectId=${enc(sid)}&se=$se&ep=$ep&vipLevel=1&isVip=true"
             client.get(tvPath, useTvPool = true)?.let { raw ->
                 val data = client.unwrapData(raw) ?: raw
-                val parsed = parsePlayInfo(data, "MovieBox TV")
+                val parsed = parsePlayInfo(data, "MovieBox TV", isH5 = false)
                 allStreams.addAll(parsed.streams)
                 allSubs.addAll(parsed.subs)
                 streamIds.addAll(parsed.streamIds)
@@ -295,7 +483,7 @@ class MovieBoxProvider(
             }
         }
 
-        // 4. Separate caption endpoints when inline captions were absent
+        // 5. Separate caption endpoints when inline captions were absent
         if (allSubs.isEmpty()) {
             streamIds.firstOrNull()?.let { stId ->
                 client.get("/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=${enc(sid)}&streamId=${enc(stId)}")
@@ -332,43 +520,86 @@ class MovieBoxProvider(
         val v2Raw = client.get("/wefeed-mobile-bff/subject-api/resource-position/v2?$query")
         val v2Data = client.unwrapData(v2Raw)
         if (v2Data != null) {
-            val parsed = parsePlayInfo(v2Data, "MovieBox Direct")
+            val parsed = parsePlayInfo(v2Data, "MovieBox Direct", isH5 = false)
             if (parsed.streams.isNotEmpty()) return parsed
         }
         val v1Raw = client.get("/wefeed-mobile-bff/subject-api/resource-position?$query")
         val v1Data = client.unwrapData(v1Raw)
         if (v1Data != null) {
-            return parsePlayInfo(v1Data, "MovieBox Direct")
+            return parsePlayInfo(v1Data, "MovieBox Direct", isH5 = false)
         }
         return ParsedPlayResult(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
     }
 
+    private fun fetchH5PlayOnce(subjectId: String, detailPath: String, se: Int, ep: Int, referer: String): ParsedPlayResult? {
+        val url = "$H5_WEB_BASE/wefeed-h5-bff/web/subject/play?subjectId=${enc(subjectId)}&se=$se&ep=$ep&detail_path=${enc(detailPath)}"
+        val root = fetchH5Json(url, referer) ?: return null
+        val data = root.optJSONObject("data") ?: return null
+        val parsed = parsePlayInfo(data, "MovieBox H5", isH5 = true)
+        return parsed.takeIf { it.streams.isNotEmpty() }
+    }
+
+    private fun fetchH5DownloadOnce(subjectId: String, detailPath: String, se: Int, ep: Int, referer: String): ParsedPlayResult? {
+        val url = "$H5_WEB_BASE/wefeed-h5-bff/web/subject/download?subjectId=${enc(subjectId)}&se=$se&ep=$ep&detail_path=${enc(detailPath)}"
+        val root = fetchH5Json(url, referer) ?: return null
+        val data = root.optJSONObject("data") ?: return null
+        val parsed = parsePlayInfo(data, "MovieBox H5", isH5 = true)
+        return parsed.takeIf { it.streams.isNotEmpty() }
+    }
+
+    private fun fetchH5Captions(subjectId: String, streamId: String, detailPath: String, referer: String): List<ProviderSubtitle> {
+        val url = "$H5_WEB_BASE/wefeed-h5-bff/web/subject/caption?format=MP4&id=${enc(streamId)}&subjectId=${enc(subjectId)}&detail_path=${enc(detailPath)}"
+        val root = fetchH5Json(url, referer) ?: return emptyList()
+        val data = root.optJSONObject("data") ?: return emptyList()
+        return extractCaptionsFromData(data)
+    }
+
     private fun fetchH5Streams(subjectId: String, se: Int, ep: Int): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
-        for (host in H5_HOSTS) {
-            val url = "$host/wefeed-h5api-bff/subject/play?subjectId=${enc(subjectId)}&se=$se&ep=$ep"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .header("Referer", "$host/")
-                .header("Origin", host)
-                .build()
-            val parsed = runCatching {
-                NetworkModule.sharedClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty().trim()
-                    if (!body.startsWith("{")) return@use null
-                    val data = client.unwrapData(JSONObject(body)) ?: return@use null
-                    val p = parsePlayInfo(data, "MovieBox H5")
-                    p.streams to p.subs
-                }
-            }.getOrNull()
-            if (parsed != null && parsed.first.isNotEmpty()) return parsed
+        val detailPath = resolveDetailPath(subjectId)
+        val referer = h5PageReferer(subjectId, detailPath)
+
+        val seEpPairs = buildList {
+            add(se to ep)
+            if (se == 0 && ep == 0) add(1 to 1)
+            else if (se == 1 && (ep == 0 || ep == 1)) add(0 to 0)
         }
-        return emptyList<ProviderStream>() to emptyList()
+
+        val streams = mutableListOf<ProviderStream>()
+        val subs = mutableListOf<ProviderSubtitle>()
+        var firstStreamId: String? = null
+
+        for ((s, e) in seEpPairs) {
+            val playRes = fetchH5PlayOnce(subjectId, detailPath, s, e, referer)
+            if (playRes != null) {
+                streams.addAll(playRes.streams)
+                subs.addAll(playRes.subs)
+                if (firstStreamId == null) firstStreamId = playRes.streamIds.firstOrNull()
+                break
+            }
+        }
+
+        if (streams.isEmpty()) {
+            for ((s, e) in seEpPairs) {
+                val dlRes = fetchH5DownloadOnce(subjectId, detailPath, s, e, referer)
+                if (dlRes != null) {
+                    streams.addAll(dlRes.streams)
+                    subs.addAll(dlRes.subs)
+                    if (firstStreamId == null) firstStreamId = dlRes.streamIds.firstOrNull()
+                    break
+                }
+            }
+        }
+
+        if (subs.isEmpty() && !firstStreamId.isNullOrBlank()) {
+            subs.addAll(fetchH5Captions(subjectId, firstStreamId, detailPath, referer))
+        }
+
+        return streams to subs
     }
 
     fun isTrapOrPreview(url: String, durationSec: Int, sizeBytes: Long): Boolean {
         val lower = url.lowercase()
+        if (PLACEHOLDER_MARKERS.any { lower.contains(it) }) return true
         if (lower.contains("/preview/") || LOW_PATH_RE.containsMatchIn(lower)) return true
         if (durationSec in 1..30 && sizeBytes in 1L until 10L * 1024L * 1024L) return true
         return false
@@ -420,7 +651,7 @@ class MovieBoxProvider(
         return subs
     }
 
-    private fun parsePlayInfo(data: JSONObject, sourceLabel: String): ParsedPlayResult {
+    private fun parsePlayInfo(data: JSONObject, sourceLabel: String, isH5: Boolean): ParsedPlayResult {
         val streams = mutableListOf<ProviderStream>()
         val subs = extractCaptionsFromData(data).toMutableList()
         val streamIds = mutableListOf<String>()
@@ -470,10 +701,17 @@ class MovieBoxProvider(
                 val nameRaw = o.optString("name", o.optString("filename", ""))
                 val combined = "$nameRaw $resStr $codecRaw $formatRaw"
                 val badges = MetadataParser.parseBadges(combined, explicitResolution = resNum)
-                val headers = mutableListOf(
-                    "User-Agent" to MovieBoxCrypto.PLAYBACK_USER_AGENT,
-                    "Referer" to "https://h5.aoneroom.com/"
-                )
+                val headers = if (isH5) {
+                    mutableListOf(
+                        "User-Agent" to H5_MOBILE_UA,
+                        "Referer" to H5_CDN_PRIMARY_REFERER
+                    )
+                } else {
+                    mutableListOf(
+                        "User-Agent" to MovieBoxCrypto.PLAYBACK_USER_AGENT,
+                        "Referer" to H5_WEB_REFERER_ROOT
+                    )
+                }
                 if (signCookie.isNotBlank()) headers.add("Cookie" to signCookie)
 
                 streams.add(

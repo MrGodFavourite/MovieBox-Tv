@@ -22,7 +22,7 @@ object MenuIcons {
         DELETE,
         HISTORY,
         LIVE_TV,
-        ADDONS,
+        EXTENSIONS,
         SETTINGS,
         FILTER,
         PHONE,
@@ -129,7 +129,7 @@ object MenuIcons {
                     canvas.drawLine(x(0.34f), y(0.16f), x(0.50f), y(0.30f), paint)
                     canvas.drawLine(x(0.66f), y(0.16f), x(0.50f), y(0.30f), paint)
                 }
-                Kind.ADDONS -> {
+                Kind.EXTENSIONS -> {
                     rect.set(x(0.18f), y(0.18f), x(0.46f), y(0.46f))
                     canvas.drawRoundRect(rect, s * 0.06f, s * 0.06f, paint)
                     rect.set(x(0.54f), y(0.18f), x(0.82f), y(0.46f))

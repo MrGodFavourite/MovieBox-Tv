@@ -25,9 +25,9 @@ on:
         type: string
         default: ""
       run_tests:
-        description: "Run Kotlin unit tests"
+        description: "Run Kotlin unit tests (Test workflow already runs on push)"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -37,20 +37,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
+  build:
     runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
+    timeout-minutes: 25
+    env:
+      RELEASE_TYPE: ${{ inputs.release_type }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: ${{ inputs.release_type == 'artifact-only' && 1 || 0 }}
 
-      - name: Validate version
+      - name: Validate & apply version
         id: ver
         env:
           NEW: ${{ inputs.version }}
-          RELEASE_TYPE: ${{ inputs.release_type }}
           GH_TOKEN: ${{ github.token }}
         run: |
           CUR=$(grep -m1 '^appVersion=' android-tv/gradle.properties | cut -d'=' -f2)
@@ -63,6 +64,7 @@ jobs:
               echo "::error::$NEW is older than $CUR. TVs can't install a lower version."; exit 1
             fi
             CUR="$NEW"
+            sed -i "s/^appVersion=.*/appVersion=$CUR/" android-tv/gradle.properties
           fi
           IFS=. read -r _ MINOR PATCH <<< "$CUR"
           if (( 10#$MINOR > 99 || 10#$PATCH > 99 )); then
@@ -76,39 +78,6 @@ jobs:
             fi
           fi
           echo "version=$CUR" >> "$GITHUB_OUTPUT"
-
-  build:
-    needs: [prepare]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      RELEASE_TYPE: ${{ inputs.release_type }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          fetch-depth: 0
-
-      - name: Apply version
-        if: inputs.version != ''
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          sed -i "s/^appVersion=.*/appVersion=$VERSION/" android-tv/gradle.properties
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.7
-
-      - name: Run unit tests
-        if: inputs.run_tests
-        working-directory: android-tv
-        run: gradle testDebugUnitTest --stacktrace
 
       - name: Restore signing key
         env:
@@ -124,19 +93,34 @@ jobs:
             echo "::warning::No keystore secret; artifact-only APK will use debug key."
           fi
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
       - name: Build release APK
+        working-directory: android-tv
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: bash build-apk.sh
+          RUN_TESTS: ${{ inputs.run_tests }}
+        run: |
+          TASKS="assembleRelease"
+          if [ "$RUN_TESTS" = "true" ]; then
+            TASKS="testDebugUnitTest assembleRelease"
+          fi
+          gradle $TASKS --build-cache --parallel --stacktrace
 
       - name: Stage release APK
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           mkdir -p dist
           for f in android-tv/app/build/outputs/apk/release/*.apk; do
-            base="$(basename "$f" .apk)"
-            cp "$f" "dist/MovieBox-Tv-${VERSION}-${base}-${GITHUB_RUN_NUMBER}.apk"
+            cp "$f" "dist/MovieBox-Tv-${VERSION}-b${GITHUB_RUN_NUMBER}.apk"
           done
           ls -lh dist/
 
@@ -148,7 +132,7 @@ jobs:
       - name: Save new version to the repo
         if: inputs.version != '' && inputs.ref == '' && env.RELEASE_TYPE != 'artifact-only'
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           if ! git diff --quiet -- android-tv/gradle.properties; then
             git config user.name "github-actions[bot]"
@@ -184,7 +168,7 @@ jobs:
         with:
           tag_name: v${{ github.run_number }}
           target_commitish: ${{ steps.log.outputs.sha }}
-          name: MovieBox TV ${{ needs.prepare.outputs.version }} (build ${{ github.run_number }})
+          name: MovieBox TV ${{ steps.ver.outputs.version }} (build ${{ github.run_number }})
           body_path: changelog.md
           files: dist/*.apk
           prerelease: ${{ env.RELEASE_TYPE == 'prerelease' }}

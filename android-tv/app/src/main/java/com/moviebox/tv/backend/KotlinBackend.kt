@@ -81,14 +81,16 @@ object KotlinBackend {
             store = JsonStore(configDir, dataDir, cacheDir, dlDir)
             val cfg = store.loadConfig()
             movieBox = MovieBoxProvider().apply { client.extendedCompat = cfg.movieboxExtendedCompat }
+            val pikaShow = PikaShowProvider(cacheDir)
             builtInProviders = listOf(
                 movieBox,
                 CastleProvider(),
-                PikaShowProvider(cacheDir),
+                pikaShow,
                 FourKHdHubProvider(),
                 MxPlayerProvider(),
                 AniFamProvider()
             )
+            pikaShow.prefetchInBackground()
             cloudStream = CloudStreamManager(appCtx, configDir, filesDir, cacheDir)
             cloudStream.loadAllInstalledPlugins()
             Thread { runCatching { cloudStream.refreshInstalled() } }.start()
@@ -436,14 +438,24 @@ object KotlinBackend {
     fun switchEpisode(season: Int, episode: Int): NativeDetailsResponse {
         val cur = synchronized(sessionLock) { lastSession }
             ?: return NativeDetailsResponse(error = "No active title loaded.")
+        var details = cur.details
+        if (cur.provider is CastleProvider && season > 0) {
+            val freshEps = runCatching { cur.provider.fetchSeasonEpisodes(details.id, season) }.getOrNull()
+            if (!freshEps.isNullOrEmpty()) {
+                val updatedSeasons = details.seasons.map { s ->
+                    if (s.number == season) s.copy(episodes = freshEps) else s
+                }
+                details = details.copy(seasons = updatedSeasons)
+            }
+        }
         val ep = episode.takeIf { it > 0 }
-            ?: cur.details.seasons.firstOrNull { it.number == season }?.episodes?.firstOrNull()
+            ?: details.seasons.firstOrNull { it.number == season }?.episodes?.firstOrNull()
             ?: 1
         NetworkModule.lastFailure = null
-        val (st, subs) = runCatching { cur.provider.streams(cur.details, season, ep) }
+        val (st, subs) = runCatching { cur.provider.streams(details, season, ep) }
             .onFailure { NetworkModule.lastFailure = it.message ?: it.javaClass.simpleName }
             .getOrDefault(emptyList<ProviderStream>() to emptyList())
-        val updated = cur.copy(season = season, episode = ep, streams = st, subtitles = subs)
+        val updated = cur.copy(details = details, season = season, episode = ep, streams = st, subtitles = subs)
         synchronized(sessionLock) { lastSession = updated }
         val err = if (st.isEmpty()) withReason("No playable streams found for S${season}E${ep}.") else null
         return buildDetailsResponse(updated, err)
@@ -485,7 +497,7 @@ object KotlinBackend {
         val hiddenType = resolved.streamType?.takeIf { !resolved.url.contains(".$it", true) }
         val needsProxy = !playsDirect && (resolved.headers.isNotEmpty() || hiddenType != null || CastleProvider.hasInMemoryPlaylist(resolved.url))
         val (finalUrl, finalHeaders) = if (needsProxy) {
-            val proxied = proxy.start(resolved.url, resolved.headers, resolved.streamType)
+            val proxied = proxy.start(resolved.url, resolved.headers, resolved.streamType ?: if (resolved.source.equals("HLS", true)) "m3u8" else null)
             if (proxied != null) proxied to emptyList() else resolved.url to resolved.headers
         } else {
             proxy.stop()

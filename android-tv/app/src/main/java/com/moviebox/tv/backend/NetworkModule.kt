@@ -39,8 +39,8 @@ object NetworkModule {
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(Dns.SYSTEM)
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
@@ -74,7 +74,7 @@ object NetworkModule {
         runCatching {
             DnsOverHttps.Builder()
                 .client(bootstrapClient)
-                .url("https://9.9.9.9/dns-query".toHttpUrl())
+                .url("https://dns.quad9.net/dns-query".toHttpUrl())
                 .bootstrapDnsHosts(
                     InetAddress.getByName("9.9.9.9"),
                     InetAddress.getByName("149.112.112.112")
@@ -153,19 +153,6 @@ object NetworkModule {
         }
     }
 
-    private val redirectDowngradeBlocker = Interceptor { chain ->
-        val req = chain.request()
-        val resp = chain.proceed(req)
-        if (resp.isRedirect && req.isHttps) {
-            val location = resp.header("Location").orEmpty()
-            if (location.startsWith("http://", ignoreCase = true)) {
-                resp.close()
-                throw IOException("Blocked insecure HTTPS->HTTP redirect to $location")
-            }
-        }
-        resp
-    }
-
     /** Last HTTP or network failure, shown next to empty results. */
     @Volatile
     var lastFailure: String? = null
@@ -192,7 +179,6 @@ object NetworkModule {
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
-            .addNetworkInterceptor(redirectDowngradeBlocker)
             .addInterceptor(failureRecorder)
             .build()
     }

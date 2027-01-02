@@ -128,10 +128,24 @@ class CastleProvider : BackendProvider {
     }
 
     @Synchronized
-    private fun ensureKeysInitialized(): Boolean {
-        if (activeBaseUrl != null && activeAesKey != null) return true
+    private fun resetKeysIfMatching(failedHost: String?) {
+        if (failedHost == null || activeBaseUrl == failedHost) {
+            activeBaseUrl = null
+            activeAesKey = null
+            activeTvAesKey = null
+        }
+    }
 
-        for (host in BASE_URLS) {
+    @Synchronized
+    private fun ensureKeysInitialized(excludeHost: String? = null): Boolean {
+        if (activeBaseUrl != null && activeAesKey != null && activeBaseUrl != excludeHost) return true
+
+        val orderedHosts = if (excludeHost != null) {
+            BASE_URLS.filter { it != excludeHost } + BASE_URLS.filter { it == excludeHost }
+        } else {
+            BASE_URLS
+        }
+        for (host in orderedHosts) {
             try {
                 val urlMobile = "$host/v0.1/system/getSecurityKey/1?channel=$CHANNEL&clientType=$CLIENT_TYPE&lang=$LANG"
                 val reqMobile = Request.Builder()
@@ -219,37 +233,53 @@ class CastleProvider : BackendProvider {
     }
 
     private fun executeGet(endpoint: String, params: Map<String, String>): JSONObject? {
-        if (!ensureKeysInitialized()) return null
-        val base = activeBaseUrl ?: return null
-        val url = buildUrl(base, endpoint, params) ?: return null
-        return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", CASTLE_UA)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string() ?: return@use null
-                decryptPayload(body)
-            }
-        }.getOrNull()
+        var failedHost: String? = null
+        for (attempt in 0 until 2) {
+            if (!ensureKeysInitialized(excludeHost = failedHost)) return null
+            val base = activeBaseUrl ?: return null
+            val url = buildUrl(base, endpoint, params) ?: return null
+            val decoded = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", CASTLE_UA)
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string() ?: return@use null
+                    decryptPayload(body)
+                }
+            }.getOrNull()
+            if (decoded != null) return decoded
+            failedHost = base
+            resetKeysIfMatching(base)
+        }
+        return null
     }
 
     private fun executePost(endpoint: String, params: Map<String, String>, bodyJson: JSONObject): JSONObject? {
-        if (!ensureKeysInitialized()) return null
-        val base = activeBaseUrl ?: return null
-        val url = buildUrl(base, endpoint, params) ?: return null
-        return runCatching {
-            val mediaType = "application/json; charset=utf-8".toMediaType()
-            val req = Request.Builder()
-                .url(url)
-                .post(bodyJson.toString().toRequestBody(mediaType))
-                .header("User-Agent", CASTLE_UA)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string() ?: return@use null
-                decryptPayload(body)
-            }
-        }.getOrNull()
+        var failedHost: String? = null
+        for (attempt in 0 until 2) {
+            if (!ensureKeysInitialized(excludeHost = failedHost)) return null
+            val base = activeBaseUrl ?: return null
+            val url = buildUrl(base, endpoint, params) ?: return null
+            val decoded = runCatching {
+                val mediaType = "application/json; charset=utf-8".toMediaType()
+                val req = Request.Builder()
+                    .url(url)
+                    .post(bodyJson.toString().toRequestBody(mediaType))
+                    .header("User-Agent", CASTLE_UA)
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string() ?: return@use null
+                    decryptPayload(body)
+                }
+            }.getOrNull()
+            if (decoded != null) return decoded
+            failedHost = base
+            resetKeysIfMatching(base)
+        }
+        return null
     }
 
     private fun expandPreviewPlaylistInMemory(previewUrl: String): String? {
@@ -266,7 +296,8 @@ class CastleProvider : BackendProvider {
             val segLines = lines.filter { !it.startsWith("#") }
             if (segLines.isEmpty()) return null
 
-            val lastSegUrl = segLines.last()
+            val rawLastSegUrl = segLines.last()
+            val lastSegUrl = previewUrl.toHttpUrlOrNull()?.resolve(rawLastSegUrl)?.toString() ?: rawLastSegUrl
             val matcher = SEGMENT_PATTERN.matcher(lastSegUrl)
             if (!matcher.find()) return null
 
@@ -567,7 +598,7 @@ class CastleProvider : BackendProvider {
         val effectiveId = if (!selectedLangId.isNullOrBlank()) {
             "$idStr|lang=$selectedLangId"
         } else {
-            dubs.firstOrNull()?.subjectId ?: idStr
+            idStr
         }
 
         return ProviderDetails(
@@ -659,34 +690,33 @@ class CastleProvider : BackendProvider {
             }
         }
 
-        val body = JSONObject().apply {
-            put("mode", "1")
-            put("appMarket", "GuanWang")
-            put("clientType", CLIENT_TYPE)
-            put("woolUser", "false")
-            put("apkSignKey", APK_SIGN_KEY)
-            put("androidVersion", "13")
-            put("movieId", targetMovieId)
-            put("episodeId", epId)
-            put("isNewUser", "true")
-            put("resolution", "2")
-            put("packageName", PACKAGE_NAME)
-            if (!langId.isNullOrBlank()) {
-                put("languageId", langId)
+        fun fetchVideoData(includeLangId: String?): JSONObject? {
+            val body = JSONObject().apply {
+                put("mode", "1")
+                put("appMarket", "GuanWang")
+                put("clientType", CLIENT_TYPE)
+                put("woolUser", "false")
+                put("apkSignKey", APK_SIGN_KEY)
+                put("androidVersion", "13")
+                put("movieId", targetMovieId)
+                put("episodeId", epId)
+                put("isNewUser", "true")
+                put("resolution", "2")
+                put("packageName", PACKAGE_NAME)
+                if (!includeLangId.isNullOrBlank()) {
+                    put("languageId", includeLangId)
+                }
             }
+            return executePost("film-api/v2.0.1/movie/getVideo2", emptyMap(), body)?.optJSONObject("data")
         }
 
-        val vidJson = executePost("film-api/v2.0.1/movie/getVideo2", emptyMap(), body)
-            ?: return emptyList<ProviderStream>() to emptyList()
-        val streamData = vidJson.optJSONObject("data")
-            ?: return emptyList<ProviderStream>() to emptyList()
-        val baseVideoUrl = streamData.optString("videoUrl", "").trim()
-        if (baseVideoUrl.isEmpty()) return emptyList<ProviderStream>() to emptyList()
-
-        val isPreview = streamData.optBoolean("isPreview", false) || baseVideoUrl.contains("index_preview", true)
-        if (isPreview) {
-            expandPreviewPlaylistInMemory(baseVideoUrl)
+        var streamData = fetchVideoData(langId)
+        var baseVideoUrl = streamData?.optString("videoUrl", "")?.trim().orEmpty()
+        if (baseVideoUrl.isEmpty() && !langId.isNullOrBlank()) {
+            streamData = fetchVideoData(null)
+            baseVideoUrl = streamData?.optString("videoUrl", "")?.trim().orEmpty()
         }
+        if (streamData == null || baseVideoUrl.isEmpty()) return emptyList<ProviderStream>() to emptyList()
 
         val isSignedUrl = baseVideoUrl.contains("Signature=", ignoreCase = true) ||
             baseVideoUrl.contains("KeyName=", ignoreCase = true) ||
@@ -702,7 +732,6 @@ class CastleProvider : BackendProvider {
                 httpClient.newCall(probeReq).execute().use { it.isSuccessful }
             }.getOrDefault(false)
             if (is1080Ok) {
-                if (isPreview) expandPreviewPlaylistInMemory(candidate1080)
                 streams.add(
                     ProviderStream(
                         url = candidate1080,
@@ -731,7 +760,6 @@ class CastleProvider : BackendProvider {
 
         if (!isSignedUrl && baseVideoUrl.contains("/720/")) {
             val p480 = baseVideoUrl.replace("/720/", "/480/")
-            if (isPreview) expandPreviewPlaylistInMemory(p480)
             streams.add(
                 ProviderStream(
                     url = p480,
@@ -759,5 +787,41 @@ class CastleProvider : BackendProvider {
         }
 
         return streams to subtitles
+    }
+
+    override fun resolveStream(stream: ProviderStream): ProviderStream {
+        if (stream.url.contains("index_preview", ignoreCase = true) && !hasInMemoryPlaylist(stream.url)) {
+            expandPreviewPlaylistInMemory(stream.url)
+        }
+        return stream
+    }
+
+    fun fetchSeasonEpisodes(subjectId: String, season: Int): List<Int>? {
+        val (cleanId, _) = splitSubjectAndLang(subjectId)
+        val detailJson = executeGet("film-api/v1.9.9/movie", mapOf("movieId" to cleanId)) ?: return null
+        val dataObj = detailJson.optJSONObject("data") ?: return null
+        var targetMovieId = cleanId
+        val seasonsArr = dataObj.optJSONArray("seasons")
+        if (seasonsArr != null && seasonsArr.length() > 0) {
+            for (i in 0 until seasonsArr.length()) {
+                val sObj = seasonsArr.optJSONObject(i) ?: continue
+                if (sObj.optInt("number") == season) {
+                    targetMovieId = sObj.optString("movieId", cleanId).ifBlank { cleanId }
+                    break
+                }
+            }
+        }
+        val targetData = if (targetMovieId != cleanId) {
+            executeGet("film-api/v1.9.9/movie", mapOf("movieId" to targetMovieId))?.optJSONObject("data") ?: dataObj
+        } else {
+            dataObj
+        }
+        val epsArr = targetData.optJSONArray("episodes") ?: return null
+        val nums = mutableListOf<Int>()
+        for (i in 0 until epsArr.length()) {
+            val e = epsArr.optJSONObject(i) ?: continue
+            nums.add(e.optInt("number", i + 1))
+        }
+        return nums.takeIf { it.isNotEmpty() }
     }
 }

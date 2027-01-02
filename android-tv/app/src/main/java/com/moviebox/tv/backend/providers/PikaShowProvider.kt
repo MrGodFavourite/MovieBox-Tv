@@ -16,7 +16,9 @@ import java.io.File
 import java.net.URI
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -122,7 +124,17 @@ class PikaShowProvider(private val cacheDir: File) : BackendProvider {
     private var hasReportedInit = false
 
     private val sectionCache = ConcurrentHashMap<String, Pair<Long, List<ProviderCatalogItem>>>()
+    private val sectionLocks = ConcurrentHashMap<String, Any>()
     private val rawItemMap = ConcurrentHashMap<String, Pair<Boolean, JSONObject>>()
+    private val pool = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "pikashow-io").apply { isDaemon = true }
+    }
+
+    fun prefetchInBackground() {
+        pool.execute { runCatching { getSectionCatalog("series", isTvShow = true) } }
+        pool.execute { runCatching { getSectionCatalog("bollywood", isTvShow = false) } }
+        pool.execute { runCatching { getSectionCatalog("hollywood", isTvShow = false) } }
+    }
 
     private val httpClient by lazy {
         NetworkModule.sharedClient.newBuilder()
@@ -161,6 +173,18 @@ class PikaShowProvider(private val cacheDir: File) : BackendProvider {
     }
 
     private fun getSectionCatalog(section: String, isTvShow: Boolean): List<ProviderCatalogItem> {
+        val now = System.currentTimeMillis()
+        val memCached = sectionCache[section]
+        if (memCached != null && memCached.second.isNotEmpty() && (now - memCached.first) < CACHE_TTL_MS) {
+            return memCached.second
+        }
+        val lock = sectionLocks.computeIfAbsent(section) { Any() }
+        synchronized(lock) {
+            return loadSectionCatalogLocked(section, isTvShow)
+        }
+    }
+
+    private fun loadSectionCatalogLocked(section: String, isTvShow: Boolean): List<ProviderCatalogItem> {
         val now = System.currentTimeMillis()
         val memCached = sectionCache[section]
         if (memCached != null && memCached.second.isNotEmpty() && (now - memCached.first) < CACHE_TTL_MS) {
@@ -249,9 +273,12 @@ class PikaShowProvider(private val cacheDir: File) : BackendProvider {
             2 -> getSectionCatalog("hollywood", isTvShow = false)
             3 -> getSectionCatalog("series", isTvShow = true)
             else -> {
-                val bolly = getSectionCatalog("bollywood", isTvShow = false)
-                val holly = getSectionCatalog("hollywood", isTvShow = false)
-                val series = getSectionCatalog("series", isTvShow = true)
+                val fBolly = pool.submit(Callable { getSectionCatalog("bollywood", isTvShow = false) })
+                val fHolly = pool.submit(Callable { getSectionCatalog("hollywood", isTvShow = false) })
+                val fSeries = pool.submit(Callable { getSectionCatalog("series", isTvShow = true) })
+                val bolly = runCatching { fBolly.get(30, TimeUnit.SECONDS) }.getOrDefault(emptyList())
+                val holly = runCatching { fHolly.get(30, TimeUnit.SECONDS) }.getOrDefault(emptyList())
+                val series = runCatching { fSeries.get(30, TimeUnit.SECONDS) }.getOrDefault(emptyList())
                 val mixed = ArrayList<ProviderCatalogItem>()
                 val maxLen = maxOf(bolly.size, holly.size, series.size)
                 for (i in 0 until minOf(maxLen, 60)) {
@@ -271,9 +298,12 @@ class PikaShowProvider(private val cacheDir: File) : BackendProvider {
     override fun search(query: String, page: Int): List<ProviderCatalogItem> {
         val q = query.trim().lowercase(Locale.US)
         if (q.isEmpty()) return emptyList()
-        val all = getSectionCatalog("bollywood", isTvShow = false) +
-            getSectionCatalog("hollywood", isTvShow = false) +
-            getSectionCatalog("series", isTvShow = true)
+        val fBolly = pool.submit(Callable { getSectionCatalog("bollywood", isTvShow = false) })
+        val fHolly = pool.submit(Callable { getSectionCatalog("hollywood", isTvShow = false) })
+        val fSeries = pool.submit(Callable { getSectionCatalog("series", isTvShow = true) })
+        val all = runCatching { fBolly.get(30, TimeUnit.SECONDS) }.getOrDefault(emptyList()) +
+            runCatching { fHolly.get(30, TimeUnit.SECONDS) }.getOrDefault(emptyList()) +
+            runCatching { fSeries.get(30, TimeUnit.SECONDS) }.getOrDefault(emptyList())
         val matched = all.filter { item ->
             if (item.title.lowercase(Locale.US).contains(q)) return@filter true
             val raw = rawItemMap[item.id]?.second
@@ -424,7 +454,7 @@ class PikaShowProvider(private val cacheDir: File) : BackendProvider {
             }.getOrDefault(emptyList())
             if (resolved.isNotEmpty()) {
                 streams.addAll(resolved)
-                if (streams.size >= 4) break
+                break
             }
         }
         return streams to emptyList()
@@ -620,16 +650,15 @@ class PikaShowProvider(private val cacheDir: File) : BackendProvider {
                     if (bodyText.startsWith("[")) {
                         val arr = JSONArray(bodyText)
                         val trackFiles = findEpisodeTracks(arr, season, episode)
-                        val out = mutableListOf<ProviderStream>()
-                        for ((trackTitle, tokenOrUrl) in trackFiles) {
-                            val finalM3u8 = if (tokenOrUrl.startsWith("http") && !tokenOrUrl.contains("/playlist/")) {
-                                tokenOrUrl
-                            } else {
-                                postPlaylistToken(origin, embedUrl, csrfKey, tokenOrUrl)?.trim('"')
-                            }
-                            if (!finalM3u8.isNullOrBlank() && (finalM3u8.contains(".m3u8") || finalM3u8.startsWith("http"))) {
-                                val langGuess = trackTitle.takeIf { !it.startsWith("Track ", true) }
-                                out.add(
+                        val futures = trackFiles.map { (trackTitle, tokenOrUrl) ->
+                            pool.submit(Callable {
+                                val finalM3u8 = if (tokenOrUrl.startsWith("http") && !tokenOrUrl.contains("/playlist/")) {
+                                    tokenOrUrl
+                                } else {
+                                    postPlaylistToken(origin, embedUrl, csrfKey, tokenOrUrl)?.trim('"')
+                                }
+                                if (!finalM3u8.isNullOrBlank() && (finalM3u8.contains(".m3u8") || finalM3u8.startsWith("http"))) {
+                                    val langGuess = trackTitle.takeIf { !it.startsWith("Track ", true) }
                                     ProviderStream(
                                         url = finalM3u8,
                                         server = if (trackFiles.size > 1) "$trackTitle • $serverLabel" else "PikaShow $serverLabel",
@@ -638,9 +667,10 @@ class PikaShowProvider(private val cacheDir: File) : BackendProvider {
                                         language = langGuess,
                                         headers = hdrs
                                     )
-                                )
-                            }
+                                } else null
+                            })
                         }
+                        val out = futures.mapNotNull { runCatching { it.get(20, TimeUnit.SECONDS) }.getOrNull() }
                         return@runCatching out
                     }
                     emptyList()

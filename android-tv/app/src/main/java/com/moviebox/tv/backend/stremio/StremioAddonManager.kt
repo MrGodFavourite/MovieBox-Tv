@@ -143,7 +143,8 @@ class StremioAddonManager(
         }
     }
 
-    private fun loadFromDiskOrSeedDefault() = synchronized(lock) {
+    private fun loadFromDiskOrSeedDefault() {
+        synchronized(lock) {
         addons.clear()
         if (!addonsFile.exists()) {
             // Seed Cinemeta on first launch using the built-in snapshot (zero network wait).
@@ -182,6 +183,7 @@ class StremioAddonManager(
                     )
                 )
             }
+        }
         }
     }
 

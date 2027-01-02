@@ -217,7 +217,10 @@ class LocalRelayProxy {
         }
         if (hasBaseUrl) return replaced
         val injectedBase = "<BaseURL>${dashBaseUrlFor(dirUrlOf(baseUrl))}</BaseURL>"
-        return MPD_OPEN_TAG_RE.replaceFirst(replaced) { m -> "${m.value}\n  $injectedBase" }
+        val openMatch = MPD_OPEN_TAG_RE.find(replaced) ?: return replaced
+        return replaced.substring(0, openMatch.range.last + 1) +
+            "\n  $injectedBase" +
+            replaced.substring(openMatch.range.last + 1)
     }
 
     private fun handleClient(socket: Socket) {

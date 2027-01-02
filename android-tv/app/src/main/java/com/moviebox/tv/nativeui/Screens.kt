@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -107,6 +108,10 @@ import java.util.Locale
 private const val DESIGN_WIDTH = 2576f
 private val HOURS_REGEX = Regex("(\\d+)\\s*h")
 private val MINUTES_REGEX = Regex("(\\d+)\\s*m")
+private val SHAPE_CARD = RoundedCornerShape(22.dp)
+private val SHAPE_POSTER = RoundedCornerShape(18.dp)
+private val SHAPE_CHIP = RoundedCornerShape(9.dp)
+private val SHAPE_STREAM_BAR = RoundedCornerShape(3.dp)
 
 private val Cyan: Color get() = AppTheme.current.accent
 private val Red: Color get() = AppTheme.current.accent
@@ -301,8 +306,12 @@ private fun Poster(source: String?, width: Int, height: Int, modifier: Modifier 
             val request = remember(source, width, height, density) {
                 ImageRequest.Builder(context)
                     .data(if (source.startsWith("/")) File(source) else source)
+                    .memoryCacheKey(source)
+                    .diskCacheKey(source)
                     .size((width * density).toInt(), (height * density).toInt())
+                    .precision(Precision.INEXACT)
                     .bitmapConfig(Bitmap.Config.RGB_565)
+                    .crossfade(false)
                     .build()
             }
             AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -525,7 +534,7 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
     ) {
         itemsIndexed(data.cards, key = { i, card -> "${data.kind.id}:$i:${card.title}:${card.year}" }) { i, card ->
             val on = focused && i == index
-            val shape = RoundedCornerShape(22.dp)
+            val shape = SHAPE_CARD
             val zoom = animateFloatAsState(if (on) 1.07f else 1f, tween(160, easing = FastOutSlowInEasing), label = "zoom")
             val borderCol by animateColorAsState(if (on) Cyan else Line, tween(140), label = "cardBorder")
             val live = card.provider == LIVE_TV_CARD
@@ -576,7 +585,7 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
                         .border(if (on) 6.dp else 2.dp, borderCol, shape)
                         .padding(2.dp)
                 ) {
-                    Poster(card.image, 344, 492, Modifier.clip(RoundedCornerShape(18.dp)))
+                    Poster(card.image, 344, 492, Modifier.clip(SHAPE_POSTER))
                     if (card.image == null) {
                         Text(card.title, color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
                             modifier = Modifier.align(Alignment.Center).padding(20.dp))
@@ -640,7 +649,7 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
 @Composable
 private fun Badge(text: String, modifier: Modifier) {
     Text(text, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold,
-        modifier = modifier.panel(10, Color(0xCC17171B)).padding(horizontal = 14.dp, vertical = 5.dp))
+        modifier = modifier.panel(10, AppTheme.current.panel.copy(alpha = 0.88f)).padding(horizontal = 14.dp, vertical = 5.dp))
 }
 
 @Composable
@@ -695,7 +704,8 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
         Spacer(Modifier.width(14.dp))
         Box(Modifier.size(14.dp).clip(CircleShape).background(t.accent))
         Spacer(Modifier.width(34.dp))
-        Text(remember(state) { SimpleDateFormat("h:mm a", Locale.US).format(Date()) },
+        val timeFmt = remember { SimpleDateFormat("h:mm a", Locale.US) }
+        Text(remember(state) { timeFmt.format(Date()) },
             color = t.textDim, fontSize = 31.sp)
     }
 
@@ -971,46 +981,151 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
                     fontSize = 28.sp,
                     modifier = Modifier.padding(top = 24.dp)
                 )
-                StreamPaneState.READY -> LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    itemsIndexed(visibleStreams, key = { _, s -> s.index }) { i, s ->
+                StreamPaneState.READY -> LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    itemsIndexed(
+                        visibleStreams,
+                        key = { _, s -> s.index },
+                        contentType = { _, s ->
+                            if (s.description.isNotBlank() || s.displayTitle.isNotBlank() || s.filename.isNotBlank()) "rich" else "compact"
+                        }
+                    ) { i, s ->
                         val on = i == selected
                         val focused = on && cursor.zone == Zone.STREAMS
-                        val rowBg by animateColorAsState(if (on) t.accentSoft else Color.Transparent, tween(130), label = "stBg")
-                        val rowBorder by animateColorAsState(if (on) Cyan else Color.Transparent, tween(130), label = "stBorder")
-                        Row(
-                            Modifier.fillMaxWidth().height(84.dp)
-                                .panel(18, rowBg, rowBorder, if (focused) 5 else 2)
-                                .padding(horizontal = 24.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp, 40.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(if (on) t.accent else Color.Transparent)
-                            )
-                            Spacer(Modifier.width(18.dp))
-                            val res = resolutionLabel(s.resolution)
-                            Text("Stream #%02d • %s".format(i + 1, res), color = t.text, fontSize = 30.sp,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1, modifier = Modifier.width(370.dp))
-                            Text(sizeLabel(s.size), color = Grey, fontSize = 30.sp, maxLines = 1, modifier = Modifier.width(168.dp))
-                            Row(Modifier.width(700.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                if (s.resolution > 0) Chip(if (s.resolution >= 2160) "4K" else res, Color(0xFF0E5A6B))
-                                s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
-                                s.source?.let { Chip(it, Color(0xFF17406F)) }
-                                s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
-                                if (s.imax) Chip("IMAX", Color(0xFF0B5FA5))
-                                s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
-                                if (s.isTorrent) Chip("TORRENT", Color(0xFF7A2E0E))
-                                if (s.isTorrent && s.seeders > 0) Chip("S:${s.seeders}", Color(0xFF1F6E43))
-                                if (s.isExternal) Chip("EXT", Color(0xFF5A3E7A))
-                                if (s.https) Chip("HTTPS", Color(0xFF14653A))
+                        val detailLines = s.description.ifBlank { s.filename }
+                        val hasRichDetails = s.displayTitle.isNotBlank() || detailLines.isNotBlank()
+                        val rowBg by animateColorAsState(if (on) t.accentSoft else t.card, tween(130), label = "stBg")
+                        val rowBorder by animateColorAsState(
+                            if (on) Cyan else t.border.copy(alpha = 0.65f),
+                            tween(130),
+                            label = "stBorder"
+                        )
+                        val res = resolutionLabel(s.resolution)
+                        val sizeText = sizeLabel(s.size)
+                        val rate = remember(s.size, d.duration) { bitrate(s.size, d.duration) }
+
+                        if (hasRichDetails) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .heightIn(min = 96.dp)
+                                    .panel(20, rowBg, rowBorder, if (focused) 5 else 2)
+                                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(6.dp, 34.dp)
+                                            .clip(SHAPE_STREAM_BAR)
+                                            .background(if (on) t.accent else Color.Transparent)
+                                    )
+                                    Spacer(Modifier.width(16.dp))
+                                    val headerText = s.displayTitle.ifBlank {
+                                        "Stream #%02d • %s • %s".format(i + 1, res, s.server)
+                                    }
+                                    Text(
+                                        headerText,
+                                        color = t.text,
+                                        fontSize = 30.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = if (on) 2 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(20.dp))
+                                    val rightMeta = listOfNotNull(
+                                        "#%02d".format(i + 1),
+                                        sizeText.ifEmpty { null },
+                                        rate
+                                    ).joinToString(" • ")
+                                    Text(
+                                        rightMeta,
+                                        color = if (on) t.accent else Grey,
+                                        fontSize = 26.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (detailLines.isNotBlank()) {
+                                    Text(
+                                        detailLines,
+                                        color = if (on) t.text.copy(alpha = 0.92f) else Grey,
+                                        fontSize = 25.sp,
+                                        lineHeight = 35.sp,
+                                        maxLines = if (on) 8 else 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 22.dp)
+                                    )
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 22.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (s.resolution > 0) Chip(if (s.resolution >= 2160) "4K" else res, Color(0xFF0E5A6B))
+                                        s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
+                                        s.source?.let { Chip(it, Color(0xFF17406F)) }
+                                        s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
+                                        if (s.imax) Chip("IMAX", Color(0xFF0B5FA5))
+                                        s.language?.let { Chip(it.take(10), Color(0xFF232329)) }
+                                        if (s.isTorrent) Chip("TORRENT", Color(0xFF7A2E0E))
+                                        if (s.isTorrent && s.seeders > 0) Chip("S:${s.seeders}", Color(0xFF1F6E43))
+                                        if (s.isExternal) Chip("EXT", Color(0xFF5A3E7A))
+                                        if (s.https) Chip("HTTPS", Color(0xFF14653A))
+                                        if (sizeText.isNotEmpty()) Chip(sizeText, Color(0xFF253244))
+                                    }
+                                    if (s.addon.isNotBlank() && !s.displayTitle.contains(s.addon, ignoreCase = true)) {
+                                        Spacer(Modifier.width(16.dp))
+                                        Text(
+                                            s.addon.take(26),
+                                            color = Dim,
+                                            fontSize = 24.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
-                            Spacer(Modifier.weight(1f))
-                            val rate = bitrate(s.size, d.duration)
-                            Text(listOfNotNull(s.server.take(22), rate).joinToString(" • "), color = Grey,
-                                fontSize = 27.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().height(84.dp)
+                                    .panel(18, rowBg, rowBorder, if (focused) 5 else 2)
+                                    .padding(horizontal = 24.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp, 40.dp)
+                                        .clip(SHAPE_STREAM_BAR)
+                                        .background(if (on) t.accent else Color.Transparent)
+                                )
+                                Spacer(Modifier.width(18.dp))
+                                Text("Stream #%02d • %s".format(i + 1, res), color = t.text, fontSize = 30.sp,
+                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1, modifier = Modifier.width(370.dp))
+                                Text(sizeText, color = Grey, fontSize = 30.sp, maxLines = 1, modifier = Modifier.width(168.dp))
+                                Row(Modifier.width(700.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    if (s.resolution > 0) Chip(if (s.resolution >= 2160) "4K" else res, Color(0xFF0E5A6B))
+                                    s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
+                                    s.source?.let { Chip(it, Color(0xFF17406F)) }
+                                    s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
+                                    if (s.imax) Chip("IMAX", Color(0xFF0B5FA5))
+                                    s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
+                                    if (s.isTorrent) Chip("TORRENT", Color(0xFF7A2E0E))
+                                    if (s.isTorrent && s.seeders > 0) Chip("S:${s.seeders}", Color(0xFF1F6E43))
+                                    if (s.isExternal) Chip("EXT", Color(0xFF5A3E7A))
+                                    if (s.https) Chip("HTTPS", Color(0xFF14653A))
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text(listOfNotNull(s.server.take(22), rate).joinToString(" • "), color = Grey,
+                                    fontSize = 27.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -1128,8 +1243,8 @@ private fun StreamFilterBar(d: Details, cursor: DetailsCursor) {
 
 @Composable
 private fun Chip(text: String, color: Color) {
-    Text(text.uppercase(), color = Color.White, fontSize = 24.sp, maxLines = 1,
-        modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(color).padding(horizontal = 16.dp, vertical = 6.dp))
+    Text(text.uppercase(), color = Color.White, fontSize = 23.sp, maxLines = 1,
+        modifier = Modifier.clip(SHAPE_CHIP).background(color).padding(horizontal = 15.dp, vertical = 5.dp))
 }
 
 private fun resolutionLabel(r: Int) = when {

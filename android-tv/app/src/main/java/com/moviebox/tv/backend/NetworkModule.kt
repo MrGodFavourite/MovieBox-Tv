@@ -1,6 +1,7 @@
 package com.moviebox.tv.backend
 
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -172,7 +173,11 @@ object NetworkModule {
     val sharedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(dynamicDns)
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            })
+            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)

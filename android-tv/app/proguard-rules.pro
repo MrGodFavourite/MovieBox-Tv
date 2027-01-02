@@ -1,3 +1,7 @@
+# Aggressive R8 runtime optimizations (inlining & devirtualization)
+-optimizationpasses 5
+-allowaccessmodification
+
 # Keep Android entry points
 -keep class com.moviebox.tv.MainActivity { *; }
 -keep class com.moviebox.tv.LiveTvActivity { *; }

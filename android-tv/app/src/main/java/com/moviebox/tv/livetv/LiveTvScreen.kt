@@ -82,7 +82,7 @@ fun ChannelLogoImage(
     logoUrl: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
-    placeholderColor: Color = Color(0xFF1E1E22),
+    placeholderColor: Color = AppTheme.current.card,
     contentScale: ContentScale = ContentScale.Fit
 ) {
     if (!logoUrl.isNullOrBlank()) {

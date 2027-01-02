@@ -215,9 +215,9 @@ class StremioAddonManager(
         private const val ADDON_TIMEOUT_SEC = 15L
         private const val STREAM_TIMEOUT_SEC = 35L
         private const val STREAM_RETRY_DELAY_MS = 700L
-        private const val CATALOG_CACHE_MAX = 24
+        private const val CATALOG_CACHE_MAX = 64
         private const val CATALOG_CACHE_TTL_MS = 5 * 60_000L
-        private const val META_CACHE_MAX = 32
+        private const val META_CACHE_MAX = 96
         private const val META_CACHE_TTL_MS = 15 * 60_000L
         private const val TORRENT_PROBE_TTL_MS = 15_000L
 

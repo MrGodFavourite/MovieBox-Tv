@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.ComposeView
 import coil.Coil
 import coil.ImageLoader
 import okhttp3.Dispatcher
+import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.moviebox.tv.livetv.AppDohDns
 import com.moviebox.tv.livetv.clearMemoryCaches
@@ -209,12 +210,22 @@ class MainActivity : ComponentActivity() {
         Coil.setImageLoader(
             ImageLoader.Builder(app)
                 .okHttpClient {
-                    // OkHttp allows 5 requests per host by default; a poster grid needs more.
+                    // Higher concurrency for smooth poster & logo grid prefetching.
                     AppDohDns.sharedHttpClient.newBuilder()
-                        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 10 })
+                        .dispatcher(Dispatcher().apply {
+                            maxRequests = 64
+                            maxRequestsPerHost = 16
+                        })
                         .build()
                 }
-                .memoryCache { MemoryCache.Builder(app).maxSizePercent(0.15).build() }
+                .memoryCache { MemoryCache.Builder(app).maxSizePercent(0.25).build() }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(app.cacheDir, "image_cache"))
+                        .maxSizeBytes(50L * 1024L * 1024L)
+                        .build()
+                }
+                .crossfade(false)
                 .allowRgb565(true)
                 .respectCacheHeaders(false)
                 .build()

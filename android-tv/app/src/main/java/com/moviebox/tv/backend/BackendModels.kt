@@ -48,7 +48,11 @@ data class ProviderStream(
     /** True when the stream opens in an external app (externalUrl or YouTube ytId). */
     val isExternal: Boolean = false,
     /** Optional torrent file index from a Stremio stream object. */
-    val fileIdx: Int? = null
+    val fileIdx: Int? = null,
+    /** Full addon header from Stremio `stream.name` (e.g. "2160p | Cloud | ⚡ Cached • Comet"). */
+    val displayTitle: String = "",
+    /** Full multi-line details from Stremio `stream.description` / `stream.title`. */
+    val description: String = ""
 ) {
     val isHttps: Boolean get() = url.startsWith("https://", ignoreCase = true)
 }

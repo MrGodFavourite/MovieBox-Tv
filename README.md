@@ -65,8 +65,8 @@
       Stream Indian and international live channels right inside the app, filter by country or category, pin favorites, switch audio tracks, adjust aspect ratio, lock the screen, or use Picture-in-Picture.
     </td>
     <td width="50%" valign="top">
-      <h3>Smooth &amp; Lightweight on 1 GB TVs</h3>
-      Engineered for budget 32-bit Android TV boxes and Fire TV Sticks with zero heavy blur shaders, smooth focus/loading animations, offline downloads (internal or USB), phone-assisted Stremio addon setup, and in-app updates.
+      <h3>Fast &amp; Responsive on TV Hardware</h3>
+      Engineered for smooth D-pad navigation with Compose Strong Skipping, AOT baseline profiles, uncompressed DEX fast-start, R8 full-mode optimization, persistent 50 MB poster disk caching, offline downloads (internal or USB), and in-app updates.
     </td>
   </tr>
 </table>
@@ -83,7 +83,7 @@ Switch sources anytime directly from the **Home Source Menu** or install any Str
 | **4KHDHub** | High-Bitrate Movies & Series | Multi-mirror 1080p/4K direct streams with quality & codec badges |
 | **MX Player** | Indian Movies, Web Series & Shows | Native catalog browsing and HLS stream playback |
 | **AniFam** | Anime | Sub & dub anime catalog and episode playback |
-| **Stremio Addons** | Catalogs, Metadata, Streams & Subtitles | Ships with **Cinemeta** ready out of the box; install any `https://.../manifest.json` or `stremio://...` addon from your phone browser (PIN-protected LAN bridge) or directly on TV |
+| **Stremio Addons** | Catalogs, Metadata, Streams & Subtitles | Ships with **Cinemeta** ready out of the box; shows full multi-line addon stream details (cached status, filenames, audio/HDR info, size, seeders) alongside parsed badges; install any `https://.../manifest.json` or `stremio://...` addon from your phone browser (PIN-protected LAN bridge) or directly on TV |
 
 ---
 
@@ -99,9 +99,9 @@ Switch sources anytime directly from the **Home Source Menu** or install any Str
 
 ## Themes
 
-MovieBox TV includes **12 zero-overhead flat themes** synchronized across Home, Details, Search, Settings, Dialogs, and Live TV:
+MovieBox TV includes **12 zero-overhead flat themes** synchronized across Home, Details, Search, Settings, Dialogs, Live TV, and the Built-in Player:
 
-- **Pure-Black OLED:** `OLED` · `OLED Crimson` · `OLED Emerald` · `OLED Gold`
+- **True Pure-Black OLED (`#000000` everywhere — backgrounds, rails, panels, cards, hero gradients, and overlays):** `OLED` · `OLED Crimson` · `OLED Emerald` · `OLED Gold`
 - **Dark Cinema & Developer Palettes:** `Mocha` · `Cinema Crimson` · `Emerald Noir` · `Amber Gold` · `Nord Frost` · `Tokyo Night` · `Dracula` · `Rose Pine`
 
 ---

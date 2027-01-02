@@ -651,4 +651,27 @@ class StremioBackendTest {
         assertNull(hdrMap["Host"])
         assertNull(hdrMap["Content-Length"])
     }
+
+    @Test
+    fun preservesFullAddonDisplayTitleAndDescriptionLines() {
+        val json = """
+            {
+              "streams": [
+                {
+                  "name": "2160p | Cloud | ⚡ Cached • Comet TB INSTANT | Torbox",
+                  "description": "💾 Apex.2026.2160p.NF.WEB-DL.DDP.5.1.Atmos.HDR10.H.265-CHDWEB.mkv\n🎧 Atmos | DD+ | DD 🔊 5.1\n📦 13 GB\n🏷️ dl.ddp.5.1.atmos.hdr10.h",
+                  "url": "https://cdn.example.com/apex.mkv"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = StremioParser.parseStreamsResponse(json, "Comet", showTorrents = true)
+        assertEquals(1, parsed.streams.size)
+        val s = parsed.streams.first()
+        assertEquals("2160p | Cloud | ⚡ Cached • Comet TB INSTANT | Torbox", s.displayTitle)
+        assertTrue(s.description.contains("Apex.2026.2160p.NF.WEB-DL"))
+        assertTrue(s.description.contains("Atmos | DD+ | DD"))
+        assertTrue(s.description.contains("13 GB"))
+        assertTrue(s.description.contains("dl.ddp.5.1.atmos.hdr10.h"))
+    }
 }

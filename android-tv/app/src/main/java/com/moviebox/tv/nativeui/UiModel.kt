@@ -36,7 +36,10 @@ data class Stream(
     val https: Boolean,
     val isTorrent: Boolean = false,
     val seeders: Int = 0,
-    val isExternal: Boolean = false
+    val isExternal: Boolean = false,
+    val displayTitle: String = "",
+    val description: String = "",
+    val filename: String = ""
 )
 
 @Immutable

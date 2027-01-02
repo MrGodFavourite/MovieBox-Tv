@@ -1258,7 +1258,7 @@ fun UnifiedLiveTvPlayerDialog(
                                                 },
                                             colors = CardDefaults.cardColors(
                                                 containerColor = when {
-                                                    drawerCardFocused -> Color(0xFF282835)
+                                                    drawerCardFocused -> com.moviebox.tv.AppTheme.current.cardFocus
                                                     isCurrent -> CinematicRed.copy(alpha = 0.35f)
                                                     else -> ObsidianCard
                                                 }

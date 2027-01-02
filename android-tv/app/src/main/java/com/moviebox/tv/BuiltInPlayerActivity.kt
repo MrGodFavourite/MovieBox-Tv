@@ -707,7 +707,7 @@ class BuiltInPlayerActivity : ComponentActivity() {
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xD90B0E14))
+                        .background(t.panel.copy(alpha = 0.90f))
                         .border(1.5.dp, t.accent, RoundedCornerShape(14.dp))
                         .padding(horizontal = 24.dp, vertical = 12.dp)
                 )
@@ -720,7 +720,7 @@ class BuiltInPlayerActivity : ComponentActivity() {
                         .align(Alignment.Center)
                         .widthIn(max = 520.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xE8161015))
+                        .background(t.panel.copy(alpha = 0.92f))
                         .border(1.5.dp, t.accent, RoundedCornerShape(14.dp))
                         .padding(horizontal = 24.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -786,7 +786,7 @@ class BuiltInPlayerActivity : ComponentActivity() {
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0x99141822))
+                                .background(t.card.copy(alpha = 0.80f))
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
@@ -798,7 +798,7 @@ class BuiltInPlayerActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color(0xE606080D))
+                                    listOf(Color.Transparent, t.base.copy(alpha = 0.92f))
                                 )
                             )
                             .padding(horizontal = 32.dp, vertical = 22.dp)
@@ -1026,7 +1026,7 @@ class BuiltInPlayerActivity : ComponentActivity() {
             maxLines = 1,
             modifier = Modifier
                 .clip(shape)
-                .background(if (focused) accent else Color(0xCC1A202C))
+                .background(if (focused) accent else AppTheme.current.card.copy(alpha = 0.85f))
                 .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color(0x55FFFFFF), shape)
                 .clickable(onClick = onClick)
                 .padding(horizontal = 14.dp, vertical = 9.dp)

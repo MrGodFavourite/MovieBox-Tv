@@ -96,7 +96,9 @@ fun SettingsScreen(ui: NativeUi, cursor: SettingsCursor) {
                     Box(Modifier.width(1.dp).fillMaxHeight().background(t.divide))
                     Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 16.dp)) {
                         LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            itemsIndexed(rows) { i, row -> SettingCard(row, inContent && i == cursor.row) }
+                            itemsIndexed(rows, key = { _, row -> row.title }, contentType = { _, row -> row.kind }) { i, row ->
+                                SettingCard(row, inContent && i == cursor.row)
+                            }
                         }
                         rows.getOrNull(cursor.row)?.let {
                             Text(it.hint, color = t.textDim, fontSize = 12.sp,

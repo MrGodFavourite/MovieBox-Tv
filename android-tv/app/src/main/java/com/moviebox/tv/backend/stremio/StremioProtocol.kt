@@ -1289,6 +1289,31 @@ object StremioParser {
             val filename = epCheckText
             val serverLabel = rawName.lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
                 ?: addonName
+            val displayTitle = rawName.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(" • ")
+                .ifEmpty { serverLabel }
+            val cleanRawTitle = rawTitle.lineSequence()
+                .map { it.trimEnd() }
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+            val cleanRawDesc = rawDesc.lineSequence()
+                .map { it.trimEnd() }
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+            val streamDescription = when {
+                cleanRawTitle.isNotEmpty() && cleanRawDesc.isNotEmpty() -> when {
+                    cleanRawDesc.contains(cleanRawTitle, ignoreCase = true) -> cleanRawDesc
+                    cleanRawTitle.contains(cleanRawDesc, ignoreCase = true) -> cleanRawTitle
+                    else -> "$cleanRawTitle\n$cleanRawDesc"
+                }
+                cleanRawDesc.isNotEmpty() -> cleanRawDesc
+                cleanRawTitle.isNotEmpty() -> cleanRawTitle
+                hintFilename.isNotEmpty() -> hintFilename
+                hintFolderName.isNotEmpty() -> hintFolderName
+                else -> ""
+            }
 
             // Extract embedded stream subtitles
             val streamSubs = parseSubtitlesArray(obj.optJSONArray("subtitles"), addonName)
@@ -1330,7 +1355,9 @@ object StremioParser {
                             seeders = seeders,
                             streamType = null,
                             isExternal = false,
-                            fileIdx = fileIdx
+                            fileIdx = fileIdx,
+                            displayTitle = displayTitle,
+                            description = streamDescription
                         )
                     )
                 }
@@ -1364,7 +1391,9 @@ object StremioParser {
                             isTorrent = false,
                             seeders = seeders,
                             streamType = streamType,
-                            isExternal = false
+                            isExternal = false,
+                            displayTitle = displayTitle,
+                            description = streamDescription
                         )
                     )
                 }
@@ -1397,7 +1426,9 @@ object StremioParser {
                             seeders = seeders,
                             streamType = null,
                             isExternal = false,
-                            fileIdx = fileIdx
+                            fileIdx = fileIdx,
+                            displayTitle = displayTitle,
+                            description = streamDescription
                         )
                     )
                 }
@@ -1421,7 +1452,9 @@ object StremioParser {
                             subtitleUrl = firstSubUrl,
                             isTorrent = false,
                             seeders = 0,
-                            isExternal = true
+                            isExternal = true,
+                            displayTitle = displayTitle,
+                            description = streamDescription
                         )
                     )
                 }
@@ -1446,7 +1479,9 @@ object StremioParser {
                             subtitleUrl = firstSubUrl,
                             isTorrent = false,
                             seeders = 0,
-                            isExternal = true
+                            isExternal = true,
+                            displayTitle = displayTitle,
+                            description = streamDescription
                         )
                     )
                 }

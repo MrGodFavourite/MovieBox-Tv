@@ -406,7 +406,10 @@ object KotlinBackend {
                 https = s.isHttps,
                 isTorrent = s.isTorrent,
                 seeders = s.seeders,
-                isExternal = s.isExternal
+                isExternal = s.isExternal,
+                displayTitle = s.displayTitle,
+                description = s.description,
+                filename = s.filename
             )
         }
 

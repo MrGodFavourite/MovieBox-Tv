@@ -79,21 +79,6 @@ suspend fun <A, B> Array<A>.apmap(f: suspend (A) -> B): List<B> = amap(f)
 
 fun fixTitle(str: String): String = str.trim().replace(Regex("\\s+"), " ")
 
-fun getQualityFromString(quality: String?): SearchQuality? {
-    if (quality.isNullOrBlank()) return null
-    val q = quality.lowercase(Locale.US)
-    return when {
-        q.contains("cam") -> SearchQuality.Cam
-        q.contains("hdts") -> SearchQuality.HdCam
-        q.contains("4k") || q.contains("2160") || q.contains("uhd") -> SearchQuality.UHD
-        q.contains("bluray") || q.contains("bdrip") -> SearchQuality.BlueRay
-        q.contains("web") -> SearchQuality.WebRip
-        q.contains("1080") || q.contains("720") || q.contains("hd") -> SearchQuality.HD
-        q.contains("dvd") -> SearchQuality.DVD
-        else -> null
-    }
-}
-
 fun String?.toRatingInt(): Int? {
     if (this.isNullOrBlank()) return null
     val d = this.trim().replace(",", ".").toDoubleOrNull() ?: return null

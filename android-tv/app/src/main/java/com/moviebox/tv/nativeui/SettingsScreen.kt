@@ -1,5 +1,6 @@
 package com.moviebox.tv.nativeui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -143,10 +144,12 @@ fun SettingsScreen(ui: NativeUi, cursor: SettingsCursor) {
 private fun SettingCard(row: SettingRow, focused: Boolean) {
     val t = AppTheme.current
     val shape = RoundedCornerShape(12.dp)
+    val bg by animateColorAsState(if (focused) t.cardFocus else t.card, tween(140), label = "setCardBg")
+    val borderCol by animateColorAsState(if (focused) t.accent else t.border, tween(140), label = "setCardBorder")
     Row(
         Modifier.fillMaxWidth().heightIn(min = 62.dp).clip(shape)
-            .background(if (focused) t.cardFocus else t.card)
-            .border(if (focused) 2.dp else 1.dp, if (focused) t.accent else t.border, shape)
+            .background(bg)
+            .border(if (focused) 2.dp else 1.dp, borderCol, shape)
             .padding(horizontal = 22.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

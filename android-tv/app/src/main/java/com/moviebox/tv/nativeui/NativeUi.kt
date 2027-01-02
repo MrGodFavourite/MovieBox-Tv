@@ -629,7 +629,19 @@ class NativeUi(
         val d = state.details ?: return
         val seasonNum = d.seasons.getOrNull(seasonIndex) ?: return
         val seq = reqSeq.incrementAndGet()
-        state = state.copy(details = d.copy(seasonIndex = seasonIndex, episodeIndex = 0, fetching = true, error = null))
+        clearBannerMessageSoon(null)
+        details = details.copy(stream = 0, filter = StreamFilter(), openFilter = null, optionIndex = 0)
+        state = state.copy(
+            message = "Loading Season $seasonNum streams\u2026",
+            details = d.copy(
+                seasonIndex = seasonIndex,
+                episodeIndex = 0,
+                streams = emptyList(),
+                fetching = true,
+                loadingMore = false,
+                error = null
+            )
+        )
         io.execute {
             val res = NativeBridge.switchEpisode(seasonNum, 0)
             handler.post {
@@ -645,7 +657,18 @@ class NativeUi(
         val seasonNum = d.seasons.getOrNull(d.seasonIndex) ?: 1
         val epNum = d.episodes.getOrNull(episodeIndex) ?: return
         val seq = reqSeq.incrementAndGet()
-        state = state.copy(details = d.copy(episodeIndex = episodeIndex, fetching = true, error = null))
+        clearBannerMessageSoon(null)
+        details = details.copy(stream = 0, filter = StreamFilter(), openFilter = null, optionIndex = 0)
+        state = state.copy(
+            message = "Loading S${seasonNum} E${epNum} streams\u2026",
+            details = d.copy(
+                episodeIndex = episodeIndex,
+                streams = emptyList(),
+                fetching = true,
+                loadingMore = false,
+                error = null
+            )
+        )
         io.execute {
             val res = NativeBridge.switchEpisode(seasonNum, epNum)
             handler.post {
@@ -658,8 +681,20 @@ class NativeUi(
 
     private fun switchLanguage(languageIndex: Int) {
         val d = state.details ?: return
+        val langLabel = d.languages.getOrNull(languageIndex) ?: "language"
         val seq = reqSeq.incrementAndGet()
-        state = state.copy(details = d.copy(languageIndex = languageIndex, fetching = true, error = null))
+        clearBannerMessageSoon(null)
+        details = details.copy(stream = 0, filter = StreamFilter(), openFilter = null, optionIndex = 0)
+        state = state.copy(
+            message = "Switching to $langLabel\u2026",
+            details = d.copy(
+                languageIndex = languageIndex,
+                streams = emptyList(),
+                fetching = true,
+                loadingMore = false,
+                error = null
+            )
+        )
         io.execute {
             val res = NativeBridge.switchLanguage(languageIndex)
             handler.post {
@@ -702,8 +737,15 @@ class NativeUi(
     private fun applyDetailsUpdate(res: NativeDetailsResponse) {
         if (!state.onDetails) return
         if (res.details != null) {
-            state = state.copy(loading = false, details = res.details, message = res.details.error)
-            details = details.copy(stream = 0, filter = StreamFilter(), openFilter = null)
+            val count = res.details.streams.size
+            val doneMsg = res.details.error ?: if (count > 0) {
+                "Loaded $count stream${if (count == 1) "" else "s"}"
+            } else {
+                null
+            }
+            state = state.copy(loading = false, details = res.details, message = doneMsg)
+            if (res.details.error == null) clearBannerMessageSoon(doneMsg, 2200L)
+            details = details.copy(stream = 0, filter = StreamFilter(), openFilter = null, optionIndex = 0)
         } else {
             state = state.copy(
                 loading = false,
@@ -1138,22 +1180,34 @@ class NativeUi(
     }
 
     private fun openProviderPopup() {
-        fun show(list: List<String>) {
-            val providers = list.ifEmpty { listOf("MovieBox") }
-            val currentIdx = providers.indexOfFirst { it.equals(state.provider, ignoreCase = true) }.coerceAtLeast(0)
-            val rows = providers.map { p ->
-                PopupRow(p, if (p.equals(state.provider, ignoreCase = true)) "Active" else "")
-            }
-            popupMode = PopupMode.PROVIDER
-            popupScroll = 0
-            state = state.copy(
-                providers = providers,
-                popup = Popup("Select Source", false, rows, emptyList(), currentIdx, emptyList(), 0)
-            )
-        }
         io.execute {
-            val fresh = NativeBridge.providers()
-            handler.post { show(fresh) }
+            val fresh = NativeBridge.providers().ifEmpty { listOf("MovieBox") }
+            val cfg = NativeBridge.settingsGet()
+            handler.post {
+                settingsData = cfg
+                val builtInLabels = cfg.sources.mapTo(HashSet()) { it.label.lowercase(Locale.US) }
+                val currentIdx = fresh.indexOfFirst { it.equals(state.provider, ignoreCase = true) }.coerceAtLeast(0)
+                val rows = fresh.map { p ->
+                    val isActive = p.equals(state.provider, ignoreCase = true)
+                    val isCloudStream = p.lowercase(Locale.US) !in builtInLabels
+                    val badge = when {
+                        isActive && isCloudStream -> "Active • CloudStream"
+                        isActive -> "Active"
+                        isCloudStream -> "CloudStream"
+                        else -> ""
+                    }
+                    PopupRow(p, badge)
+                } + PopupRow(
+                    "Manage CloudStream Extensions…",
+                    "${cfg.csPlugins.count { it.enabled }} active • ${cfg.csPlugins.size} total"
+                )
+                popupMode = PopupMode.PROVIDER
+                popupScroll = 0
+                state = state.copy(
+                    providers = fresh,
+                    popup = Popup("Select Source", false, rows, emptyList(), currentIdx, emptyList(), 0)
+                )
+            }
         }
     }
 
@@ -1394,6 +1448,11 @@ class NativeUi(
                 loadHome(state.provider, tabId = "preset:$idx")
             }
             PopupMode.PROVIDER -> {
+                if (idx == popup.rows.lastIndex && popup.rows.getOrNull(idx)?.label?.startsWith("Manage CloudStream") == true) {
+                    closePopup()
+                    openExtensionsPopup()
+                    return
+                }
                 val chosen = popup.rows.getOrNull(idx)?.label ?: return
                 closePopup()
                 home = home.copy(row = 0)

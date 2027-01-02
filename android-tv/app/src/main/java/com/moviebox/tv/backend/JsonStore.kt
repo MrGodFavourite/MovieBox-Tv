@@ -12,7 +12,9 @@ data class BackendConfig(
     var movieboxEnabled: Boolean = true,
     var fourkhdhubEnabled: Boolean = true,
     var mxplayerEnabled: Boolean = true,
-    var anifamEnabled: Boolean = true
+    var anifamEnabled: Boolean = true,
+    var castleEnabled: Boolean = true,
+    var pikashowEnabled: Boolean = true
 )
 
 data class StoredHistoryItem(
@@ -78,6 +80,8 @@ class JsonStore(
             cfg.fourkhdhubEnabled = o.optBoolean("fourkhdhub_enabled", true)
             cfg.mxplayerEnabled = o.optBoolean("mxplayer_enabled", true)
             cfg.anifamEnabled = o.optBoolean("anifam_enabled", true)
+            cfg.castleEnabled = o.optBoolean("castle_enabled", true)
+            cfg.pikashowEnabled = o.optBoolean("pikashow_enabled", true)
         }
         cfg
     }
@@ -92,6 +96,8 @@ class JsonStore(
             put("fourkhdhub_enabled", cfg.fourkhdhubEnabled)
             put("mxplayer_enabled", cfg.mxplayerEnabled)
             put("anifam_enabled", cfg.anifamEnabled)
+            put("castle_enabled", cfg.castleEnabled)
+            put("pikashow_enabled", cfg.pikashowEnabled)
         }
         writeAtomically(configFile, o.toString(2))
     }

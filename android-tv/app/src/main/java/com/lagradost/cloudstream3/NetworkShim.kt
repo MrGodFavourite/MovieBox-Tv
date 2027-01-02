@@ -5,6 +5,7 @@ import com.google.gson.reflect.TypeToken
 import com.moviebox.tv.backend.NetworkModule
 import okhttp3.FormBody
 import okhttp3.Headers
+import okhttp3.Interceptor
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -54,13 +55,17 @@ object CloudStreamGson {
 object CloudStreamHttpClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private fun buildClient(allowRedirects: Boolean, timeoutSeconds: Long) =
-        NetworkModule.sharedClient.newBuilder()
-            .followRedirects(allowRedirects)
-            .followSslRedirects(allowRedirects)
-            .connectTimeout(timeoutSeconds.coerceIn(5L, 60L), TimeUnit.SECONDS)
-            .readTimeout(timeoutSeconds.coerceIn(5L, 60L), TimeUnit.SECONDS)
-            .build()
+    private fun buildClient(
+        allowRedirects: Boolean,
+        timeoutSeconds: Long,
+        interceptor: Interceptor? = null
+    ) = NetworkModule.sharedClient.newBuilder()
+        .followRedirects(allowRedirects)
+        .followSslRedirects(allowRedirects)
+        .connectTimeout(timeoutSeconds.coerceIn(5L, 60L), TimeUnit.SECONDS)
+        .readTimeout(timeoutSeconds.coerceIn(5L, 60L), TimeUnit.SECONDS)
+        .apply { if (interceptor != null) addInterceptor(interceptor) }
+        .build()
 
     private fun buildUrl(url: String, params: Map<String, String>): String {
         if (params.isEmpty()) return url
@@ -91,8 +96,13 @@ object CloudStreamHttpClient {
         }
     }
 
-    private fun execute(req: Request, allowRedirects: Boolean, timeoutSeconds: Long): NiceResponse {
-        val client = buildClient(allowRedirects, timeoutSeconds)
+    private fun execute(
+        req: Request,
+        allowRedirects: Boolean,
+        timeoutSeconds: Long,
+        interceptor: Interceptor? = null
+    ): NiceResponse {
+        val client = buildClient(allowRedirects, timeoutSeconds, interceptor)
         client.newCall(req).execute().use { resp ->
             val bodyStr = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
             return NiceResponse(
@@ -114,12 +124,13 @@ object CloudStreamHttpClient {
         cookies: Map<String, String> = emptyMap(),
         allowRedirects: Boolean = true,
         timeout: Long = 20L,
-        verify: Boolean = true
+        verify: Boolean = true,
+        interceptor: Interceptor? = null
     ): NiceResponse {
         val target = buildUrl(url, params)
         val rb = Request.Builder().url(target).get()
         applyHeaders(rb, headers, referer, cookies)
-        return execute(rb.build(), allowRedirects, timeout)
+        return execute(rb.build(), allowRedirects, timeout, interceptor)
     }
 
     suspend fun post(
@@ -133,7 +144,8 @@ object CloudStreamHttpClient {
         requestBody: RequestBody? = null,
         allowRedirects: Boolean = true,
         timeout: Long = 20L,
-        verify: Boolean = true
+        verify: Boolean = true,
+        interceptor: Interceptor? = null
     ): NiceResponse {
         val target = buildUrl(url, params)
         val body: RequestBody = when {
@@ -151,7 +163,7 @@ object CloudStreamHttpClient {
         }
         val rb = Request.Builder().url(target).post(body)
         applyHeaders(rb, headers, referer, cookies)
-        return execute(rb.build(), allowRedirects, timeout)
+        return execute(rb.build(), allowRedirects, timeout, interceptor)
     }
 
     suspend fun head(

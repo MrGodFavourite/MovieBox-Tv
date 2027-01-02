@@ -3,7 +3,12 @@ package com.moviebox.tv.backend
 import com.moviebox.tv.backend.cloudstream.CloudStreamManager
 import com.moviebox.tv.backend.providers.FourKHdHubProvider
 import com.moviebox.tv.backend.providers.MovieBoxCrypto
+import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.plugins.Plugin
+import com.moviebox.tv.backend.providers.CastleProvider
 import com.moviebox.tv.backend.providers.MovieBoxProvider
+import com.moviebox.tv.backend.providers.PikaShowProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -161,5 +166,58 @@ class MovieBoxBackendTest {
         assertEquals("Dune: Part Two", FourKHdHubProvider.stripTrailingYear("Dune: Part Two (2024)"))
         assertEquals("ZIP archive", FourKHdHubProvider.sniffNonMediaPayload(byteArrayOf(0x50, 0x4B, 0x03, 0x04), 4))
         assertEquals("HTML", FourKHdHubProvider.sniffNonMediaPayload("<!DOCTYPE html>".toByteArray(), 15))
+    }
+
+    @Test
+    fun castleDerives16ByteAesKey() {
+        val raw = "1234567890".toByteArray(Charsets.UTF_8)
+        val b64 = Base64.getEncoder().encodeToString(raw)
+        val key = CastleProvider.deriveAesKey(b64, "T!BgJB".toByteArray(Charsets.US_ASCII))
+        assertEquals(16, key.size)
+        assertEquals("1234567890T!BgJB", String(key, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun pikaShowDecodesLayerAAndParsesCookies() {
+        val sampleUrl = "https://cdn.example.com/playlist.m3u8"
+        val enc = buildString {
+            sampleUrl.forEachIndexed { idx, ch ->
+                val mask = if (idx % 2 == 0) 12425 else 12327
+                append((ch.code xor mask).toChar())
+            }
+        }
+        assertEquals(sampleUrl, PikaShowProvider.decodeLayerA(enc))
+
+        val headers = PikaShowProvider.parseCookieHeaders(
+            "Referer=https://embed.example.com/|User-Agent=CustomUA/1.0|session=abc",
+            "DefaultUA"
+        )
+        assertEquals("https://embed.example.com/", headers["Referer"])
+        assertEquals("CustomUA/1.0", headers["User-Agent"])
+        assertEquals("session=abc", headers["Cookie"])
+    }
+
+    @Test
+    fun cloudStreamPrefersJsDelivrAndRegistersApisInApiHolder() {
+        val raw = "https://raw.githubusercontent.com/user/repo/refs/heads/builds/plugins.json"
+        val urls = CloudStreamManager.candidateUrls(raw)
+        assertEquals(
+            listOf(
+                "https://cdn.jsdelivr.net/gh/user/repo@builds/plugins.json",
+                raw
+            ),
+            urls
+        )
+
+        val dummyApi = object : MainAPI() {
+            override var name = "UnitTestCS3"
+            override var mainUrl = "https://example.test"
+        }
+        val plugin = object : Plugin() {}
+        APIHolder.allProviders.removeAll { it.name == "UnitTestCS3" }
+        plugin.registerMainAPI(dummyApi)
+        assertTrue(plugin.registeredApis.any { it.name == "UnitTestCS3" })
+        assertTrue(APIHolder.allProviders.any { it.name == "UnitTestCS3" })
+        APIHolder.allProviders.removeAll { it.name == "UnitTestCS3" }
     }
 }

@@ -2,34 +2,37 @@
 
 # MovieBox TV
 
-**A clean, remote-friendly Android TV app for streaming movies, TV series, and live television.**
+**A fast, pure-Kotlin Android TV client for streaming movies, TV series, anime, and live television — designed for 10-foot screens and lightweight TV boxes.**
 
 <p>
   <a href="https://github.com/MrGodFavourite/MovieBox-Tv/releases/latest">
-    <img src="https://img.shields.io/github/v/release/MrGodFavourite/MovieBox-Tv?style=for-the-badge&logo=github&color=7c3aed&labelColor=18181b" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/MrGodFavourite/MovieBox-Tv?style=for-the-badge&logo=github&color=7c3aed&labelColor=111318" alt="Latest Release" />
   </a>
   <a href="https://github.com/MrGodFavourite/MovieBox-Tv/releases">
-    <img src="https://img.shields.io/github/downloads/MrGodFavourite/MovieBox-Tv/total?style=for-the-badge&color=0ea5e9&labelColor=18181b" alt="Total Downloads" />
+    <img src="https://img.shields.io/github/downloads/MrGodFavourite/MovieBox-Tv/total?style=for-the-badge&color=0ea5e9&labelColor=111318" alt="Total Downloads" />
   </a>
   <a href="https://github.com/MrGodFavourite/MovieBox-Tv/actions/workflows/build.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/MrGodFavourite/MovieBox-Tv/build.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=Build&labelColor=18181b" alt="Build Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/MrGodFavourite/MovieBox-Tv/build.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=Build&labelColor=111318" alt="Build Status" />
   </a>
-  <img src="https://img.shields.io/badge/Android-7.0%2B-3ddc84?style=for-the-badge&logo=android&logoColor=white&labelColor=18181b" alt="Android 7.0+" />
+  <img src="https://img.shields.io/badge/Kotlin-Compose_TV-7f52ff?style=for-the-badge&logo=kotlin&logoColor=white&labelColor=111318" alt="Pure Kotlin & Compose" />
+  <img src="https://img.shields.io/badge/Android-7.0%2B-3ddc84?style=for-the-badge&logo=android&logoColor=white&labelColor=111318" alt="Android 7.0+" />
   <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/MrGodFavourite/MovieBox-Tv?style=for-the-badge&color=10b981&labelColor=18181b" alt="MIT License" />
+    <img src="https://img.shields.io/github/license/MrGodFavourite/MovieBox-Tv?style=for-the-badge&color=10b981&labelColor=111318" alt="MIT License" />
   </a>
   <a href="https://t.me/+zaQZHojweZA2Zjll">
-    <img src="https://img.shields.io/badge/Telegram-Community-26A5E4?style=for-the-badge&logo=telegram&logoColor=white&labelColor=18181b" alt="Telegram Group" />
+    <img src="https://img.shields.io/badge/Telegram-Community-26A5E4?style=for-the-badge&logo=telegram&logoColor=white&labelColor=111318" alt="Telegram Community" />
   </a>
 </p>
 
 <p>
-  <a href="#features">Features</a> ·
+  <a href="#highlights">Highlights</a> ·
+  <a href="#built-in-providers--extensions">Providers</a> ·
   <a href="#screenshots">Screenshots</a> ·
+  <a href="#themes">Themes</a> ·
   <a href="#installation">Installation</a> ·
-  <a href="#remote-controls">Remote Controls</a> ·
-  <a href="#credits">Credits</a> ·
-  <a href="https://github.com/MrGodFavourite/MovieBox-Tv/issues">Report an Issue</a>
+  <a href="#remote-controls">Controls</a> ·
+  <a href="#building-from-source">Build</a> ·
+  <a href="#credits">Credits</a>
 </p>
 
 <br />
@@ -39,26 +42,51 @@
 </div>
 
 > [!NOTE]
-> **MovieBox TV** is an independent, community-built Android TV edition inspired by [MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui) by **mesamirh**, with Live TV features adapted from [AnyFilm](https://github.com/solo12345689/AnyFilm) by **solo12345689**. It is actively developed as a hobby project, so occasional bugs may occur.
+> **MovieBox TV** is an independent, community-built Android TV application written in pure Kotlin + Jetpack Compose, inspired by [MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui) by **mesamirh** with Live TV, Castle, and PikaShow integrations adapted from [AnyFilm](https://github.com/solo12345689/AnyFilm) by **solo12345689**.
 
 ---
 
-## Features
+## Highlights
 
-### Movies & TV Series
-- **All-in-one catalog:** Discover trending and popular movies and shows, or search across multiple built-in sources and compatible streaming add-ons from a single interface.
-- **Continue Watching & Favorites:** Automatically keeps track of what you are watching and lets you save favorite titles and channels to your home screen for quick access.
-- **Flexible playback:** Watch using your preferred video player—including **mpv**, **Nova**, **VLC**, or **MX Player**—with subtitle support and automatic resume right where you left off.
-- **Offline downloads:** Save movies and episodes to your device's internal storage or a connected USB drive / SD card to watch later.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Unified Multi-Source Catalog</h3>
+      Browse trending movies, regional cinema, web series, and anime across <strong>6 built-in providers</strong>, <strong>CloudStream 3 (<code>.cs3</code>) extensions</strong>, and Stremio-compatible add-ons from one D-pad interface.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Built-In Media3 + External Players</h3>
+      Stream immediately with the integrated <strong>Media3 / ExoPlayer</strong> engine (subtitle tracks, audio switching, local HLS/DASH relay proxy, resume) or hand off seamlessly to <strong>mpv</strong>, <strong>Nova</strong>, <strong>VLC</strong>, or <strong>MX Player</strong>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>TV-Grade Live TV</h3>
+      Stream Indian and international live channels right inside the app, filter by country or category, pin favorites, switch audio tracks, adjust aspect ratio, lock the screen, or use Picture-in-Picture.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Smooth &amp; Lightweight on 1 GB TVs</h3>
+      Engineered for budget 32-bit Android TV boxes and Fire TV Sticks with zero heavy blur shaders, smooth focus/loading animations, offline downloads (internal or USB), phone-assisted addon setup, and in-app updates.
+    </td>
+  </tr>
+</table>
 
-### Built-In Live TV
-- **Ready-to-watch channels:** Stream live Indian and international channels right inside the app, browse channels by country, or add your own playlists.
-- **TV-style viewing:** Flip through channels with your remote, switch audio languages, adjust screen fit, pin your favorite channels, lock the screen, or use Picture-in-Picture mode.
+---
 
-### Made for the Big Screen
-- **Remote-first design:** Built specifically for Android TV and Fire TV with crisp artwork, smooth D-pad navigation, and customizable themes (including pure-black OLED and Mocha).
-- **Phone-assisted setup:** Add long streaming add-on links from your phone's web browser instead of typing them out with a TV remote.
-- **Backup & automatic updates:** Back up and restore your settings, favorites, watch history, and add-ons anytime, and update the app directly from the Settings menu when a new version is released.
+## Built-In Providers & Extensions
+
+Switch sources anytime directly from the **Home Source Menu** or search across enabled providers simultaneously:
+
+| Source | Focus | Highlights |
+| :--- | :--- | :--- |
+| **MovieBox** | Movies, Series, Global & Regional | Multi-audio dubs, high-bitrate streams, rich metadata |
+| **Castle** | Trending, Movies, Web Series, Anime | Encrypted API with multi-host failover, dub switching, full-length HLS relay |
+| **PikaShow** | Bollywood, Hollywood, Web Series | Signed API catalog with 8-hour local cache and multi-server extraction |
+| **4KHDHub** | High-Bitrate Movies & Series | Multi-mirror 1080p/4K direct streams with quality & codec badges |
+| **MX Player** | Indian Movies, Web Series & Shows | Native catalog browsing and HLS stream playback |
+| **AniFam** | Anime | Sub & dub anime catalog and episode playback |
+| **CloudStream 3 (`.cs3`)** | Community Extensions | Install CloudStream repositories or direct `.cs3` plugins and browse them right from the Home Source Menu |
+| **Custom Add-ons** | Stremio / Nuvio-Style URLs | Add long manifest URLs from your phone browser via the local LAN bridge |
 
 ---
 
@@ -72,61 +100,80 @@
 
 ---
 
+## Themes
+
+MovieBox TV includes **12 zero-overhead flat themes** synchronized across Home, Details, Search, Settings, Dialogs, and Live TV:
+
+- **Pure-Black OLED:** `OLED` · `OLED Crimson` · `OLED Emerald` · `OLED Gold`
+- **Dark Cinema & Developer Palettes:** `Mocha` · `Cinema Crimson` · `Emerald Noir` · `Amber Gold` · `Nord Frost` · `Tokyo Night` · `Dracula` · `Rose Pine`
+
+---
+
 ## Installation
 
-1. Download the right installer (`.apk`) for your device from the **[Latest Release](https://github.com/MrGodFavourite/MovieBox-Tv/releases/latest)**:
+1. Download the matching `.apk` for your device from the **[Latest Release](https://github.com/MrGodFavourite/MovieBox-Tv/releases/latest)**:
 
-   | Version | Best For |
+   | ABI Variant | Recommended For |
    | :--- | :--- |
-   | `armeabi-v7a` | Most 32-bit Android TV boxes and Fire TV Sticks (such as Mi TV) |
-   | `arm64-v8a` | Newer 64-bit Android TVs and modern Android phones |
-   | `x86_64` | Windows Subsystem for Android and Intel/AMD Android devices |
-   | `universal` | Any Android device—choose this if you are unsure |
+   | `armeabi-v7a` | 32-bit Android TV boxes & Fire TV Sticks (e.g. Mi TV, older Android TVs) |
+   | `arm64-v8a` | Modern 64-bit Android TVs, Google TV streamers, and Android phones |
+   | `x86_64` | Intel/AMD Android devices and emulators |
+   | `universal` | Works on any Android device — choose this if unsure |
 
-2. Transfer the APK to your TV, allow **Install unknown apps** when prompted, and install it.
-3. Once installed, you can install future updates right inside the app under **Settings → Storage & Updates**.
+2. Sideload the APK onto your TV, allow **Install unknown apps** when prompted, and open **MovieBox TV**.
+3. Future releases can be installed directly inside the app via **Settings → Storage & Updates**.
 
-### Getting Started
-
-1. Open **MovieBox TV** and head to **Settings** (or press <kbd>Menu</kbd> on your remote).
-2. Choose your preferred video player (such as **mpv**, **Nova**, **VLC**, or **MX Player**) and set a download folder if you plan to save videos offline.
-3. Optionally add extra streaming add-ons from your phone browser under **Sources & Addons**.
-4. Browse the home screen, search for a title, or open **Live TV** to start watching.
+### Quick Setup
+1. Open **Settings** (or press <kbd>Menu</kbd> on your remote).
+2. Choose **Built-in Player (Media3)** or your preferred external player (**mpv**, **Nova**, **VLC**, **MX Player**).
+3. Toggle your preferred built-in providers or add **CloudStream 3** repositories under **Sources & Addons**.
+4. Pick one of the 12 themes under **Appearance** and start watching.
 
 ---
 
 ## Remote Controls
 
-| Button | Action |
+| Remote Key | Action |
 | :--- | :--- |
-| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> | Move across menus, rows, and categories (hold to scroll faster) |
-| <kbd>OK</kbd> / <kbd>Enter</kbd> *(short press)* | Select an item or open details |
-| <kbd>Menu</kbd> · <kbd>OK</kbd> *(long press)* | Open the quick menu |
-| <kbd>Search</kbd> | Jump straight to search |
-| <kbd>Back</kbd> | Go back or close overlays (press again on Home to exit) |
-| <kbd>CH+</kbd> / <kbd>CH-</kbd> | Switch to the next or previous channel in Live TV |
-| <kbd>Play / Pause</kbd> | Pause or resume playback in Live TV |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> | Navigate rails, rows, seasons, episodes, and streams (hold to scroll faster) |
+| <kbd>OK</kbd> / <kbd>Enter</kbd> *(short press)* | Open title details, switch language/season/episode, or start playback |
+| <kbd>Menu</kbd> · <kbd>OK</kbd> *(long press)* | Open the quick context menu |
+| <kbd>Search</kbd> | Jump directly to global search |
+| <kbd>Back</kbd> | Close overlays or navigate back (press twice on Home to exit) |
+| <kbd>CH+</kbd> / <kbd>CH-</kbd> | Zap to the next or previous channel in Live TV |
+| <kbd>Play / Pause</kbd> | Toggle playback pause in the built-in player and Live TV |
 
 ---
 
-## Good to Know
+## Building from Source
 
-- **Stream availability:** Live channels and third-party add-ons rely on external providers and may vary by region or internet provider.
-- **USB drive limits:** USB drives formatted as FAT32 cannot store individual downloaded files larger than 4 GB.
-- **Feedback:** If you run into a problem or have a suggestion, please [open an issue](https://github.com/MrGodFavourite/MovieBox-Tv/issues).
+Requires **JDK 17** and the Android SDK (`compileSdk 34`, `minSdk 24`):
+
+```bash
+git clone -b kotlin-rewrite https://github.com/MrGodFavourite/MovieBox-Tv.git
+cd MovieBox-Tv/android-tv
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+
+Generated APKs are placed under `android-tv/app/build/outputs/apk/`.
 
 ---
 
-## Community
+## Community & Support
 
-Join the **[MovieBox TV Telegram group](https://t.me/+zaQZHojweZA2Zjll)** for release announcements, tips, and community discussion.
+- **Telegram Group:** Join the **[MovieBox TV Telegram Community](https://t.me/+zaQZHojweZA2Zjll)** for release announcements, CloudStream tips, and support.
+- **Bug Reports & Feature Requests:** Open a ticket on **[GitHub Issues](https://github.com/MrGodFavourite/MovieBox-Tv/issues)**.
+- **Storage Note:** USB drives formatted as FAT32 cannot store individual downloaded files larger than 4 GB.
+
+---
 
 ## Credits
 
 - **[MovieBox-Tui](https://github.com/mesamirh/MovieBox-Tui)** by **mesamirh** — original project and core concept.
-- **[AnyFilm](https://github.com/solo12345689/AnyFilm)** by **solo12345689** — inspiration and adapted code for Live TV features (MIT License).
+- **[AnyFilm](https://github.com/solo12345689/AnyFilm)** by **solo12345689** — Live TV features and Castle / PikaShow provider logic (MIT License).
+- **[CloudStream 3](https://github.com/recloudstream/cloudstream)** — extension ecosystem compatibility.
 
-> This is an unofficial Android TV edition. Please report any issues for this app in this repository rather than to the original projects.
+> This is an unofficial Android TV project. Please report issues in this repository rather than to upstream projects.
 
 ## License
 

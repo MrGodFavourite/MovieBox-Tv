@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.plugins
 
 import android.content.Context
+import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorRegistry
@@ -24,6 +25,8 @@ abstract class Plugin {
     fun registerMainAPI(api: MainAPI) {
         registeredApis.removeAll { it.name.equals(api.name, ignoreCase = true) }
         registeredApis.add(api)
+        APIHolder.allProviders.removeAll { it.name.equals(api.name, ignoreCase = true) }
+        APIHolder.allProviders.add(api)
     }
 
     fun registerExtractorAPI(extractor: ExtractorApi) {
@@ -33,3 +36,7 @@ abstract class Plugin {
 }
 
 abstract class BasePlugin : Plugin()
+
+object PluginManager {
+    val plugins: MutableMap<String, Plugin> = mutableMapOf()
+}

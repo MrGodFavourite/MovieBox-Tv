@@ -1,6 +1,7 @@
 package com.moviebox.tv.backend
 
 import android.util.Base64
+import com.moviebox.tv.backend.providers.CastleProvider
 import com.moviebox.tv.backend.providers.MovieBoxProvider
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -295,6 +296,28 @@ class LocalRelayProxy {
 
                 val upstreamUrl = resolveUpstreamUrl(requestTarget) ?: return
                 val upstreamParsed = upstreamUrl.toHttpUrlOrNull() ?: return
+
+                val inMemPlaylist = CastleProvider.getInMemoryPlaylist(upstreamUrl)
+                if (inMemPlaylist != null) {
+                    val out = sock.getOutputStream()
+                    val rewrittenBytes = if (method != "HEAD") {
+                        rewriteHlsManifest(String(inMemPlaylist, Charsets.UTF_8), upstreamParsed).toByteArray(Charsets.UTF_8)
+                    } else {
+                        ByteArray(0)
+                    }
+                    val contentLen = if (method != "HEAD") rewrittenBytes.size else inMemPlaylist.size
+                    val header = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: application/vnd.apple.mpegurl\r\n")
+                        append("Content-Length: $contentLen\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    out.write(header.toByteArray(Charsets.ISO_8859_1))
+                    if (method != "HEAD") out.write(rewrittenBytes)
+                    out.flush()
+                    return
+                }
+
                 val sendSensitive = shouldSendSensitiveHeader(upstreamParsed.host)
 
                 executeUpstreamWithFallback(upstreamUrl, method, sendSensitive, rangeHeader).use { resp ->

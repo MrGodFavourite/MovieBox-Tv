@@ -8,6 +8,7 @@
 -keep class com.lagradost.cloudstream3.** { *; }
 -keep interface com.lagradost.cloudstream3.** { *; }
 -keep @interface com.lagradost.cloudstream3.** { *; }
+-keep class com.lagradost.nicehttp.** { *; }
 -keep class com.google.gson.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class okhttp3.** { *; }
@@ -28,6 +29,7 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 -dontwarn com.lagradost.cloudstream3.**
+-dontwarn com.lagradost.nicehttp.**
 
 # Media3 / ExoPlayer / ClearKey / OkHttpDataSource
 -keep class androidx.media3.** { *; }

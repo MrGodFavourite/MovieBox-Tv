@@ -1,6 +1,8 @@
 package com.moviebox.tv.backend.cloudstream
 
 import android.content.Context
+import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.AcraApplication
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.moviebox.tv.backend.BackendProvider
@@ -52,8 +54,40 @@ class CloudStreamManager(
 
     private val loadedPlugins = LinkedHashMap<String, Plugin>()
     private val loadedProviders = LinkedHashMap<String, List<CloudStreamProviderAdapter>>()
+    private val lastLoadErrors = LinkedHashMap<String, String>()
+
+    init {
+        AcraApplication.context = appContext
+    }
 
     companion object {
+        internal fun candidateUrls(url: String): List<String> {
+            val mirror = rawGithubToJsDelivr(url)
+            // Prefer jsDelivr CDN first because raw.githubusercontent.com frequently times out on some ISPs.
+            return if (mirror != null && mirror != url) listOf(mirror, url) else listOf(url)
+        }
+
+        private fun rawGithubToJsDelivr(url: String): String? {
+            val prefix = "https://raw.githubusercontent.com/"
+            if (!url.startsWith(prefix, ignoreCase = true)) return null
+            val rest = url.substring(prefix.length)
+            val parts = rest.split('/')
+            if (parts.size < 4) return null
+            val owner = parts[0]
+            val repo = parts[1]
+            val branch: String
+            val path: String
+            if (parts.size >= 6 && parts[2] == "refs" && (parts[3] == "heads" || parts[3] == "tags")) {
+                branch = parts[4]
+                path = parts.drop(5).joinToString("/")
+            } else {
+                branch = parts[2]
+                path = parts.drop(3).joinToString("/")
+            }
+            if (owner.isBlank() || repo.isBlank() || branch.isBlank() || path.isBlank()) return null
+            return "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+        }
+
         fun normalizeRepoUrl(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return ""
@@ -232,24 +266,7 @@ class CloudStreamManager(
     fun parseRepoManifest(jsonText: String, fallbackUrl: String): Triple<String, String, List<String>> =
         Companion.parseRepoManifest(jsonText, fallbackUrl)
 
-    private fun candidateUrls(url: String): List<String> {
-        val mirror = rawGithubToJsDelivr(url)
-        return if (mirror != null && mirror != url) listOf(url, mirror) else listOf(url)
-    }
-
-    private fun rawGithubToJsDelivr(url: String): String? {
-        val prefix = "https://raw.githubusercontent.com/"
-        if (!url.startsWith(prefix, ignoreCase = true)) return null
-        val rest = url.substring(prefix.length)
-        val parts = rest.split('/', limit = 4)
-        if (parts.size < 4) return null
-        val owner = parts[0]
-        val repo = parts[1]
-        val branch = parts[2]
-        val path = parts[3]
-        if (owner.isBlank() || repo.isBlank() || branch.isBlank() || path.isBlank()) return null
-        return "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
-    }
+    internal fun candidateUrls(url: String): List<String> = Companion.candidateUrls(url)
 
     private fun fetchText(url: String): String {
         var lastErr: Throwable? = null
@@ -535,7 +552,21 @@ class CloudStreamManager(
     }
 
     fun activeProviders(): List<BackendProvider> = synchronized(lock) {
+        // Lazily load any installed & enabled plugins that haven't been loaded yet.
+        val plugins = loadPlugins()
+        for (p in plugins) {
+            val key = p.internalName.lowercase(Locale.US)
+            if (p.installed && p.enabled && p.localFile.isNotBlank() &&
+                !loadedProviders.containsKey(key) && !lastLoadErrors.containsKey(key)
+            ) {
+                runCatching { loadSinglePluginLocked(p) }
+            }
+        }
         loadedProviders.values.flatten()
+    }
+
+    fun lastErrorFor(internalName: String): String? = synchronized(lock) {
+        lastLoadErrors[internalName.lowercase(Locale.US)]
     }
 
     private fun unloadPluginLocked(internalName: String) {
@@ -543,7 +574,10 @@ class CloudStreamManager(
         loadedPlugins.remove(key)?.let { plugin ->
             runCatching { plugin.beforeUnload() }
         }
-        loadedProviders.remove(key)
+        loadedProviders.remove(key)?.forEach { adapter ->
+            APIHolder.allProviders.remove(adapter.api)
+        }
+        lastLoadErrors.remove(key)
     }
 
     private fun loadSinglePluginLocked(pluginInfo: StoredCsPlugin): Pair<Boolean, String> {
@@ -551,7 +585,10 @@ class CloudStreamManager(
         unloadPluginLocked(pluginInfo.internalName)
 
         val file = File(pluginInfo.localFile)
-        if (!file.isFile) return false to "Missing .cs3 file"
+        if (!file.isFile) {
+            lastLoadErrors[key] = "Missing .cs3 file"
+            return false to "Missing .cs3 file"
+        }
         runCatching { file.setReadOnly() }
 
         return runCatching {
@@ -573,19 +610,32 @@ class CloudStreamManager(
                 throw IllegalStateException("$pluginClassName is not a CloudStream Plugin")
             }
 
+            val beforeApis = APIHolder.allProviders.toSet()
             val instance = clazz.getDeclaredConstructor().newInstance() as Plugin
             instance.load(appContext)
 
-            val adapters = instance.registeredApis.map { api ->
+            val discoveredApis = (instance.registeredApis + APIHolder.allProviders.filter { it !in beforeApis })
+                .distinctBy { it.name.trim().lowercase(Locale.US) }
+
+            val adapters = discoveredApis.map { api ->
                 CloudStreamProviderAdapter(api, "${pluginInfo.internalName}_${api.name}")
             }
-            loadedPlugins[key] = instance
-            loadedProviders[key] = adapters
             val count = adapters.size
             val extCount = instance.registeredExtractors.size
+            if (count == 0 && extCount == 0) {
+                val msg = "Plugin loaded but registered 0 providers"
+                lastLoadErrors[key] = msg
+                return@runCatching false to msg
+            }
+
+            loadedPlugins[key] = instance
+            loadedProviders[key] = adapters
+            lastLoadErrors.remove(key)
             true to "$count provider(s), $extCount extractor(s)"
         }.getOrElse { err ->
-            false to (err.message ?: err.javaClass.simpleName)
+            val msg = err.message ?: err.javaClass.simpleName
+            lastLoadErrors[key] = msg
+            false to msg
         }
     }
 

@@ -1,9 +1,25 @@
 package com.moviebox.tv.nativeui
 
 import com.moviebox.tv.livetv.ChannelLogoImage
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
 import android.content.Context
@@ -119,7 +135,13 @@ fun NativeRoot(ui: NativeUi) {
                 state.onDetails -> state.details?.let { DetailsScreen(ui, state, it) }
                 else -> HomeScreen(ui, state)
             }
-            state.popup?.let { PopupScreen(ui, it) }
+            AnimatedVisibility(
+                visible = state.popup != null,
+                enter = fadeIn(tween(150)) + scaleIn(tween(170, easing = FastOutSlowInEasing), initialScale = 0.95f),
+                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.97f)
+            ) {
+                state.popup?.let { PopupScreen(ui, it) }
+            }
             Banner(state)
         }
     }
@@ -131,19 +153,46 @@ private fun BoxScope.Banner(state: UiState) {
         state.resolving -> "Preparing playback…"
         state.download != null -> state.download
         else -> state.message
-    } ?: return
+    }
     val t = AppTheme.current
-    Text(
-        text,
-        color = t.text,
-        fontSize = 28.sp,
-        maxLines = 2,
-        modifier = Modifier
-            .align(Alignment.TopCenter)
-            .padding(top = 24.dp)
-            .panel(40, t.panel.copy(alpha = 0.96f), t.accent, 2)
-            .padding(horizontal = 36.dp, vertical = 16.dp)
-    )
+    val isBusy = state.resolving || state.loading || state.details?.fetching == true || state.download != null
+    AnimatedVisibility(
+        visible = text != null,
+        enter = fadeIn(tween(160)) + slideInVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 2 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 2 },
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp)
+    ) {
+        val pulse = if (isBusy) {
+            val inf = rememberInfiniteTransition(label = "bannerPulse")
+            inf.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "bannerDot"
+            ).value
+        } else 1f
+        Row(
+            modifier = Modifier
+                .panel(40, t.panel.copy(alpha = 0.97f), t.accent, 2)
+                .padding(horizontal = 34.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(t.accent.copy(alpha = pulse))
+            )
+            Spacer(Modifier.width(18.dp))
+            Text(
+                text.orEmpty(),
+                color = t.text,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2
+            )
+        }
+    }
 }
 
 @Composable
@@ -187,10 +236,11 @@ private fun PopupList(popup: Popup) {
         itemsIndexed(popup.rows, key = { i, item -> "$i:${item.label}" }) { i, item ->
             val on = i == selected
             val themeSwatch = if (isThemePicker) APP_THEMES.firstOrNull { it.id.equals(item.label, ignoreCase = true) } else null
+            val rowBg by animateColorAsState(if (on) t.accentSoft else Color.Transparent, tween(130), label = "popBg")
+            val rowBorder by animateColorAsState(if (on) t.accent else Color.Transparent, tween(130), label = "popBorder")
             Row(
                 Modifier.fillMaxWidth()
-                    .panel(18, if (on) t.accentSoft else Color.Transparent,
-                        if (on) t.accent else Color.Transparent, 4)
+                    .panel(18, rowBg, rowBorder, 4)
                     .padding(horizontal = 30.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -279,10 +329,14 @@ private fun HomeScreen(ui: NativeUi, state: UiState) {
     // Full-width widescreen poster canvas (2576dp — fits 6 posters across cleanly).
     Box(Modifier.at(0, 0).size(2576.dp, 1326.dp).background(t.base).clipToBounds()) {
         if (rows.isEmpty()) {
-            Text(
-                home.error ?: if (state.loading) "Loading…" else "Search for a movie or series to start.",
-                color = t.textDim, fontSize = 34.sp, modifier = Modifier.at(560, 180)
-            )
+            if (state.loading) {
+                HomeLoadingSkeleton(t)
+            } else {
+                Text(
+                    home.error ?: "Search for a movie or series to start.",
+                    color = t.textDim, fontSize = 34.sp, modifier = Modifier.at(560, 180)
+                )
+            }
         }
         val first = row.coerceAtLeast(0)
         // Short slide when moving between rows. It only moves a layer, so nothing is composed twice.
@@ -472,7 +526,8 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
         itemsIndexed(data.cards, key = { i, card -> "${data.kind.id}:$i:${card.title}:${card.year}" }) { i, card ->
             val on = focused && i == index
             val shape = RoundedCornerShape(22.dp)
-            val zoom = animateFloatAsState(if (on) 1.06f else 1f, tween(140), label = "zoom")
+            val zoom = animateFloatAsState(if (on) 1.07f else 1f, tween(160, easing = FastOutSlowInEasing), label = "zoom")
+            val borderCol by animateColorAsState(if (on) Cyan else Line, tween(140), label = "cardBorder")
             val live = card.provider == LIVE_TV_CARD
             if (live) {
                 // Match Live TV channel cards (1.75:1 landscape tile + channel name below).
@@ -485,7 +540,7 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
                         Modifier.size(420.dp, 240.dp)
                             .clip(shape)
                             .background(if (on) AppTheme.current.cardFocus else AppTheme.current.card)
-                            .border(if (on) 6.dp else 2.dp, if (on) Cyan else Line, shape),
+                            .border(if (on) 6.dp else 2.dp, borderCol, shape),
                         contentAlignment = Alignment.Center
                     ) {
                         if (!card.image.isNullOrBlank()) {
@@ -518,7 +573,7 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
                         // Read inside the layer block so each frame redraws without recomposing.
                         .graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }
                         .clip(shape)
-                        .border(if (on) 6.dp else 2.dp, if (on) Cyan else Line, shape)
+                        .border(if (on) 6.dp else 2.dp, borderCol, shape)
                         .padding(2.dp)
                 ) {
                     Poster(card.image, 344, 492, Modifier.clip(RoundedCornerShape(18.dp)))
@@ -526,8 +581,47 @@ private fun CardRow(data: HomeRow, y: Int, selected: Int, focused: Boolean) {
                         Text(card.title, color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
                             modifier = Modifier.align(Alignment.Center).padding(20.dp))
                     }
-                    if (on) card.rating?.let {
-                        Badge("★ $it", Modifier.align(Alignment.TopEnd).padding(16.dp))
+                    if (on) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color(0xD8000000))
+                                    )
+                                )
+                        )
+                        if (card.progress == null) {
+                            Column(
+                                Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 16.dp)
+                            ) {
+                                Text(
+                                    card.title,
+                                    color = Color.White,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 30.sp
+                                )
+                                if (card.year.isNotBlank()) {
+                                    Text(
+                                        card.year,
+                                        color = Color(0xFFD0D0D8),
+                                        fontSize = 20.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        card.rating?.let {
+                            Badge("★ $it", Modifier.align(Alignment.TopEnd).padding(16.dp))
+                        }
                     }
                     card.progress?.let { p ->
                         Box(
@@ -549,33 +643,89 @@ private fun Badge(text: String, modifier: Modifier) {
         modifier = modifier.panel(10, Color(0xCC17171B)).padding(horizontal = 14.dp, vertical = 5.dp))
 }
 
+@Composable
+private fun HomeLoadingSkeleton(t: com.moviebox.tv.ThemeSpec) {
+    val inf = rememberInfiniteTransition(label = "homeSkel")
+    val alpha by inf.animateFloat(
+        initialValue = 0.30f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(tween(750, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "homeSkelAlpha"
+    )
+    val shimmer = t.cardFocus.copy(alpha = alpha)
+    Column(Modifier.at(64, 58)) {
+        Box(Modifier.size(380.dp, 42.dp).clip(RoundedCornerShape(12.dp)).background(shimmer))
+        Spacer(Modifier.height(34.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(46.dp)) {
+            repeat(6) {
+                Box(
+                    Modifier
+                        .size(344.dp, 492.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(shimmer)
+                        .border(2.dp, t.border.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                )
+            }
+        }
+        Spacer(Modifier.height(64.dp))
+        Box(Modifier.size(290.dp, 38.dp).clip(RoundedCornerShape(12.dp)).background(shimmer))
+        Spacer(Modifier.height(30.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(46.dp)) {
+            repeat(6) {
+                Box(
+                    Modifier
+                        .size(344.dp, 492.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(shimmer.copy(alpha = alpha * 0.75f))
+                )
+            }
+        }
+    }
+}
+
 // ---------- Details (design 2) ----------
 
 @Composable
 private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
     val cursor = ui.details
-    Box(Modifier.fillMaxWidth().height(420.dp).background(Brush.verticalGradient(listOf(AppTheme.current.heroTint, AppTheme.current.base))))
-    Text("MOVIEBOX", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold, modifier = Modifier.at(1986, 113))
-    Text(remember(state) { SimpleDateFormat("h:mm a", Locale.US).format(Date()) },
-        color = Grey, fontSize = 31.sp, modifier = Modifier.at(2270, 120))
+    val t = AppTheme.current
+    Box(Modifier.fillMaxWidth().height(480.dp).background(Brush.verticalGradient(listOf(t.heroTint, t.base))))
+    Row(Modifier.at(1940, 108), verticalAlignment = Alignment.CenterVertically) {
+        Text("MOVIEBOX", color = t.text, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+        Spacer(Modifier.width(14.dp))
+        Box(Modifier.size(14.dp).clip(CircleShape).background(t.accent))
+        Spacer(Modifier.width(34.dp))
+        Text(remember(state) { SimpleDateFormat("h:mm a", Locale.US).format(Date()) },
+            color = t.textDim, fontSize = 31.sp)
+    }
 
-    Poster(d.image, 533, 802, Modifier.at(109, 277).panel(28))
+    Poster(d.image, 533, 802, Modifier.at(109, 277).panel(28, t.card, t.border, 3))
 
-    Text(d.title.uppercase(), color = Color.White, fontSize = 88.sp, fontWeight = FontWeight.Bold,
-        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 278).width(1716.dp))
+    Text(d.title.uppercase(), color = t.text, fontSize = 84.sp, fontWeight = FontWeight.ExtraBold,
+        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 274).width(1716.dp))
 
-    Row(Modifier.at(752, 417), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+    Row(Modifier.at(752, 412), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (d.provider.isNotBlank()) {
+            Text(
+                d.provider.uppercase(),
+                color = t.accent,
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier.panel(12, t.accentSoft, t.accent, 2).padding(horizontal = 20.dp, vertical = 8.dp)
+            )
+        }
         listOfNotNull(d.year, d.duration, d.rating?.let { "★ $it" }, d.genres.take(2).joinToString(", ").ifEmpty { null })
             .forEach {
-                Text(it, color = Color(0xFFD4D4DA), fontSize = 29.sp, maxLines = 1,
-                    modifier = Modifier.panel(10, Color(0xFF17171B)).padding(horizontal = 20.dp, vertical = 8.dp))
+                Text(it, color = t.text, fontSize = 28.sp, maxLines = 1,
+                    modifier = Modifier.panel(12, t.card, t.border, 2).padding(horizontal = 20.dp, vertical = 8.dp))
             }
     }
 
-    Text(d.description.orEmpty(), color = Color(0xFFB4B4BC), fontSize = 31.sp, lineHeight = 49.sp,
-        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 502).width(1320.dp))
+    Text(d.description.orEmpty(), color = t.textDim, fontSize = 31.sp, lineHeight = 48.sp,
+        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 498).width(1380.dp))
 
-    Row(Modifier.at(752, 664), horizontalArrangement = Arrangement.spacedBy(33.dp)) {
+    Row(Modifier.at(752, 660), horizontalArrangement = Arrangement.spacedBy(30.dp)) {
         val buttons = listOf<Pair<String, ImageVector?>>(
             "Play" to Icons.Filled.PlayArrow,
             (if (d.favorite) "Favorited" else "Favorite") to Icons.Filled.Star,
@@ -584,12 +734,18 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
         )
         buttons.forEachIndexed { i, (label, icon) ->
             val on = cursor.zone == Zone.BUTTONS && cursor.index == i
+            val scale by animateFloatAsState(if (on) 1.05f else 1f, tween(150, easing = FastOutSlowInEasing), label = "btnScale")
+            val bg by animateColorAsState(if (on) t.accent else t.card, tween(140), label = "btnBg")
+            val border by animateColorAsState(if (on) t.accent else t.border, tween(140), label = "btnBorder")
             Row(
-                Modifier.height(94.dp).panel(47, if (on) AppTheme.current.accent else AppTheme.current.card, if (on) AppTheme.current.accent else AppTheme.current.border, 2)
-                    .padding(horizontal = 46.dp),
+                Modifier
+                    .height(92.dp)
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                    .panel(46, bg, border, if (on) 3 else 2)
+                    .padding(horizontal = 44.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val tint = if (on) AppTheme.current.onAccent else AppTheme.current.text
+                val tint = if (on) t.onAccent else t.text
                 icon?.let {
                     Icon(it, null, tint = tint, modifier = Modifier.size(40.dp))
                     Spacer(Modifier.width(14.dp))
@@ -600,45 +756,147 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
     }
 
     // Series and dub pickers sit between the buttons and the stream list.
-    var y = 780
+    var y = 776
     if (d.series && d.seasons.isNotEmpty()) {
-        Picker(d.seasons.map { "Season $it" }, d.seasonIndex, cursor, Zone.SEASONS, y)
+        Picker(d.seasons.map { "Season $it" }, d.seasonIndex, cursor, Zone.SEASONS, y, d.fetching)
         y += 72
     }
     if (d.series && d.episodes.isNotEmpty()) {
-        Picker(d.episodes.map { "E$it" }, d.episodeIndex, cursor, Zone.EPISODES, y)
+        Picker(d.episodes.map { "E$it" }, d.episodeIndex, cursor, Zone.EPISODES, y, d.fetching)
         y += 72
     }
     if (d.languages.size > 1) {
-        Picker(d.languages, d.languageIndex, cursor, Zone.LANGUAGES, y)
+        Picker(d.languages, d.languageIndex, cursor, Zone.LANGUAGES, y, d.fetching)
         y += 72
     }
     StreamList(d, cursor, maxOf(845, y + 6))
 }
 
 @Composable
-private fun Picker(labels: List<String>, current: Int, cursor: DetailsCursor, zone: Zone, y: Int) {
+private fun Picker(labels: List<String>, current: Int, cursor: DetailsCursor, zone: Zone, y: Int, fetching: Boolean) {
+    val t = AppTheme.current
     val list = rememberLazyListState()
     val on = cursor.zone == zone
     val target = if (on) cursor.index else current
     LaunchedEffect(target, labels.size) { list.animateScrollToItem((target - 2).coerceIn(0, labels.size - 1)) }
     LazyRow(
         state = list,
-        modifier = Modifier.at(752, y).size(1716.dp, 60.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = Modifier.at(752, y).size(1716.dp, 64.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         itemsIndexed(labels, key = { i, label -> "${zone.name}:$i:$label" }) { i, label ->
-            Text(label, color = if (i == current) AppTheme.current.onAccent else AppTheme.current.text, fontSize = 28.sp,
+            val isSelected = i == current
+            val isFocused = on && i == cursor.index
+            val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, tween(130, easing = FastOutSlowInEasing), label = "pickScale")
+            val bg by animateColorAsState(if (isSelected) t.accent else if (isFocused) t.cardFocus else t.card, tween(140), label = "pickBg")
+            val stroke by animateColorAsState(if (isFocused) Cyan else if (isSelected) t.accent else t.border, tween(140), label = "pickBorder")
+            Row(
                 modifier = Modifier
-                    .panel(30, if (i == current) AppTheme.current.accent else AppTheme.current.card,
-                        if (on && i == cursor.index) Cyan else Color.Transparent, 5)
-                    .padding(horizontal = 28.dp, vertical = 10.dp))
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                    .panel(30, bg, stroke, if (isFocused) 5 else 2)
+                    .padding(horizontal = 28.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isSelected && fetching) {
+                    val inf = rememberInfiniteTransition(label = "pickPulse")
+                    val dotAlpha by inf.animateFloat(
+                        initialValue = 0.25f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                        label = "pickDot"
+                    )
+                    Box(
+                        Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(t.onAccent.copy(alpha = dotAlpha))
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                Text(
+                    label,
+                    color = if (isSelected) t.onAccent else t.text,
+                    fontSize = 28.sp,
+                    fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
         }
     }
 }
 
 @Composable
+private fun StreamLoadingBar(accent: Color, track: Color) {
+    val inf = rememberInfiniteTransition(label = "streamBar")
+    val pos by inf.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart),
+        label = "streamBarPos"
+    )
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(track)
+            .clipToBounds()
+    ) {
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(0.32f)
+                .graphicsLayer { translationX = pos * 1648.dp.toPx() }
+                .clip(RoundedCornerShape(3.dp))
+                .background(accent)
+        )
+    }
+}
+
+@Composable
+private fun StreamSkeletonRows(t: com.moviebox.tv.ThemeSpec) {
+    val inf = rememberInfiniteTransition(label = "streamSkel")
+    val alpha by inf.animateFloat(
+        initialValue = 0.26f,
+        targetValue = 0.70f,
+        animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "streamSkelAlpha"
+    )
+    val fill = t.cardFocus.copy(alpha = alpha)
+    val chipFill = t.border.copy(alpha = alpha)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(4) { idx ->
+            val rowAlpha = (1f - idx * 0.14f).coerceAtLeast(0.45f)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(84.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(fill.copy(alpha = alpha * rowAlpha))
+                    .padding(horizontal = 26.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(310.dp, 28.dp).clip(RoundedCornerShape(8.dp)).background(chipFill))
+                Spacer(Modifier.width(76.dp))
+                Box(Modifier.size(110.dp, 26.dp).clip(RoundedCornerShape(8.dp)).background(chipFill))
+                Spacer(Modifier.width(66.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Box(Modifier.size(92.dp, 36.dp).clip(RoundedCornerShape(9.dp)).background(chipFill))
+                    Box(Modifier.size(112.dp, 36.dp).clip(RoundedCornerShape(9.dp)).background(chipFill))
+                    Box(Modifier.size(86.dp, 36.dp).clip(RoundedCornerShape(9.dp)).background(chipFill))
+                }
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.size(210.dp, 26.dp).clip(RoundedCornerShape(8.dp)).background(chipFill))
+            }
+        }
+    }
+}
+
+private enum class StreamPaneState { LOADING, FILTER_EMPTY, EMPTY, READY }
+
+@Composable
 private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
+    val t = AppTheme.current
     val visibleStreams = remember(d.streams, cursor.filter) { filteredStreams(d, cursor.filter) }
     val list = rememberLazyListState()
     val selected = cursor.stream.coerceIn(0, (visibleStreams.size - 1).coerceAtLeast(0))
@@ -647,59 +905,110 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
             list.animateScrollToItem((selected - 1).coerceAtLeast(0))
         }
     }
-    Column(Modifier.at(752, y).size(1716.dp, (1340 - y).dp).panel(30, AppTheme.current.panel, AppTheme.current.border)
+    Column(Modifier.at(752, y).size(1716.dp, (1340 - y).dp).panel(30, t.panel, t.border)
         .padding(horizontal = 34.dp, vertical = 22.dp)) {
         val header = when {
+            d.fetching -> {
+                val epTag = if (d.series && d.seasons.isNotEmpty() && d.episodes.isNotEmpty()) {
+                    val sNum = d.seasons.getOrNull(d.seasonIndex) ?: 1
+                    val eNum = d.episodes.getOrNull(d.episodeIndex) ?: 1
+                    " S${sNum} E${eNum}"
+                } else ""
+                val langTag = d.languages.getOrNull(d.languageIndex)?.takeIf { d.languages.size > 1 }?.let { " • $it" }.orEmpty()
+                "STREAM SELECTOR — LOADING${epTag}${langTag} SOURCES…"
+            }
             d.streams.isNotEmpty() && cursor.filter.active ->
                 "STREAM SELECTOR — ${visibleStreams.size} OF ${d.streams.size} SOURCES"
             d.streams.isNotEmpty() && d.loadingMore ->
                 "STREAM SELECTOR — ${d.streams.size} SOURCES, LOADING MORE…"
             d.streams.isNotEmpty() -> "STREAM SELECTOR — ${d.streams.size} SOURCES AVAILABLE"
-            d.fetching -> "STREAM SELECTOR — LOADING SOURCES…"
             else -> d.error ?: "STREAM SELECTOR — NO SOURCES YET"
         }
-        Text(header, color = Grey, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        if (d.streams.isNotEmpty()) {
+        Text(
+            header,
+            color = if (d.fetching) t.accent else Grey,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (d.fetching || d.loadingMore) {
+            Spacer(Modifier.height(10.dp))
+            StreamLoadingBar(t.accent, t.divide)
+        }
+        if (!d.fetching && d.streams.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             StreamFilterBar(d, cursor)
         }
         Spacer(Modifier.height(12.dp))
-        if (d.streams.isNotEmpty() && visibleStreams.isEmpty()) {
-            Text(
-                "No streams match the active filters — select Reset or change a filter.",
-                color = Grey,
-                fontSize = 28.sp,
-                modifier = Modifier.padding(top = 24.dp)
-            )
-        } else {
-            LazyColumn(state = list) {
-                itemsIndexed(visibleStreams, key = { _, s -> s.index }) { i, s ->
-                    val on = i == selected
-                    val focused = on && cursor.zone == Zone.STREAMS
-                    Row(
-                        Modifier.fillMaxWidth().height(84.dp)
-                            .panel(18, if (on) AppTheme.current.accentSoft else Color.Transparent,
-                                if (on) Cyan else Color.Transparent, if (focused) 6 else 3)
-                            .padding(horizontal = 26.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val res = resolutionLabel(s.resolution)
-                        Text("Stream #%02d • %s".format(i + 1, res), color = Color.White, fontSize = 30.sp,
-                            maxLines = 1, modifier = Modifier.width(386.dp))
-                        Text(sizeLabel(s.size), color = Grey, fontSize = 30.sp, maxLines = 1, modifier = Modifier.width(176.dp))
-                        Row(Modifier.width(720.dp), horizontalArrangement = Arrangement.spacedBy(17.dp)) {
-                            if (s.resolution > 0) Chip(if (s.resolution >= 2160) "4K" else res, Color(0xFF0E5A6B))
-                            s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
-                            s.source?.let { Chip(it, Color(0xFF17406F)) }
-                            s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
-                            if (s.imax) Chip("IMAX", Color(0xFF0B5FA5))
-                            s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
-                            if (s.https) Chip("HTTPS", Color(0xFF14653A))
+
+        val paneState = when {
+            d.fetching -> StreamPaneState.LOADING
+            d.streams.isNotEmpty() && visibleStreams.isEmpty() -> StreamPaneState.FILTER_EMPTY
+            visibleStreams.isEmpty() -> StreamPaneState.EMPTY
+            else -> StreamPaneState.READY
+        }
+
+        AnimatedContent(
+            targetState = paneState,
+            transitionSpec = {
+                (fadeIn(tween(200)) + slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 16 })
+                    .togetherWith(fadeOut(tween(130)))
+            },
+            label = "streamPane"
+        ) { state ->
+            when (state) {
+                StreamPaneState.LOADING -> StreamSkeletonRows(t)
+                StreamPaneState.FILTER_EMPTY -> Text(
+                    "No streams match the active filters — select Reset or change a filter.",
+                    color = Grey,
+                    fontSize = 28.sp,
+                    modifier = Modifier.padding(top = 24.dp)
+                )
+                StreamPaneState.EMPTY -> Text(
+                    d.error ?: "No playable streams found for this selection.",
+                    color = Grey,
+                    fontSize = 28.sp,
+                    modifier = Modifier.padding(top = 24.dp)
+                )
+                StreamPaneState.READY -> LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(visibleStreams, key = { _, s -> s.index }) { i, s ->
+                        val on = i == selected
+                        val focused = on && cursor.zone == Zone.STREAMS
+                        val rowBg by animateColorAsState(if (on) t.accentSoft else Color.Transparent, tween(130), label = "stBg")
+                        val rowBorder by animateColorAsState(if (on) Cyan else Color.Transparent, tween(130), label = "stBorder")
+                        Row(
+                            Modifier.fillMaxWidth().height(84.dp)
+                                .panel(18, rowBg, rowBorder, if (focused) 5 else 2)
+                                .padding(horizontal = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp, 40.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(if (on) t.accent else Color.Transparent)
+                            )
+                            Spacer(Modifier.width(18.dp))
+                            val res = resolutionLabel(s.resolution)
+                            Text("Stream #%02d • %s".format(i + 1, res), color = t.text, fontSize = 30.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1, modifier = Modifier.width(370.dp))
+                            Text(sizeLabel(s.size), color = Grey, fontSize = 30.sp, maxLines = 1, modifier = Modifier.width(168.dp))
+                            Row(Modifier.width(700.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                if (s.resolution > 0) Chip(if (s.resolution >= 2160) "4K" else res, Color(0xFF0E5A6B))
+                                s.codec?.let { Chip(it, Color(0xFF5B2A9E)) }
+                                s.source?.let { Chip(it, Color(0xFF17406F)) }
+                                s.hdr?.let { Chip(it, Color(0xFF7A4A0E)) }
+                                if (s.imax) Chip("IMAX", Color(0xFF0B5FA5))
+                                s.language?.let { Chip(it.take(8), Color(0xFF232329)) }
+                                if (s.https) Chip("HTTPS", Color(0xFF14653A))
+                            }
+                            Spacer(Modifier.weight(1f))
+                            val rate = bitrate(s.size, d.duration)
+                            Text(listOfNotNull(s.server.take(22), rate).joinToString(" • "), color = Grey,
+                                fontSize = 27.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Spacer(Modifier.weight(1f))
-                        val rate = bitrate(s.size, d.duration)
-                        Text(listOfNotNull(s.server.take(22), rate).joinToString(" • "), color = Grey,
-                            fontSize = 27.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1023,6 +1332,6 @@ private fun MenuScreen(ui: NativeUi, state: UiState, m: MenuCursor) {
             }
         }
     }
-    Text("▲ Switch Source (MovieBox, 4KHDHub, MX Player, AniFam, CloudStream)  •  ◀ Menu", color = Dim, fontSize = 26.sp,
+    Text("▲ Switch Source (MovieBox, Castle, PikaShow, 4KHDHub, MX Player, AniFam, CloudStream)  •  ◀ Menu", color = Dim, fontSize = 26.sp,
         textAlign = TextAlign.Center, modifier = Modifier.at(1033, 1162).width(1207.dp))
 }

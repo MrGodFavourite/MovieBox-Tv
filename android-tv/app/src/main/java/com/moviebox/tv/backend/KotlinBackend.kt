@@ -7,7 +7,9 @@ import com.moviebox.tv.backend.cloudstream.CloudStreamProviderAdapter
 import com.moviebox.tv.backend.providers.AniFamProvider
 import com.moviebox.tv.backend.providers.FourKHdHubProvider
 import com.moviebox.tv.backend.providers.MovieBoxProvider
+import com.moviebox.tv.backend.providers.CastleProvider
 import com.moviebox.tv.backend.providers.MxPlayerProvider
+import com.moviebox.tv.backend.providers.PikaShowProvider
 import com.moviebox.tv.nativeui.Card
 import com.moviebox.tv.nativeui.Details
 import com.moviebox.tv.nativeui.Home
@@ -81,6 +83,8 @@ object KotlinBackend {
             movieBox = MovieBoxProvider().apply { client.extendedCompat = cfg.movieboxExtendedCompat }
             builtInProviders = listOf(
                 movieBox,
+                CastleProvider(),
+                PikaShowProvider(cacheDir),
                 FourKHdHubProvider(),
                 MxPlayerProvider(),
                 AniFamProvider()
@@ -106,6 +110,8 @@ object KotlinBackend {
 
     private fun isProviderEnabled(cfg: BackendConfig, p: BackendProvider): Boolean = when (p.key) {
         "moviebox" -> cfg.movieboxEnabled
+        "castle" -> cfg.castleEnabled
+        "pikashow" -> cfg.pikashowEnabled
         "fourkhdhub" -> cfg.fourkhdhubEnabled
         "mxplayer" -> cfg.mxplayerEnabled
         "anifam" -> cfg.anifamEnabled
@@ -193,15 +199,22 @@ object KotlinBackend {
         val safePage = page.coerceAtLeast(1)
         val preset = tabId.removePrefix("preset:").takeIf { tabId.startsWith("preset:") }?.toIntOrNull()
         val csTitles = (prov as? CloudStreamProviderAdapter)?.mainPageTitles().orEmpty()
+        val customPresets = when (prov.key) {
+            "castle" -> CastleProvider.browsePresets()
+            "pikashow" -> PikaShowProvider.browsePresets()
+            else -> csTitles
+        }
         val defaultTitle = when (prov.key) {
             "moviebox" -> "Trending Now"
+            "castle" -> "Castle • Trending"
+            "pikashow" -> "PikaShow • Trending"
             "fourkhdhub" -> "Latest on 4KHDHub"
             "mxplayer" -> "MX Player"
             "anifam" -> "AniFam"
             else -> csTitles.firstOrNull()?.let { "${prov.label} • $it" } ?: prov.label
         }
-        val title = if (csTitles.isNotEmpty() && preset != null) {
-            csTitles.getOrNull(preset)?.let { "${prov.label} • $it" } ?: defaultTitle
+        val title = if (customPresets.isNotEmpty() && preset != null) {
+            customPresets.getOrNull(preset)?.let { "${prov.label} • $it" } ?: defaultTitle
         } else {
             when (preset) {
                 1 -> "Top Rated"
@@ -212,7 +225,7 @@ object KotlinBackend {
         NetworkModule.lastFailure = null
         return try {
             val found = prov.homepage(tabId, safePage)
-            val items = if (csTitles.isNotEmpty()) {
+            val items = if (customPresets.isNotEmpty()) {
                 found
             } else {
                 when (preset) {
@@ -452,7 +465,7 @@ object KotlinBackend {
         }
 
         val playsDirect = cur.provider.key == "mxplayer" || resolved.url.startsWith("magnet:", true)
-        val needsProxy = !playsDirect && resolved.headers.isNotEmpty()
+        val needsProxy = !playsDirect && (resolved.headers.isNotEmpty() || CastleProvider.hasInMemoryPlaylist(resolved.url))
         val (finalUrl, finalHeaders) = if (needsProxy) {
             val proxied = proxy.start(resolved.url, resolved.headers)
             if (proxied != null) proxied to emptyList() else resolved.url to resolved.headers
@@ -579,10 +592,13 @@ object KotlinBackend {
             sources = sources,
             csRepos = csRepos,
             csPlugins = csPlugins,
-            browsePresets = (resolveProvider(lastHomeProvider) as? CloudStreamProviderAdapter)
-                ?.mainPageTitles()
-                ?.takeIf { it.isNotEmpty() }
-                ?: listOf("Trending", "Top Rated", "Newest")
+            browsePresets = when (val activeProv = resolveProvider(lastHomeProvider)) {
+                is CastleProvider -> CastleProvider.browsePresets()
+                is PikaShowProvider -> PikaShowProvider.browsePresets()
+                is CloudStreamProviderAdapter -> activeProv.mainPageTitles().takeIf { it.isNotEmpty() }
+                    ?: listOf("Trending", "Top Rated", "Newest")
+                else -> listOf("Trending", "Top Rated", "Newest")
+            }
         )
     }
 
@@ -593,6 +609,8 @@ object KotlinBackend {
                 val p = resolveProvider(value)
                 when (p.key) {
                     "moviebox" -> cfg.movieboxEnabled = !cfg.movieboxEnabled
+                    "castle" -> cfg.castleEnabled = !cfg.castleEnabled
+                    "pikashow" -> cfg.pikashowEnabled = !cfg.pikashowEnabled
                     "fourkhdhub" -> cfg.fourkhdhubEnabled = !cfg.fourkhdhubEnabled
                     "mxplayer" -> cfg.mxplayerEnabled = !cfg.mxplayerEnabled
                     "anifam" -> cfg.anifamEnabled = !cfg.anifamEnabled

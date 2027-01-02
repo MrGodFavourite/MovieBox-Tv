@@ -131,7 +131,7 @@ class DialogManager(
 
         // 1) Provider Switcher Pill Bar
         val providers = getProviders().ifEmpty {
-            listOf("MovieBox", "4KHDHub", "MX Player", "AniFam")
+            listOf("MovieBox", "Castle", "PikaShow", "4KHDHub", "MX Player", "AniFam")
         }
         val providerButtons = ArrayList<Button>(providers.size)
         val providerBar = LinearLayout(activity).apply {

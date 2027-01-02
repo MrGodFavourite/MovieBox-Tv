@@ -14,7 +14,7 @@ data class BackendConfig(
     var fourkhdhubEnabled: Boolean = true,
     var mxplayerEnabled: Boolean = true,
     var anifamEnabled: Boolean = true,
-    var showTorrentStreams: Boolean = false
+    var showTorrentStreams: Boolean = true
 )
 
 data class StoredHistoryItem(
@@ -80,7 +80,7 @@ class JsonStore(
             cfg.fourkhdhubEnabled = o.optBoolean("fourkhdhub_enabled", true)
             cfg.mxplayerEnabled = o.optBoolean("mxplayer_enabled", true)
             cfg.anifamEnabled = o.optBoolean("anifam_enabled", true)
-            cfg.showTorrentStreams = o.optBoolean("show_torrent_streams", false)
+            cfg.showTorrentStreams = o.optBoolean("show_torrent_streams", true)
         }
         cfg
     }

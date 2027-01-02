@@ -16,6 +16,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 data class StremioStreamAggregation(
     val streams: List<ProviderStream>,
@@ -25,8 +26,8 @@ data class StremioStreamAggregation(
 
 /**
  * Manages installed Stremio addons (`config/stremio_addons.json`), bounded disk/memory caching,
- * Cinemeta default seeding (without startup network requests), meta fallback, and parallel
- * stream/subtitle querying with per-addon timeouts.
+ * Cinemeta default seeding (without startup network requests), meta fallback, parallel
+ * catalog/stream/subtitle querying with retry and colon-encoding fallback, and TorrServe gateway probing.
  */
 class StremioAddonManager(
     private val configDir: File
@@ -34,16 +35,20 @@ class StremioAddonManager(
     companion object {
         const val CINEMETA_URL = "https://v3-cinemeta.strem.io/manifest.json"
         const val CINEMETA_ID = "com.linvo.cinemeta"
+        const val DEFAULT_TORRENT_SERVER_URL = "http://127.0.0.1:8090"
 
         private const val ADDONS_FILE_NAME = "stremio_addons.json"
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MB cap for 1 GB TV safety
-        private const val MAX_TOTAL_STREAMS = 120
+        private const val MAX_TOTAL_STREAMS = 300
         private const val MAX_STREAMS_PER_ADDON = 60
-        private const val ADDON_TIMEOUT_SEC = 12L
-        private const val CATALOG_CACHE_MAX = 16
+        private const val ADDON_TIMEOUT_SEC = 15L
+        private const val STREAM_TIMEOUT_SEC = 35L
+        private const val STREAM_RETRY_DELAY_MS = 700L
+        private const val CATALOG_CACHE_MAX = 24
         private const val CATALOG_CACHE_TTL_MS = 5 * 60_000L
         private const val META_CACHE_MAX = 32
         private const val META_CACHE_TTL_MS = 15 * 60_000L
+        private const val TORRENT_PROBE_TTL_MS = 15_000L
 
         /** Built-in Cinemeta manifest snapshot so first launch needs zero network wait. */
         fun defaultCinemetaManifest(): StremioManifest = StremioManifest(
@@ -102,6 +107,8 @@ class StremioAddonManager(
 
     private data class CacheEntry<T>(val value: T, val expiresAtMs: Long)
 
+    private class HttpStatusException(val code: Int) : IOException("HTTP $code")
+
     private val lock = Any()
     private val addonsFile = File(configDir, ADDONS_FILE_NAME)
 
@@ -115,7 +122,15 @@ class StremioAddonManager(
             size > META_CACHE_MAX
     }
 
-    private val queryExecutor = Executors.newFixedThreadPool(4)
+    @Volatile
+    private var cachedTorrentProbe: Pair<String, CacheEntry<Boolean>>? = null
+
+    private val threadCounter = AtomicInteger(1)
+    private val queryExecutor = Executors.newFixedThreadPool(8) { runnable ->
+        Thread(runnable, "stremio-q-${threadCounter.getAndIncrement()}").apply {
+            isDaemon = true
+        }
+    }
 
     private val addonClient: OkHttpClient by lazy {
         NetworkModule.sharedClient.newBuilder()
@@ -124,6 +139,15 @@ class StremioAddonManager(
             .callTimeout(ADDON_TIMEOUT_SEC, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .build()
+    }
+
+    private val torrentProbeClient: OkHttpClient by lazy {
+        NetworkModule.sharedClient.newBuilder()
+            .connectTimeout(600, TimeUnit.MILLISECONDS)
+            .readTimeout(600, TimeUnit.MILLISECONDS)
+            .callTimeout(900, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
             .build()
     }
 
@@ -145,45 +169,45 @@ class StremioAddonManager(
 
     private fun loadFromDiskOrSeedDefault() {
         synchronized(lock) {
-        addons.clear()
-        if (!addonsFile.exists()) {
-            // Seed Cinemeta on first launch using the built-in snapshot (zero network wait).
-            addons.add(
-                InstalledStremioAddon(
-                    id = CINEMETA_ID,
-                    manifestUrl = CINEMETA_URL,
-                    enabled = true,
-                    installedAt = System.currentTimeMillis(),
-                    manifest = defaultCinemetaManifest()
-                )
-            )
-            saveLocked()
-            return
-        }
-
-        runCatching {
-            val root = JSONObject(addonsFile.readText())
-            val arr = root.optJSONArray("addons") ?: JSONArray()
-            val seenIds = HashSet<String>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val rawUrl = o.optString("manifestUrl", "").trim()
-                val manifestUrl = StremioUrl.normalizeManifestUrl(rawUrl) ?: continue
-                val manifestObj = o.optJSONObject("manifest") ?: continue
-                val manifest = runCatching { StremioParser.parseManifest(manifestObj.toString()) }.getOrNull() ?: continue
-                val id = o.optString("id", manifest.id).trim().ifEmpty { manifest.id }
-                if (!seenIds.add(id.lowercase(Locale.US))) continue
+            addons.clear()
+            if (!addonsFile.exists()) {
+                // Seed Cinemeta on first launch using the built-in snapshot (zero network wait).
                 addons.add(
                     InstalledStremioAddon(
-                        id = id,
-                        manifestUrl = manifestUrl,
-                        enabled = o.optBoolean("enabled", true),
-                        installedAt = o.optLong("installedAt", 0L),
-                        manifest = manifest
+                        id = CINEMETA_ID,
+                        manifestUrl = CINEMETA_URL,
+                        enabled = true,
+                        installedAt = System.currentTimeMillis(),
+                        manifest = defaultCinemetaManifest()
                     )
                 )
+                saveLocked()
+                return
             }
-        }
+
+            runCatching {
+                val root = JSONObject(addonsFile.readText())
+                val arr = root.optJSONArray("addons") ?: JSONArray()
+                val seenIds = HashSet<String>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val rawUrl = o.optString("manifestUrl", "").trim()
+                    val manifestUrl = StremioUrl.normalizeManifestUrl(rawUrl) ?: continue
+                    val manifestObj = o.optJSONObject("manifest") ?: continue
+                    val manifest = runCatching { StremioParser.parseManifest(manifestObj.toString()) }.getOrNull() ?: continue
+                    val id = o.optString("id", manifest.id).trim().ifEmpty { manifest.id }
+                    if (!seenIds.add(id.lowercase(Locale.US))) continue
+                    addons.add(
+                        InstalledStremioAddon(
+                            id = id,
+                            manifestUrl = manifestUrl,
+                            enabled = o.optBoolean("enabled", true),
+                            installedAt = o.optLong("installedAt", 0L),
+                            manifest = manifest
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -250,7 +274,11 @@ class StremioAddonManager(
      * Fetches a JSON response body with a strict byte cap so a 1 GB TV never runs out of memory.
      * Never includes the full URL (which may hold private keys) in exception messages.
      */
-    fun fetchJson(url: String, timeoutSec: Long = ADDON_TIMEOUT_SEC): String {
+    fun fetchJson(
+        url: String,
+        timeoutSec: Long = ADDON_TIMEOUT_SEC,
+        allowBadRequestJson: Boolean = false
+    ): String {
         val client = if (timeoutSec == ADDON_TIMEOUT_SEC) {
             addonClient
         } else {
@@ -266,8 +294,9 @@ class StremioAddonManager(
             .get()
             .build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code}")
+            val acceptBody = resp.isSuccessful || (allowBadRequestJson && resp.code == 400)
+            if (!acceptBody) {
+                throw HttpStatusException(resp.code)
             }
             val body = resp.body ?: throw IOException("Empty response")
             val contentLength = body.contentLength()
@@ -287,7 +316,76 @@ class StremioAddonManager(
                 }
                 out.write(buf, 0, n)
             }
-            return out.toString(Charsets.UTF_8.name())
+            val text = out.toString(Charsets.UTF_8.name())
+            if (!resp.isSuccessful) {
+                // Only accept HTTP 400 if it returned a valid Stremio JSON envelope.
+                val trimmed = text.trim()
+                val looksLikeStremioJson = trimmed.startsWith("{") &&
+                    (trimmed.contains("\"streams\"") || trimmed.contains("\"metas\"") || trimmed.contains("\"subtitles\""))
+                if (!looksLikeStremioJson) {
+                    throw HttpStatusException(resp.code)
+                }
+            }
+            return text
+        }
+    }
+
+    /**
+     * Fetches a Stremio resource JSON with `%3A` <-> `:` fallback on HTTP 400/404 and optional retry.
+     */
+    fun fetchJsonResilient(
+        url: String,
+        timeoutSec: Long = ADDON_TIMEOUT_SEC,
+        retries: Int = 0,
+        allowBadRequestJson: Boolean = false
+    ): String {
+        var attempt = 0
+        var lastError: Exception? = null
+        while (attempt <= retries) {
+            try {
+                return fetchJson(url, timeoutSec, allowBadRequestJson)
+            } catch (e: HttpStatusException) {
+                lastError = e
+                if (e.code == 400 || e.code == 404) {
+                    val altUrl = StremioParser.buildAlternateColonUrl(url)
+                    if (altUrl != null) {
+                        try {
+                            return fetchJson(altUrl, timeoutSec, allowBadRequestJson)
+                        } catch (altErr: Exception) {
+                            lastError = altErr
+                        }
+                    }
+                    // 400/404 is terminal after colon fallback; don't waste time retrying.
+                    throw lastError ?: e
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+            attempt++
+            if (attempt <= retries) {
+                runCatching { Thread.sleep(STREAM_RETRY_DELAY_MS) }
+            }
+        }
+        throw lastError ?: IOException("Request failed")
+    }
+
+    /**
+     * Executes multiple catalog fetch tasks in parallel on [queryExecutor] and returns results
+     * in the same order as [tasks].
+     */
+    fun fetchCatalogsParallel(
+        tasks: List<() -> List<ProviderCatalogItem>>,
+        timeoutSec: Long = ADDON_TIMEOUT_SEC
+    ): List<List<ProviderCatalogItem>> {
+        if (tasks.isEmpty()) return emptyList()
+        if (tasks.size == 1) {
+            return listOf(runCatching { tasks.first().invoke() }.getOrDefault(emptyList()))
+        }
+        val futures: List<Future<List<ProviderCatalogItem>>> = tasks.map { task ->
+            queryExecutor.submit(Callable { task() })
+        }
+        return futures.map { fut ->
+            runCatching { fut.get(timeoutSec, TimeUnit.SECONDS) }.getOrDefault(emptyList())
         }
     }
 
@@ -441,7 +539,7 @@ class StremioAddonManager(
 
         for (candidate in candidates) {
             val url = StremioParser.buildMetaUrl(candidate.baseUrl, type, metaId)
-            val json = runCatching { fetchJson(url) }.getOrNull() ?: continue
+            val json = runCatching { fetchJsonResilient(url, timeoutSec = ADDON_TIMEOUT_SEC) }.getOrNull() ?: continue
             val parsed = StremioParser.parseMetaResponse(
                 jsonText = json,
                 subjectId = subjectId,
@@ -459,16 +557,21 @@ class StremioAddonManager(
 
     /**
      * Queries all enabled stream and subtitle addons matching `(type, videoId)` in parallel
-     * with a per-addon 12 s timeout. Preserves addon order and each addon's own stream order.
+     * (including catalog-bearing stream addons via [StremioManifest.supportsStreamFallback] for IMDb `tt` titles).
      */
     fun fetchStreamsAndSubtitles(
         type: String,
         videoId: String,
         showTorrents: Boolean,
-        canOpenExternal: (String) -> Boolean
+        canOpenExternal: (String) -> Boolean,
+        season: Int = 0,
+        episode: Int = 0
     ): StremioStreamAggregation {
         val enabled = listAddons().filter { it.enabled }
-        val streamAddons = enabled.filter { it.manifest.supportsResource("stream", type, videoId) }
+        val streamAddons = enabled.filter {
+            it.manifest.supportsResource("stream", type, videoId) ||
+                it.manifest.supportsStreamFallback(type, videoId)
+        }
         val subAddons = enabled.filter { it.manifest.supportsResource("subtitles", type, videoId) }
 
         if (streamAddons.isEmpty() && subAddons.isEmpty()) {
@@ -478,13 +581,20 @@ class StremioAddonManager(
         val streamFutures: List<Pair<InstalledStremioAddon, Future<ParsedStreamsResult>>> = streamAddons.map { addon ->
             addon to queryExecutor.submit(Callable {
                 val url = StremioParser.buildStreamUrl(addon.baseUrl, type, videoId)
-                val json = fetchJson(url, timeoutSec = ADDON_TIMEOUT_SEC)
+                val json = fetchJsonResilient(
+                    url = url,
+                    timeoutSec = STREAM_TIMEOUT_SEC,
+                    retries = 1,
+                    allowBadRequestJson = true
+                )
                 StremioParser.parseStreamsResponse(
                     jsonText = json,
                     addonName = addon.manifest.name,
                     showTorrents = showTorrents,
                     canOpenExternal = canOpenExternal,
-                    maxPerAddon = MAX_STREAMS_PER_ADDON
+                    maxPerAddon = MAX_STREAMS_PER_ADDON,
+                    season = season,
+                    episode = episode
                 )
             })
         }
@@ -492,22 +602,34 @@ class StremioAddonManager(
         val subFutures: List<Future<List<ProviderSubtitle>>> = subAddons.map { addon ->
             queryExecutor.submit(Callable {
                 val url = StremioParser.buildSubtitlesUrl(addon.baseUrl, type, videoId)
-                val json = fetchJson(url, timeoutSec = ADDON_TIMEOUT_SEC)
+                val json = fetchJsonResilient(url, timeoutSec = ADDON_TIMEOUT_SEC)
                 StremioParser.parseSubtitlesResponse(json, addon.manifest.name)
             })
         }
 
         val allStreams = mutableListOf<ProviderStream>()
+        val seenStreamKeys = HashSet<String>()
         val allSubtitles = mutableListOf<ProviderSubtitle>()
         var hiddenTorrents = 0
 
         for ((_, fut) in streamFutures) {
-            val res = runCatching { fut.get(ADDON_TIMEOUT_SEC, TimeUnit.SECONDS) }.getOrNull() ?: continue
+            val res = runCatching { fut.get(STREAM_TIMEOUT_SEC + 2L, TimeUnit.SECONDS) }.getOrNull() ?: continue
             hiddenTorrents += res.hiddenTorrentCount
             allSubtitles.addAll(res.subtitles)
             val remaining = MAX_TOTAL_STREAMS - allStreams.size
-            if (remaining > 0) {
-                allStreams.addAll(res.streams.take(remaining))
+            if (remaining <= 0) continue
+            var addedForAddon = 0
+            for (stream in res.streams) {
+                if (addedForAddon >= remaining) break
+                val dedupKey = if (stream.isTorrent) {
+                    "t:${stream.url.substringBefore('&').lowercase(Locale.US)}:${stream.fileIdx ?: -1}"
+                } else {
+                    stream.url
+                }
+                if (seenStreamKeys.add(dedupKey)) {
+                    allStreams.add(stream)
+                    addedForAddon++
+                }
             }
         }
 
@@ -523,9 +645,51 @@ class StremioAddonManager(
         )
     }
 
+    /**
+     * Checks whether a local TorrServe / torrent HTTP gateway is reachable (e.g. `http://127.0.0.1:8090`).
+     * Cached briefly so repeated playback attempts don't stall.
+     */
+    fun isTorrentServerReachable(serverBaseUrl: String = DEFAULT_TORRENT_SERVER_URL): Boolean {
+        val base = serverBaseUrl.trim().trimEnd('/')
+        if (base.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        cachedTorrentProbe?.let { (cachedBase, entry) ->
+            if (cachedBase == base && entry.expiresAtMs > now) {
+                return entry.value
+            }
+        }
+        val reachable = runCatching {
+            val req = Request.Builder()
+                .url("$base/echo")
+                .get()
+                .build()
+            torrentProbeClient.newCall(req).execute().use { resp ->
+                resp.isSuccessful
+            }
+        }.getOrDefault(false)
+        cachedTorrentProbe = base to CacheEntry(reachable, now + TORRENT_PROBE_TTL_MS)
+        return reachable
+    }
+
+    /**
+     * If a local TorrServe / torrent HTTP gateway is running, converts [magnet] into a direct HTTP
+     * stream URL so Media3 / mpv / VLC / MX Player can stream it directly with subtitles and resume.
+     * Returns null if no torrent gateway is reachable.
+     */
+    fun resolveTorrentStreamUrl(
+        magnet: String,
+        fileIdx: Int?,
+        configuredServerUrl: String? = null
+    ): String? {
+        val base = configuredServerUrl?.trim()?.ifEmpty { null } ?: DEFAULT_TORRENT_SERVER_URL
+        if (!isTorrentServerReachable(base)) return null
+        return StremioParser.torrentGatewayUrl(base, magnet, fileIdx)
+    }
+
     fun clearCaches() = synchronized(lock) {
         catalogCache.clear()
         metaCache.clear()
+        cachedTorrentProbe = null
     }
 
     fun shutdown() {

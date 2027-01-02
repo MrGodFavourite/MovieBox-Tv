@@ -510,17 +510,22 @@ object KotlinBackend {
             else -> null
         }
 
-        val isTorrent = resolved.isTorrent || resolved.url.startsWith("magnet:", true)
+        val rawIsTorrent = resolved.isTorrent || resolved.url.startsWith("magnet:", true)
+        val torrServeUrl = if (rawIsTorrent) {
+            stremio.resolveTorrentStreamUrl(resolved.url, resolved.fileIdx)
+        } else null
+        val isTorrent = rawIsTorrent && torrServeUrl == null
+        val effectiveUrl = torrServeUrl ?: resolved.url
         val isExternal = resolved.isExternal
-        val playsDirect = cur.provider.key == "mxplayer" || isTorrent || isExternal
-        val hiddenType = resolved.streamType?.takeIf { !resolved.url.contains(".$it", true) }
+        val playsDirect = cur.provider.key == "mxplayer" || isTorrent || isExternal || torrServeUrl != null
+        val hiddenType = resolved.streamType?.takeIf { !effectiveUrl.contains(".$it", true) }
         val needsProxy = !playsDirect && (resolved.headers.isNotEmpty() || hiddenType != null)
         val (finalUrl, finalHeaders) = if (needsProxy) {
-            val proxied = proxy.start(resolved.url, resolved.headers, resolved.streamType ?: if (resolved.source.equals("HLS", true)) "m3u8" else null)
-            if (proxied != null) proxied to emptyList() else resolved.url to resolved.headers
+            val proxied = proxy.start(effectiveUrl, resolved.headers, resolved.streamType ?: if (resolved.source.equals("HLS", true)) "m3u8" else null)
+            if (proxied != null) proxied to emptyList() else effectiveUrl to resolved.headers
         } else {
             proxy.stop()
-            resolved.url to resolved.headers
+            effectiveUrl to resolved.headers
         }
 
         val historyItem = store.loadHistory().firstOrNull {

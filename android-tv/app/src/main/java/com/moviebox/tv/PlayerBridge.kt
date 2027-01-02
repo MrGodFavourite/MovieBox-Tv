@@ -77,6 +77,8 @@ class PlayerBridge(
 
     private fun openTorrent(playback: NativePlaybackResponse) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(playback.url)).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("title", playback.title.ifBlank { "MovieBox" })
             if (playback.fileIdx != null) {
                 putExtra("fileIdx", playback.fileIdx)
@@ -89,10 +91,10 @@ class PlayerBridge(
         if (apps.isEmpty()) {
             palette.showStyledDialog(
                 AlertDialog.Builder(activity)
-                    .setTitle("Torrent player required")
+                    .setTitle("Torrent engine or player required")
                     .setMessage(
-                        "No torrent-capable player app is installed on this TV. " +
-                            "Install a magnet/torrent player app, or turn off Show Torrent Streams in Settings > Sources & Addons."
+                        "No local TorrServe server (127.0.0.1:8090) or magnet player app was detected on this TV. " +
+                            "Install TorrServe to stream torrents directly in Built-in Player / mpv / VLC, or install a magnet player app."
                     )
                     .setPositiveButton("OK", null)
             )

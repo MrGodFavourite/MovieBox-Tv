@@ -8,7 +8,9 @@ import com.moviebox.tv.backend.ProviderStream
 import com.moviebox.tv.backend.ProviderSubtitle
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -37,6 +39,8 @@ data class StremioCatalog(
     fun requiresExtra(extraName: String): Boolean =
         extra.any { it.name.equals(extraName, ignoreCase = true) && it.isRequired }
 
+    fun isDedicatedSearch(): Boolean = requiresExtra("search")
+
     fun defaultGenreOption(): String? =
         extra.firstOrNull { it.name.equals("genre", ignoreCase = true) }
             ?.options
@@ -59,16 +63,14 @@ data class StremioCatalog(
 
     /**
      * A catalog is searchable if it declares the `search` extra and has no other required extra
-     * that cannot be supplied.
+     * that blocks searching (in Stremio, `genre` is omitted when `search` is supplied).
      */
     fun isSearchable(): Boolean {
         if (!supportsExtra("search")) return false
         for (ex in extra) {
             if (!ex.isRequired) continue
             if (ex.name.equals("search", ignoreCase = true)) continue
-            if (ex.name.equals("genre", ignoreCase = true) && ex.options.any { it.isNotBlank() }) {
-                continue
-            }
+            if (ex.name.equals("genre", ignoreCase = true)) continue
             return false
         }
         return true
@@ -105,7 +107,7 @@ data class StremioManifest(
         if (matching.isEmpty()) return false
         for (res in matching) {
             val effectiveTypes = res.types ?: types
-            if (effectiveTypes.isNotEmpty() && effectiveTypes.none { it.equals(targetType, ignoreCase = true) }) {
+            if (effectiveTypes.isNotEmpty() && effectiveTypes.none { StremioParser.typesMatch(it, targetType) }) {
                 continue
             }
             val effectivePrefixes = res.idPrefixes ?: idPrefixes
@@ -119,14 +121,59 @@ data class StremioManifest(
         return false
     }
 
+    /**
+     * Permissive stream-query check for IMDb (`tt...`) titles (such as Cinemeta results):
+     * addons that ship their own catalog often declare custom top-level `idPrefixes` even though
+     * their `/stream/{type}/{tt...}.json` endpoint still resolves IMDb titles.
+     */
+    fun supportsStreamFallback(type: String, id: String): Boolean {
+        if (!id.startsWith("tt", ignoreCase = true)) return false
+        val targetType = type.trim().lowercase(Locale.US)
+        val matching = resources.filter { it.name.equals("stream", ignoreCase = true) }
+        if (matching.isEmpty()) return false
+        for (res in matching) {
+            val effectiveTypes = res.types ?: types
+            if (effectiveTypes.isEmpty() || effectiveTypes.any { StremioParser.typesMatch(it, targetType) }) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun browsableCatalogs(): List<StremioCatalog> =
-        catalogs.filter { it.type.lowercase(Locale.US) in StremioParser.SUPPORTED_TYPES && it.isBrowsable() }
+        catalogs.filter { it.type.isNotBlank() && it.isBrowsable() }
 
     fun searchableCatalogs(): List<StremioCatalog> =
-        catalogs.filter { it.type.lowercase(Locale.US) in StremioParser.SUPPORTED_TYPES && it.isSearchable() }
+        catalogs.filter { it.type.isNotBlank() && it.isSearchable() }
+
+    /**
+     * Fallback search catalogs for addons that omit `extra: [{"name":"search"}]` in their manifest
+     * yet still accept `/catalog/{type}/{id}/search={query}.json`.
+     * Picks `top` (or the first catalog) per distinct type.
+     */
+    fun fallbackSearchCatalogs(): List<StremioCatalog> {
+        val eligible = catalogs.filter { cat ->
+            cat.type.isNotBlank() && cat.extra.none { ex ->
+                ex.isRequired &&
+                    !ex.name.equals("search", ignoreCase = true) &&
+                    !ex.name.equals("genre", ignoreCase = true)
+            }
+        }
+        if (eligible.isEmpty()) return emptyList()
+        val byType = LinkedHashMap<String, MutableList<StremioCatalog>>()
+        for (cat in eligible) {
+            byType.getOrPut(cat.type.lowercase(Locale.US)) { mutableListOf() }.add(cat)
+        }
+        val out = mutableListOf<StremioCatalog>()
+        for (group in byType.values) {
+            val preferred = group.firstOrNull { it.id.equals("top", ignoreCase = true) } ?: group.first()
+            out.add(preferred)
+        }
+        return out
+    }
 
     fun hasCatalogSource(): Boolean =
-        browsableCatalogs().isNotEmpty() || searchableCatalogs().isNotEmpty()
+        browsableCatalogs().isNotEmpty() || searchableCatalogs().isNotEmpty() || catalogs.any { it.type.isNotBlank() }
 
     fun resourceLabels(): List<String> = resources
         .map { it.name.trim().lowercase(Locale.US) }
@@ -177,12 +224,14 @@ data class ParsedStreamsResult(
 object StremioUrl {
     /**
      * Normalizes a user-provided Stremio addon URL:
-     * - accepts `https://`, `http://` (for LAN addons), and `stremio://` (converted to `https://`)
+     * - trims surrounding whitespace, quotes, and angle brackets
+     * - accepts `https://`, `http://` (for LAN addons), `stremio://` (converted to `https://`),
+     *   and bare domain URLs (defaulting to `https://`)
+     * - strips trailing `/configure` before appending `/manifest.json`
      * - preserves configured path segments verbatim, including percent-encoded characters
-     * - appends `/manifest.json` if not already present
      */
     fun normalizeManifestUrl(raw: String): String? {
-        val trimmed = raw.trim()
+        val trimmed = raw.trim().trim('"', '\'', '<', '>').trim()
         if (trimmed.isEmpty()) return null
         if (trimmed.any { it.isWhitespace() || it.code < 32 || it.code == 127 }) return null
 
@@ -193,6 +242,8 @@ object StremioUrl {
                 "https://" + trimmed.substring("https://".length)
             trimmed.startsWith("http://", ignoreCase = true) ->
                 "http://" + trimmed.substring("http://".length)
+            !trimmed.contains("://") && trimmed.substringBefore('/').contains('.') ->
+                "https://$trimmed"
             else -> return null
         }
 
@@ -211,8 +262,14 @@ object StremioUrl {
 
         val schemePrefix = "$scheme://"
         val pathStart = basePart.indexOf('/', schemePrefix.length)
-        val rawPath = if (pathStart >= 0) basePart.substring(pathStart) else ""
+        var rawPath = if (pathStart >= 0) basePart.substring(pathStart) else ""
         val origin = if (pathStart >= 0) basePart.substring(0, pathStart) else basePart
+
+        // Strip trailing /configure or /configure/ (users frequently paste Stremio configure links).
+        val pathTrimmedSlash = rawPath.trimEnd('/')
+        if (pathTrimmedSlash.endsWith("/configure", ignoreCase = true)) {
+            rawPath = pathTrimmedSlash.substring(0, pathTrimmedSlash.length - "/configure".length)
+        }
 
         val normalizedPath = when {
             rawPath.isEmpty() || rawPath == "/" -> "/manifest.json"
@@ -331,14 +388,51 @@ object StremioSubjectId {
 object StremioParser {
     val SUPPORTED_TYPES: Set<String> = setOf("movie", "series", "anime", "channel", "tv")
 
+    /** Public trackers appended to magnets (ported from Moviebox-Desktop torrent.rs). */
+    val DEFAULT_TRACKERS: List<String> = listOf(
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://tracker.bittor.pw:1337/announce",
+        "udp://public.popcorn-tracker.org:6969/announce",
+        "udp://tracker.dler.org:6969/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "udp://open.demonii.com:1337/announce",
+        "udp://tracker.openbittorrent.com:6969/announce",
+        "udp://tracker.moeking.me:6969/announce",
+        "udp://explodie.org:6969/announce",
+        "udp://tracker1.bt.moack.co.kr:80/announce",
+        "http://tracker.opentrackr.org:1337/announce",
+        "wss://tracker.openwebtorrent.com"
+    )
+
+    private const val MAX_MAGNET_TRACKERS = 30
+
     private val INFO_HASH_HEX = Regex("""^[0-9a-fA-F]{40}$""")
     private val INFO_HASH_BASE32 = Regex("""^[A-Za-z2-7]{32}$""")
     private val SEEDERS_EMOJI_RE = Regex("""(?:👤|🌱)\s*(\d+)""")
     private val SEEDERS_TEXT_RE = Regex("""(?i)(?:\bseed(?:er)?s?\b\s*[:=]?\s*(\d+)|(\d+)\s*\bseed(?:er)?s?\b|\bS\s*:\s*(\d+))""")
+    private val SEASON_EP_SXXEXX = Regex("""(?i)(?:^|[^a-z0-9])s(\d{1,2})[\s._-]*e(\d{1,3})(?:$|[^a-z0-9])""")
+    private val SEASON_EP_NXM = Regex("""(?i)(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?:$|[^a-z0-9])""")
+    private val MULTI_EP_PACK_RE = Regex("""(?i)(?:s\d{1,2}e\d{1,3}\s*[-–~]\s*e?\d{1,3}|complete|season\s*pack|\bs\d{1,2}\s*[-–]\s*s?\d{1,2}\b)""")
+
+    fun isSeriesType(type: String): Boolean = when (type.trim().lowercase(Locale.US)) {
+        "series", "anime", "tv", "show", "shows", "drama" -> true
+        else -> false
+    }
+
+    fun typesMatch(declaredType: String, targetType: String): Boolean {
+        val d = declaredType.trim().lowercase(Locale.US)
+        val t = targetType.trim().lowercase(Locale.US)
+        if (d == t) return true
+        val movieGroup = setOf("movie", "movies", "film", "films")
+        val seriesGroup = setOf("series", "show", "shows", "tv")
+        return (d in movieGroup && t in movieGroup) || (d in seriesGroup && t in seriesGroup)
+    }
 
     fun displayTypeLabel(type: String): String = when (type.trim().lowercase(Locale.US)) {
-        "movie" -> "Movies"
-        "series" -> "Series"
+        "movie", "movies" -> "Movies"
+        "series", "show", "shows" -> "Series"
         "anime" -> "Anime"
         "channel" -> "Channels"
         "tv" -> "TV"
@@ -353,6 +447,25 @@ object StremioParser {
             is Number -> v.toString()
             else -> null
         }
+    }
+
+    private fun JSONObject.optFlexibleLong(key: String): Long {
+        if (!has(key) || isNull(key)) return 0L
+        return when (val v = opt(key)) {
+            is Number -> v.toLong().coerceAtLeast(0L)
+            is String -> v.trim().toDoubleOrNull()?.toLong()?.coerceAtLeast(0L) ?: 0L
+            else -> 0L
+        }
+    }
+
+    private fun JSONObject.optFlexibleNonNegInt(key: String): Int? {
+        if (!has(key) || isNull(key)) return null
+        val parsed = when (val v = opt(key)) {
+            is Number -> v.toInt()
+            is String -> v.trim().toIntOrNull()
+            else -> null
+        }
+        return parsed?.takeIf { it >= 0 }
     }
 
     private fun JSONObject.optStringList(key: String): List<String> {
@@ -553,21 +666,23 @@ object StremioParser {
         catalog: StremioCatalog,
         search: String? = null,
         skip: Int = 0,
-        genre: String? = null
+        genre: String? = null,
+        allowFallbackSearch: Boolean = false
     ): String? {
         val cleanBase = baseUrl.trimEnd('/')
         val extras = mutableListOf<Pair<String, String>>()
+        val isSearchQuery = !search.isNullOrBlank()
 
-        if (!search.isNullOrBlank()) {
-            if (!catalog.supportsExtra("search")) return null
-            extras.add("search" to search.trim())
+        if (isSearchQuery) {
+            if (!catalog.supportsExtra("search") && !allowFallbackSearch) return null
+            extras.add("search" to search!!.trim())
         }
 
         if (!genre.isNullOrBlank()) {
             if (catalog.supportsExtra("genre")) {
                 extras.add("genre" to genre.trim())
             }
-        } else if (search.isNullOrBlank() && catalog.requiresExtra("genre")) {
+        } else if (!isSearchQuery && catalog.requiresExtra("genre")) {
             val defaultGenre = catalog.defaultGenreOption() ?: return null
             extras.add("genre" to defaultGenre)
         }
@@ -577,12 +692,14 @@ object StremioParser {
             extras.add("skip" to skip.toString())
         }
 
-        // Verify every required extra is supplied; skip catalogs requiring unknown extras.
+        // Verify every required extra is supplied; during search, required `genre` does not block `search`.
         val suppliedKeys = extras.mapTo(HashSet()) { it.first.lowercase(Locale.US) }
         for (ex in catalog.extra) {
-            if (ex.isRequired && ex.name.lowercase(Locale.US) !in suppliedKeys) {
-                return null
-            }
+            if (!ex.isRequired) continue
+            val key = ex.name.lowercase(Locale.US)
+            if (key in suppliedKeys) continue
+            if (isSearchQuery && key == "genre") continue
+            return null
         }
 
         val typeSeg = StremioUrl.encodePathSegment(catalog.type)
@@ -606,33 +723,68 @@ object StremioParser {
     fun buildSubtitlesUrl(baseUrl: String, type: String, videoId: String): String =
         "${baseUrl.trimEnd('/')}/subtitles/${StremioUrl.encodePathSegment(type)}/${StremioUrl.encodePathSegment(videoId)}.json"
 
+    /**
+     * Toggles `%3A` <-> `:` in the path portion of a Stremio resource URL.
+     * Some addons expect raw colons (e.g. `tt1234567:1:2.json`) while others expect `%3A`.
+     */
+    fun buildAlternateColonUrl(url: String): String? {
+        val schemeIdx = url.indexOf("://")
+        if (schemeIdx <= 0) return null
+        val pathStart = url.indexOf('/', schemeIdx + 3)
+        if (pathStart < 0) return null
+        val origin = url.substring(0, pathStart)
+        val path = url.substring(pathStart)
+        val replaced = when {
+            path.contains("%3A", ignoreCase = true) ->
+                path.replace("%3A", ":", ignoreCase = true)
+            path.contains(':') ->
+                path.replace(":", "%3A")
+            else -> return null
+        }
+        val alt = origin + replaced
+        return if (alt == url) null else alt
+    }
+
     fun parseCatalogResponse(
         jsonText: String,
         providerLabel: String,
         defaultType: String
     ): List<ProviderCatalogItem> {
-        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return emptyList()
-        val metas = root.optJSONArray("metas") ?: return emptyList()
+        val trimmed = jsonText.trim()
+        val metas: JSONArray = when {
+            trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrNull()
+            else -> {
+                val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return emptyList()
+                root.optJSONArray("metas")
+                    ?: root.optJSONArray("items")
+                    ?: root.optJSONArray("results")
+            }
+        } ?: return emptyList()
+
         val out = ArrayList<ProviderCatalogItem>(metas.length().coerceAtMost(100))
         val seen = HashSet<String>()
         for (i in 0 until metas.length()) {
             if (out.size >= 100) break
             val m = metas.optJSONObject(i) ?: continue
             val metaId = m.optNonEmptyString("id") ?: continue
-            val itemType = (m.optNonEmptyString("type") ?: defaultType).lowercase(Locale.US)
-            if (itemType !in SUPPORTED_TYPES) continue
-            val title = m.optNonEmptyString("name") ?: continue
+            val itemType = (m.optNonEmptyString("type") ?: defaultType).trim().lowercase(Locale.US)
+            if (itemType.isEmpty()) continue
+            val title = m.optNonEmptyString("name") ?: m.optNonEmptyString("title") ?: continue
             val subjectId = StremioSubjectId.encode(itemType, metaId)
             if (!seen.add(subjectId)) continue
 
-            val releaseInfo = m.optNonEmptyString("releaseInfo") ?: m.optNonEmptyString("year")
+            val releaseInfo = m.optNonEmptyString("releaseInfo")
+                ?: m.optNonEmptyString("year")
+                ?: m.optNonEmptyString("released")
             val year = MetadataParser.extractYear(releaseInfo)
             val poster = MetadataParser.upgradePosterUrl(
-                m.optNonEmptyString("poster") ?: m.optNonEmptyString("background")
+                m.optNonEmptyString("poster")
+                    ?: m.optNonEmptyString("cover")
+                    ?: m.optNonEmptyString("background")
             )
-            val rating = m.optNonEmptyString("imdbRating")
+            val rating = (m.optNonEmptyString("imdbRating") ?: m.optNonEmptyString("rating"))
                 ?.takeIf { it.toDoubleOrNull()?.let { d -> d > 0.0 } == true }
-            val isSeries = itemType == "series" || itemType == "anime"
+            val isSeries = isSeriesType(itemType)
 
             out.add(
                 ProviderCatalogItem(
@@ -657,24 +809,32 @@ object StremioParser {
         fallbackMetaId: String
     ): StremioMeta? {
         val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
-        val meta = root.optJSONObject("meta") ?: return null
+        val meta = root.optJSONObject("meta")
+            ?: root.takeIf { it.has("id") || it.has("name") || it.has("title") }
+            ?: return null
         val metaId = meta.optNonEmptyString("id") ?: fallbackMetaId
-        val type = (meta.optNonEmptyString("type") ?: fallbackType).lowercase(Locale.US)
-        val title = meta.optNonEmptyString("name") ?: metaId
-        val releaseInfo = meta.optNonEmptyString("releaseInfo") ?: meta.optNonEmptyString("year")
+        val type = (meta.optNonEmptyString("type") ?: fallbackType).trim().lowercase(Locale.US)
+        val title = meta.optNonEmptyString("name") ?: meta.optNonEmptyString("title") ?: metaId
+        val releaseInfo = meta.optNonEmptyString("releaseInfo")
+            ?: meta.optNonEmptyString("year")
+            ?: meta.optNonEmptyString("released")
         val year = MetadataParser.extractYear(releaseInfo).ifBlank { null }
         val runtime = meta.optNonEmptyString("runtime")
-        val rating = meta.optNonEmptyString("imdbRating")
+        val rating = (meta.optNonEmptyString("imdbRating") ?: meta.optNonEmptyString("rating"))
             ?.takeIf { it.toDoubleOrNull()?.let { d -> d > 0.0 } == true }
         val genres = meta.optStringList("genres").ifEmpty { meta.optStringList("genre") }
         val description = meta.optNonEmptyString("description")
+            ?: meta.optNonEmptyString("overview")
+            ?: meta.optNonEmptyString("synopsis")
         val image = MetadataParser.upgradePosterUrl(
-            meta.optNonEmptyString("poster") ?: meta.optNonEmptyString("background")
+            meta.optNonEmptyString("poster")
+                ?: meta.optNonEmptyString("cover")
+                ?: meta.optNonEmptyString("background")
         )
         val imdbId = metaId.takeIf { it.startsWith("tt", ignoreCase = true) }
 
         val parsedVideos = parseVideos(meta.optJSONArray("videos"))
-        val isSeries = parsedVideos.isNotEmpty() || type == "series"
+        val isSeries = parsedVideos.isNotEmpty() || isSeriesType(type)
         val videoIds = LinkedHashMap<Pair<Int, Int>, String>()
         val episodesBySeason = LinkedHashMap<Int, MutableList<Int>>()
 
@@ -751,35 +911,163 @@ object StremioParser {
     }
 
     /**
-     * Builds a magnet URI from a Stremio `infoHash` and optional `sources` tracker list.
-     * Supports 40-char hex and 32-char base32 info hashes.
+     * Converts a 40-char hex or 32-char RFC 4648 base32 BTIH info hash to 40-char lowercase hex.
+     */
+    fun btihToHex(raw: String): String? {
+        val clean = raw.trim()
+        if (INFO_HASH_HEX.matches(clean)) return clean.lowercase(Locale.US)
+        if (!INFO_HASH_BASE32.matches(clean)) return null
+        val out = ByteArrayOutputStream(20)
+        var buffer = 0
+        var bitsLeft = 0
+        for (ch in clean.uppercase(Locale.US)) {
+            val v = when (ch) {
+                in 'A'..'Z' -> ch.code - 'A'.code
+                in '2'..'7' -> ch.code - '2'.code + 26
+                else -> return null
+            }
+            buffer = (buffer shl 5) or v
+            bitsLeft += 5
+            if (bitsLeft >= 8) {
+                bitsLeft -= 8
+                out.write((buffer shr bitsLeft) and 0xFF)
+            }
+        }
+        val bytes = out.toByteArray()
+        if (bytes.size != 20) return null
+        val sb = StringBuilder(40)
+        for (b in bytes) {
+            val n = b.toInt() and 0xFF
+            sb.append("0123456789abcdef"[n ushr 4])
+            sb.append("0123456789abcdef"[n and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    private fun extractTrackerUrl(src: String): String? {
+        val trimmed = src.trim()
+        if (trimmed.isEmpty()) return null
+        return when {
+            trimmed.startsWith("tracker:", ignoreCase = true) ->
+                trimmed.substring("tracker:".length).trim().ifEmpty { null }
+            trimmed.startsWith("udp://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("wss://", ignoreCase = true) -> trimmed
+            else -> null
+        }
+    }
+
+    /**
+     * Builds a magnet URI from a Stremio `infoHash` and optional `sources` tracker list,
+     * converting base32 BTIH to lowercase hex and appending default public trackers (up to 30).
      */
     fun buildMagnetUri(
         infoHash: String,
         displayName: String? = null,
         sources: List<String> = emptyList()
     ): String? {
-        val cleanHash = infoHash.trim()
-        if (!INFO_HASH_HEX.matches(cleanHash) && !INFO_HASH_BASE32.matches(cleanHash)) {
-            return null
-        }
+        val hexHash = btihToHex(infoHash) ?: return null
         val sb = StringBuilder("magnet:?xt=urn:btih:")
-        sb.append(cleanHash.lowercase(Locale.US))
+        sb.append(hexHash)
         val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanName != null) {
             sb.append("&dn=").append(StremioUrl.encodeQueryValue(cleanName))
         }
         val seenTrackers = LinkedHashSet<String>()
         for (src in sources) {
-            val trimmed = src.trim()
-            if (trimmed.startsWith("tracker:", ignoreCase = true)) {
-                val trackerUrl = trimmed.substring("tracker:".length).trim()
-                if (trackerUrl.isNotEmpty() && seenTrackers.add(trackerUrl)) {
-                    sb.append("&tr=").append(StremioUrl.encodeQueryValue(trackerUrl))
-                }
+            val trackerUrl = extractTrackerUrl(src) ?: continue
+            if (seenTrackers.size >= MAX_MAGNET_TRACKERS) break
+            if (seenTrackers.add(trackerUrl)) {
+                sb.append("&tr=").append(StremioUrl.encodeQueryValue(trackerUrl))
+            }
+        }
+        for (tr in DEFAULT_TRACKERS) {
+            if (seenTrackers.size >= MAX_MAGNET_TRACKERS) break
+            if (seenTrackers.add(tr)) {
+                sb.append("&tr=").append(StremioUrl.encodeQueryValue(tr))
             }
         }
         return sb.toString()
+    }
+
+    /**
+     * Normalizes an existing `magnet:?` URI (from `stream.url`), normalizing base32/uppercase BTIH
+     * to 40-char lowercase hex and ensuring public trackers are present.
+     */
+    fun normalizeMagnet(
+        rawMagnet: String,
+        displayName: String? = null,
+        sources: List<String> = emptyList()
+    ): String? {
+        val trimmed = rawMagnet.trim()
+        if (!trimmed.startsWith("magnet:?", ignoreCase = true)) return null
+        val query = trimmed.substring("magnet:?".length)
+        var btihHex: String? = null
+        var existingDn: String? = null
+        val trackers = LinkedHashSet<String>()
+
+        for (pair in query.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            val k = if (eq >= 0) pair.substring(0, eq).lowercase(Locale.US) else pair.lowercase(Locale.US)
+            val rawVal = if (eq >= 0) pair.substring(eq + 1) else ""
+            val decoded = runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal).trim()
+            when (k) {
+                "xt" -> {
+                    if (decoded.startsWith("urn:btih:", ignoreCase = true)) {
+                        val hashPart = decoded.substring("urn:btih:".length).trim()
+                        btihToHex(hashPart)?.let { btihHex = it }
+                    }
+                }
+                "dn" -> if (decoded.isNotEmpty() && existingDn == null) existingDn = decoded
+                "tr" -> if (decoded.isNotEmpty() && trackers.size < MAX_MAGNET_TRACKERS) trackers.add(decoded)
+            }
+        }
+
+        val hex = btihHex ?: return trimmed
+        val allSources = buildList {
+            for (tr in trackers) add("tracker:$tr")
+            addAll(sources)
+        }
+        return buildMagnetUri(hex, existingDn ?: displayName, allSources)
+    }
+
+    /**
+     * Builds a TorrServe / local torrent HTTP gateway stream URL (matching Moviebox-Desktop's torrent gateway).
+     * TorrServe uses 1-based `index` (`fileIdx + 1`) and `&play` to begin streaming immediately.
+     */
+    fun torrentGatewayUrl(serverBaseUrl: String, magnet: String, fileIdx: Int?): String {
+        val base = serverBaseUrl.trim().trimEnd('/')
+        val sb = StringBuilder(base)
+        sb.append("/stream?link=").append(StremioUrl.encodeQueryValue(magnet))
+        if (fileIdx != null && fileIdx >= 0) {
+            sb.append("&index=").append(fileIdx + 1)
+        }
+        sb.append("&play")
+        return sb.toString()
+    }
+
+    fun parseSeasonEpisode(text: String): Pair<Int, Int>? {
+        if (text.isBlank()) return null
+        SEASON_EP_SXXEXX.find(text)?.let { m ->
+            val s = m.groupValues[1].toIntOrNull()
+            val e = m.groupValues[2].toIntOrNull()
+            if (s != null && e != null && s >= 0 && e > 0) return s to e
+        }
+        SEASON_EP_NXM.find(text)?.let { m ->
+            val s = m.groupValues[1].toIntOrNull()
+            val e = m.groupValues[2].toIntOrNull()
+            if (s != null && e != null && s >= 0 && e > 0) return s to e
+        }
+        return null
+    }
+
+    private fun isEpisodeMismatch(text: String, expectedSeason: Int, expectedEpisode: Int): Boolean {
+        if (expectedSeason <= 0 || expectedEpisode <= 0 || text.isBlank()) return false
+        if (MULTI_EP_PACK_RE.containsMatchIn(text)) return false
+        val detected = parseSeasonEpisode(text) ?: return false
+        return detected.first != expectedSeason || detected.second != expectedEpisode
     }
 
     fun parseSeeders(text: String): Int {
@@ -807,7 +1095,9 @@ object StremioParser {
         addonName: String,
         showTorrents: Boolean,
         canOpenExternal: (String) -> Boolean = { true },
-        maxPerAddon: Int = 60
+        maxPerAddon: Int = 60,
+        season: Int = 0,
+        episode: Int = 0
     ): ParsedStreamsResult {
         val root = runCatching { JSONObject(jsonText) }.getOrNull()
             ?: return ParsedStreamsResult(emptyList(), emptyList(), 0)
@@ -816,6 +1106,7 @@ object StremioParser {
 
         val streams = mutableListOf<ProviderStream>()
         val subtitles = mutableListOf<ProviderSubtitle>()
+        val seenUrls = HashSet<String>()
         var hiddenTorrents = 0
 
         for (i in 0 until arr.length()) {
@@ -827,7 +1118,14 @@ object StremioParser {
             val rawDesc = obj.optNonEmptyString("description").orEmpty()
             val hints = obj.optJSONObject("behaviorHints")
             val hintFilename = hints?.optNonEmptyString("filename").orEmpty()
-            val hintVideoSize = hints?.optLong("videoSize", 0L)?.coerceAtLeast(0L) ?: 0L
+            val hintVideoSize = hints?.optFlexibleLong("videoSize") ?: 0L
+
+            val epCheckText = hintFilename.ifEmpty {
+                (rawTitle.ifEmpty { rawDesc }).lineSequence().firstOrNull()?.trim().orEmpty()
+            }
+            if (isEpisodeMismatch(epCheckText, season, episode)) {
+                continue
+            }
 
             val combinedMeta = listOf(rawName, rawTitle, rawDesc, hintFilename)
                 .filter { it.isNotEmpty() }
@@ -835,9 +1133,7 @@ object StremioParser {
             val badges = MetadataParser.parseBadges(combinedMeta)
             val sizeBytes = if (hintVideoSize > 0L) hintVideoSize else MetadataParser.parseSizeBytes(combinedMeta)
             val seeders = parseSeeders(combinedMeta)
-            val filename = hintFilename.ifEmpty {
-                (rawTitle.ifEmpty { rawDesc }).lineSequence().firstOrNull()?.trim().orEmpty()
-            }
+            val filename = epCheckText
             val serverLabel = rawName.lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
                 ?: addonName
 
@@ -850,11 +1146,46 @@ object StremioParser {
             val infoHash = obj.optNonEmptyString("infoHash")
             val externalUrl = obj.optNonEmptyString("externalUrl")
             val ytId = obj.optNonEmptyString("ytId")
+            val fileIdx = obj.optFlexibleNonNegInt("fileIdx")
 
             when {
+                !directUrl.isNullOrBlank() && directUrl.startsWith("magnet:", ignoreCase = true) -> {
+                    val sources = obj.optStringList("sources")
+                    val magnet = normalizeMagnet(directUrl, filename.ifBlank { serverLabel }, sources) ?: continue
+                    if (!showTorrents) {
+                        hiddenTorrents++
+                        continue
+                    }
+                    val dedupKey = "torrent:${magnet.substringBefore('&').lowercase(Locale.US)}:${fileIdx ?: -1}"
+                    if (!seenUrls.add(dedupKey)) continue
+                    streams.add(
+                        ProviderStream(
+                            url = magnet,
+                            server = serverLabel,
+                            addon = addonName,
+                            filename = filename,
+                            resolution = badges.resolution,
+                            codec = badges.codec,
+                            source = badges.source ?: "Torrent",
+                            hdr = badges.hdr,
+                            imax = badges.imax,
+                            language = badges.language,
+                            sizeBytes = sizeBytes,
+                            headers = emptyList(),
+                            subtitleUrl = firstSubUrl,
+                            isTorrent = true,
+                            seeders = seeders,
+                            streamType = null,
+                            isExternal = false,
+                            fileIdx = fileIdx
+                        )
+                    )
+                }
+
                 !directUrl.isNullOrBlank() &&
                     (directUrl.startsWith("http://", ignoreCase = true) ||
                         directUrl.startsWith("https://", ignoreCase = true)) -> {
+                    if (!seenUrls.add(directUrl)) continue
                     val headers = parseProxyHeaders(hints)
                     val streamType = detectStreamType(directUrl, combinedMeta)
                     val sourceBadge = badges.source ?: when (streamType) {
@@ -892,9 +1223,8 @@ object StremioParser {
                         hiddenTorrents++
                         continue
                     }
-                    val fileIdx = if (obj.has("fileIdx") && !obj.isNull("fileIdx")) {
-                        obj.optInt("fileIdx", -1).takeIf { it >= 0 }
-                    } else null
+                    val dedupKey = "torrent:${magnet.substringBefore('&').lowercase(Locale.US)}:${fileIdx ?: -1}"
+                    if (!seenUrls.add(dedupKey)) continue
                     streams.add(
                         ProviderStream(
                             url = magnet,
@@ -921,7 +1251,7 @@ object StremioParser {
 
                 !ytId.isNullOrBlank() -> {
                     val ytUrl = "https://www.youtube.com/watch?v=${StremioUrl.encodeQueryValue(ytId)}"
-                    if (!canOpenExternal(ytUrl)) continue
+                    if (!canOpenExternal(ytUrl) || !seenUrls.add(ytUrl)) continue
                     streams.add(
                         ProviderStream(
                             url = ytUrl,
@@ -946,7 +1276,7 @@ object StremioParser {
                 !externalUrl.isNullOrBlank() &&
                     (externalUrl.startsWith("http://", ignoreCase = true) ||
                         externalUrl.startsWith("https://", ignoreCase = true)) -> {
-                    if (!canOpenExternal(externalUrl)) continue
+                    if (!canOpenExternal(externalUrl) || !seenUrls.add(externalUrl)) continue
                     streams.add(
                         ProviderStream(
                             url = externalUrl,
@@ -978,18 +1308,28 @@ object StremioParser {
     }
 
     private fun parseProxyHeaders(hints: JSONObject?): List<Pair<String, String>> {
-        val reqHeaders = hints?.optJSONObject("proxyHeaders")?.optJSONObject("request") ?: return emptyList()
-        val out = mutableListOf<Pair<String, String>>()
-        val keys = reqHeaders.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()?.trim().orEmpty()
-            if (k.isEmpty()) continue
-            val v = reqHeaders.opt(k)?.toString()?.trim().orEmpty()
-            if (v.isNotEmpty() && !k.contains('\r') && !k.contains('\n') && !v.contains('\r') && !v.contains('\n')) {
-                out.add(k to v)
+        if (hints == null) return emptyList()
+        val out = LinkedHashMap<String, String>()
+        fun collectFrom(obj: JSONObject?) {
+            if (obj == null) return
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()?.trim().orEmpty()
+                if (k.isEmpty()) continue
+                val raw = obj.opt(k)
+                if (raw is JSONObject || raw is JSONArray || raw == null) continue
+                val v = raw.toString().trim()
+                if (v.isNotEmpty() && !k.contains('\r') && !k.contains('\n') && !v.contains('\r') && !v.contains('\n')) {
+                    out[k] = v
+                }
             }
         }
-        return out
+        val proxyHeaders = hints.optJSONObject("proxyHeaders")
+        collectFrom(proxyHeaders?.optJSONObject("request"))
+        // Some addons place headers directly under proxyHeaders or behaviorHints.headers.
+        collectFrom(proxyHeaders)
+        collectFrom(hints.optJSONObject("headers"))
+        return out.entries.map { it.key to it.value }
     }
 
     fun parseSubtitlesResponse(jsonText: String, addonName: String): List<ProviderSubtitle> {

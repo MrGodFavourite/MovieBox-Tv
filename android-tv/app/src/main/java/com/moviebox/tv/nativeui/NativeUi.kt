@@ -1022,7 +1022,7 @@ class NativeUi(
             1 -> listOf(
                 SettingRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active", pick, "Turn built-in streaming providers on or off"),
                 SettingRow("Stremio Addons", "${cfg.stremioAddons.count { it.enabled }} Active • ${cfg.stremioAddons.size} Installed", pick, "Install, enable, refresh, or remove Stremio addons"),
-                SettingRow("Show Torrent Streams", "", SettingKind.TOGGLE, "Show magnet/torrent streams from Stremio addons (requires an external torrent player)", on = cfg.showTorrentStreams),
+                SettingRow("Show Torrent Streams", "", SettingKind.TOGGLE, "Show magnet/torrent streams from Stremio addons (plays via TorrServe or external torrent app)", on = cfg.showTorrentStreams),
                 SettingRow("Live TV", "Open", pick, "Go to Live TV"),
                 SettingRow("Run Self-Test", "Run", pick, "Check that MovieBox playback is working")
             )

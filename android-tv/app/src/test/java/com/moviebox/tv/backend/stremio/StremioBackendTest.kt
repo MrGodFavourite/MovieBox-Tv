@@ -1,6 +1,7 @@
 package com.moviebox.tv.backend.stremio
 
 import com.moviebox.tv.backend.JsonStore
+import com.moviebox.tv.backend.ProviderCatalogItem
 import com.moviebox.tv.backend.ProviderSubtitle
 import com.moviebox.tv.backend.StorageMigration
 import com.moviebox.tv.backend.StoredFavoriteItem
@@ -29,6 +30,14 @@ class StremioBackendTest {
         assertEquals(
             "https://addon.example.com/secret-token-123/manifest.json",
             StremioUrl.normalizeManifestUrl("https://addon.example.com/secret-token-123/")
+        )
+        assertEquals(
+            "https://addon.example.com/secret-token-123/manifest.json",
+            StremioUrl.normalizeManifestUrl("https://addon.example.com/secret-token-123/configure")
+        )
+        assertEquals(
+            "https://v3-cinemeta.strem.io/manifest.json",
+            StremioUrl.normalizeManifestUrl("v3-cinemeta.strem.io")
         )
         assertEquals(
             "http://192.168.1.50:7000/manifest.json",
@@ -136,6 +145,82 @@ class StremioBackendTest {
     }
 
     @Test
+    fun customCatalogAddonSupportsImdbStreamFallbackAndCustomTypes() {
+        val manifestJson = """
+            {
+              "id": "org.example.customcat",
+              "name": "Custom Catalog Addon",
+              "version": "2.0.0",
+              "types": ["movie", "series", "bollywood"],
+              "idPrefixes": ["custom_"],
+              "resources": ["catalog", "meta", "stream"],
+              "catalogs": [
+                {
+                  "type": "bollywood",
+                  "id": "top",
+                  "name": "Bollywood Hits"
+                },
+                {
+                  "type": "movie",
+                  "id": "genre_search",
+                  "name": "Movies",
+                  "extra": [
+                    { "name": "genre", "isRequired": true, "options": ["Action", "Drama"] },
+                    { "name": "search" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val m = StremioParser.parseManifest(manifestJson)
+        // Strict supportsResource checks custom_ prefix, while IMDb fallback allows querying Cinemeta tt titles
+        assertFalse(m.supportsResource("stream", "movie", "tt0133093"))
+        assertTrue(m.supportsStreamFallback("movie", "tt0133093"))
+        assertTrue(m.supportsStreamFallback("series", "tt0903747:1:1"))
+        assertFalse(m.supportsStreamFallback("movie", "tmdb:550"))
+
+        // Custom catalog type "bollywood" is no longer dropped
+        assertEquals(listOf("top", "genre_search"), m.browsableCatalogs().map { it.id })
+
+        // Catalog with required genre + optional search must build a valid search URL
+        val genreSearchCat = m.catalogs.first { it.id == "genre_search" }
+        assertTrue(genreSearchCat.isSearchable())
+        assertEquals(
+            "https://addon.example.com/catalog/movie/genre_search/search=Dune.json",
+            StremioParser.buildCatalogUrl("https://addon.example.com", genreSearchCat, search = "Dune")
+        )
+
+        // Fallback search catalogs work when manifest omits search extra
+        val noSearchManifest = StremioParser.parseManifest(
+            """
+            {
+              "id": "org.example.nosearch",
+              "name": "No Search Extra",
+              "types": ["movie", "series"],
+              "resources": ["catalog", "stream"],
+              "catalogs": [
+                { "type": "movie", "id": "top", "name": "Top Movies" },
+                { "type": "series", "id": "popular", "name": "Popular Series" }
+              ]
+            }
+            """.trimIndent()
+        )
+        assertTrue(noSearchManifest.searchableCatalogs().isEmpty())
+        val fallbackCats = noSearchManifest.fallbackSearchCatalogs()
+        assertEquals(listOf("top", "popular"), fallbackCats.map { it.id })
+        assertEquals(
+            "https://addon.example.com/catalog/movie/top/search=Matrix.json",
+            StremioParser.buildCatalogUrl(
+                "https://addon.example.com",
+                fallbackCats.first(),
+                search = "Matrix",
+                allowFallbackSearch = true
+            )
+        )
+    }
+
+    @Test
     fun buildsCatalogMetaStreamAndSubtitleUrls() {
         val base = "https://addon.example.com/cfg"
         val popular = StremioCatalog(
@@ -180,19 +265,55 @@ class StremioBackendTest {
         )
         assertNull(StremioParser.buildCatalogUrl(base, unknownRequired))
 
-        // Percent-encoding for colons in video/meta IDs
+        // Percent-encoding for colons in video/meta IDs and colon fallback URL
         assertEquals(
             "https://addon.example.com/cfg/meta/anime/kitsu%3A12345.json",
             StremioParser.buildMetaUrl(base, "anime", "kitsu:12345")
         )
+        val streamUrl = StremioParser.buildStreamUrl(base, "series", "tt0903747:1:2")
         assertEquals(
             "https://addon.example.com/cfg/stream/series/tt0903747%3A1%3A2.json",
-            StremioParser.buildStreamUrl(base, "series", "tt0903747:1:2")
+            streamUrl
+        )
+        assertEquals(
+            "https://addon.example.com/cfg/stream/series/tt0903747:1:2.json",
+            StremioParser.buildAlternateColonUrl(streamUrl)
         )
         assertEquals(
             "https://addon.example.com/cfg/subtitles/movie/tt0133093.json",
             StremioParser.buildSubtitlesUrl(base, "movie", "tt0133093")
         )
+    }
+
+    @Test
+    fun interleavesMoviesAndSeriesForCinemetaHomeAndSearch() {
+        val movies = listOf(
+            ProviderCatalogItem("stremio:movie:tt1", "Cinemeta", "Movie 1", "2024", false),
+            ProviderCatalogItem("stremio:movie:tt2", "Cinemeta", "Movie 2", "2024", false)
+        )
+        val series = listOf(
+            ProviderCatalogItem("stremio:series:tt3", "Cinemeta", "Series 1", "2024", true),
+            ProviderCatalogItem("stremio:series:tt4", "Cinemeta", "Series 2", "2024", true)
+        )
+        val interleaved = StremioProvider.interleaveCatalogLists(listOf(movies, series))
+        assertEquals(
+            listOf("Movie 1", "Series 1", "Movie 2", "Series 2"),
+            interleaved.map { it.title }
+        )
+
+        val tmp = Files.createTempDirectory("stremio_presets_test").toFile()
+        try {
+            val mgr = StremioAddonManager(tmp)
+            val providers = mgr.activeCatalogProviders({ true }, { true })
+            assertEquals(1, providers.size)
+            val presets = providers.first().browsePresets()
+            assertTrue(presets.first().startsWith("All ("))
+            assertTrue(presets.first().contains("Movies"))
+            assertTrue(presets.first().contains("Series"))
+            mgr.shutdown()
+        } finally {
+            tmp.deleteRecursively()
+        }
     }
 
     @Test
@@ -283,7 +404,7 @@ class StremioBackendTest {
             }
         """.trimIndent()
 
-        // 1. Default: torrents OFF, no external app available
+        // 1. Torrents OFF, no external app available
         val resDefault = StremioParser.parseStreamsResponse(
             jsonText = streamsJson,
             addonName = "TestAddon",
@@ -343,6 +464,52 @@ class StremioBackendTest {
             listOf("https://subs.example.com/en.vtt", "https://subs.example.com/hi.srt"),
             merged.map(ProviderSubtitle::url)
         )
+    }
+
+    @Test
+    fun handlesMagnetUrlsBase32HashesDefaultTrackersAndTorrServeGateway() {
+        // Base32 BTIH (32 chars of 'A' decodes to 20 zero bytes = 40 '0' hex chars)
+        assertEquals(
+            "0000000000000000000000000000000000000000",
+            StremioParser.btihToHex("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        )
+
+        val magnetStreamsJson = """
+            {
+              "streams": [
+                {
+                  "name": "MagnetAddon",
+                  "title": "Show.S01E02.1080p.WEB-DL\n🌱 85",
+                  "url": "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Show.S01E02",
+                  "fileIdx": 1
+                },
+                {
+                  "name": "WrongEpisode",
+                  "title": "Show.S01E05.1080p.WEB-DL",
+                  "infoHash": "0123456789abcdef0123456789abcdef01234567"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = StremioParser.parseStreamsResponse(
+            jsonText = magnetStreamsJson,
+            addonName = "MagnetAddon",
+            showTorrents = true,
+            season = 1,
+            episode = 2
+        )
+        assertEquals(1, parsed.streams.size)
+        val s = parsed.streams.first()
+        assertTrue(s.isTorrent)
+        assertEquals(85, s.seeders)
+        assertEquals(1, s.fileIdx)
+        assertTrue(s.url.startsWith("magnet:?xt=urn:btih:0000000000000000000000000000000000000000"))
+        assertTrue(s.url.contains("tracker.opentrackr.org"))
+
+        val gateway = StremioParser.torrentGatewayUrl("http://127.0.0.1:8090/", s.url, s.fileIdx)
+        assertTrue(gateway.startsWith("http://127.0.0.1:8090/stream?link=magnet"))
+        assertTrue(gateway.contains("&index=2&play"))
     }
 
     @Test

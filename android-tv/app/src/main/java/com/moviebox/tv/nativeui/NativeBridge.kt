@@ -86,7 +86,7 @@ data class NativeSettingsResponse(
     val ok: Boolean,
     val autoUpdate: Boolean = true,
     val movieboxExtendedCompat: Boolean = false,
-    val showTorrentStreams: Boolean = false,
+    val showTorrentStreams: Boolean = true,
     val theme: String = "OLED",
     val downloadDir: String = "",
     val sources: List<NativeSourceEntry> = emptyList(),

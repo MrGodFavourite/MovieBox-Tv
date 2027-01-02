@@ -699,7 +699,7 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
     val cursor = ui.details
     val t = AppTheme.current
     Box(Modifier.fillMaxWidth().height(480.dp).background(Brush.verticalGradient(listOf(t.heroTint, t.base))))
-    Row(Modifier.at(1940, 108), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.at(1940, 44), verticalAlignment = Alignment.CenterVertically) {
         Text("MOVIEBOX", color = t.text, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
         Spacer(Modifier.width(14.dp))
         Box(Modifier.size(14.dp).clip(CircleShape).background(t.accent))
@@ -709,12 +709,12 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
             color = t.textDim, fontSize = 31.sp)
     }
 
-    Poster(d.image, 533, 802, Modifier.at(109, 277).panel(28, t.card, t.border, 3))
+    Poster(d.image, 533, 802, Modifier.at(109, 108).panel(28, t.card, t.border, 3))
 
     Text(d.title.uppercase(), color = t.text, fontSize = 84.sp, fontWeight = FontWeight.ExtraBold,
-        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 274).width(1716.dp))
+        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 104).width(1716.dp))
 
-    Row(Modifier.at(752, 412), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.at(752, 224), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
         if (d.provider.isNotBlank()) {
             Text(
                 d.provider.uppercase(),
@@ -732,10 +732,10 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
             }
     }
 
-    Text(d.description.orEmpty(), color = t.textDim, fontSize = 31.sp, lineHeight = 48.sp,
-        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 498).width(1380.dp))
+    Text(d.description.orEmpty(), color = t.textDim, fontSize = 30.sp, lineHeight = 42.sp,
+        maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.at(752, 296).width(1716.dp))
 
-    Row(Modifier.at(752, 660), horizontalArrangement = Arrangement.spacedBy(30.dp)) {
+    Row(Modifier.at(752, 444), horizontalArrangement = Arrangement.spacedBy(30.dp)) {
         val buttons = listOf<Pair<String, ImageVector?>>(
             "Play" to Icons.Filled.PlayArrow,
             (if (d.favorite) "Favorited" else "Favorite") to Icons.Filled.Star,
@@ -766,7 +766,7 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
     }
 
     // Series and dub pickers sit between the buttons and the stream list.
-    var y = 776
+    var y = 556
     if (d.series && d.seasons.isNotEmpty()) {
         Picker(d.seasons.map { if (it == 0) "Specials" else "Season $it" }, d.seasonIndex, cursor, Zone.SEASONS, y, d.fetching)
         y += 72
@@ -779,7 +779,7 @@ private fun DetailsScreen(ui: NativeUi, state: UiState, d: Details) {
         Picker(d.languages, d.languageIndex, cursor, Zone.LANGUAGES, y, d.fetching)
         y += 72
     }
-    StreamList(d, cursor, maxOf(845, y + 6))
+    StreamList(d, cursor, maxOf(564, y + 8))
 }
 
 @Composable
@@ -912,10 +912,17 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
     val selected = cursor.stream.coerceIn(0, (visibleStreams.size - 1).coerceAtLeast(0))
     LaunchedEffect(selected, visibleStreams.size) {
         if (visibleStreams.isNotEmpty()) {
-            list.animateScrollToItem((selected - 1).coerceAtLeast(0))
+            val info = list.layoutInfo
+            val item = info.visibleItemsInfo.firstOrNull { it.index == selected }
+            val fullyVisible = item != null &&
+                item.offset >= info.viewportStartOffset &&
+                (item.offset + item.size) <= info.viewportEndOffset
+            if (!fullyVisible) {
+                list.animateScrollToItem(selected)
+            }
         }
     }
-    Column(Modifier.at(752, y).size(1716.dp, (1340 - y).dp).panel(30, t.panel, t.border)
+    Column(Modifier.at(752, y).size(1716.dp, (1408 - y).dp).panel(30, t.panel, t.border)
         .padding(horizontal = 34.dp, vertical = 22.dp)) {
         val header = when {
             d.fetching -> {
@@ -961,6 +968,7 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
 
         AnimatedContent(
             targetState = paneState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             transitionSpec = {
                 (fadeIn(tween(200)) + slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 16 })
                     .togetherWith(fadeOut(tween(130)))
@@ -981,7 +989,12 @@ private fun StreamList(d: Details, cursor: DetailsCursor, y: Int) {
                     fontSize = 28.sp,
                     modifier = Modifier.padding(top = 24.dp)
                 )
-                StreamPaneState.READY -> LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StreamPaneState.READY -> LazyColumn(
+                    state = list,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     itemsIndexed(
                         visibleStreams,
                         key = { _, s -> s.index },

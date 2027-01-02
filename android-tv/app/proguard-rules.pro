@@ -32,3 +32,8 @@
 # Media3 / ExoPlayer / ClearKey / OkHttpDataSource
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
+
+# Compile-only annotations referenced by Jsoup / Gson
+-dontwarn org.jspecify.**
+-dontwarn javax.annotation.**
+-dontwarn com.google.errorprone.**

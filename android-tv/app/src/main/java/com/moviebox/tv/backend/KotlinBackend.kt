@@ -179,13 +179,17 @@ object KotlinBackend {
         provider = provider
     )
 
+    private fun withReason(message: String): String =
+        NetworkModule.lastFailure?.let { "$message ($it)" } ?: message
+
     fun home(providerName: String, tabId: String, page: Int): NativeHomeResponse {
         val prov = resolveProvider(providerName)
         val providers = enabledProviderLabels()
         val cw = continueWatchingCards()
         val favs = favoriteCards()
         val safePage = page.coerceAtLeast(1)
-        val title = when (prov.key) {
+        val preset = tabId.removePrefix("preset:").takeIf { tabId.startsWith("preset:") }?.toIntOrNull()
+        val defaultTitle = when (prov.key) {
             "moviebox" -> "Trending Now"
             "fourkhdhub" -> "Latest on 4KHDHub"
             "dramachi" -> "Browse Dramachi"
@@ -197,9 +201,20 @@ object KotlinBackend {
             }
             else -> prov.label
         }
+        val title = when (preset) {
+            1 -> "Top Rated"
+            2 -> "Newest"
+            else -> defaultTitle
+        }
+        NetworkModule.lastFailure = null
         return try {
-            val items = prov.homepage(tabId, safePage).map { it.toCard() }
-            val err = if (items.isEmpty()) "No titles returned from ${prov.label}." else null
+            val found = prov.homepage(tabId, safePage)
+            val items = when (preset) {
+                1 -> found.sortedByDescending { it.rating?.toDoubleOrNull() ?: -1.0 }
+                2 -> found.sortedByDescending { it.year }
+                else -> found
+            }.map { it.toCard() }
+            val err = if (items.isEmpty()) withReason("No titles returned from ${prov.label}.") else null
             NativeHomeResponse(
                 provider = prov.label,
                 providers = providers,
@@ -263,6 +278,7 @@ object KotlinBackend {
                 error = null
             )
         }
+        NetworkModule.lastFailure = null
         return try {
             val items = prov.search(query, safePage).map { item ->
                 val card = item.toCard()
@@ -274,7 +290,7 @@ object KotlinBackend {
                 page = safePage,
                 exhausted = items.isEmpty(),
                 items = items,
-                error = null
+                error = if (items.isEmpty()) NetworkModule.lastFailure else null
             )
         } catch (t: Throwable) {
             NativeSearchResponse(
@@ -356,6 +372,7 @@ object KotlinBackend {
 
     fun details(providerName: String, subjectId: String, season: Int, episode: Int): NativeDetailsResponse {
         val prov = resolveProvider(providerName)
+        NetworkModule.lastFailure = null
         return try {
             val d = prov.details(subjectId)
             val resolvedSeason = if (d.series) {
@@ -368,10 +385,11 @@ object KotlinBackend {
             } else 0
 
             val (st, subs) = runCatching { prov.streams(d, resolvedSeason, resolvedEpisode) }
+                .onFailure { NetworkModule.lastFailure = it.message ?: it.javaClass.simpleName }
                 .getOrDefault(emptyList<ProviderStream>() to emptyList())
             val session = DetailsSession(prov, subjectId, d, resolvedSeason, resolvedEpisode, st, subs)
             synchronized(sessionLock) { lastSession = session }
-            val err = if (st.isEmpty()) "No playable streams found." else null
+            val err = if (st.isEmpty()) withReason("No playable streams found.") else null
             buildDetailsResponse(session, err)
         } catch (t: Throwable) {
             NativeDetailsResponse(error = t.message ?: "Could not load details.")
@@ -381,11 +399,16 @@ object KotlinBackend {
     fun switchEpisode(season: Int, episode: Int): NativeDetailsResponse {
         val cur = synchronized(sessionLock) { lastSession }
             ?: return NativeDetailsResponse(error = "No active title loaded.")
-        val (st, subs) = runCatching { cur.provider.streams(cur.details, season, episode) }
+        val ep = episode.takeIf { it > 0 }
+            ?: cur.details.seasons.firstOrNull { it.number == season }?.episodes?.firstOrNull()
+            ?: 1
+        NetworkModule.lastFailure = null
+        val (st, subs) = runCatching { cur.provider.streams(cur.details, season, ep) }
+            .onFailure { NetworkModule.lastFailure = it.message ?: it.javaClass.simpleName }
             .getOrDefault(emptyList<ProviderStream>() to emptyList())
-        val updated = cur.copy(season = season, episode = episode, streams = st, subtitles = subs)
+        val updated = cur.copy(season = season, episode = ep, streams = st, subtitles = subs)
         synchronized(sessionLock) { lastSession = updated }
-        val err = if (st.isEmpty()) "No playable streams found for S${season}E${episode}." else null
+        val err = if (st.isEmpty()) withReason("No playable streams found for S${season}E${ep}.") else null
         return buildDetailsResponse(updated, err)
     }
 
@@ -409,7 +432,9 @@ object KotlinBackend {
         val rawStream = cur.streams.getOrNull(streamIndex)
             ?: return NativePlaybackResponse(ok = false, error = "Selected stream is no longer available.")
 
-        val resolved = runCatching { cur.provider.resolveStream(rawStream) }.getOrDefault(rawStream)
+        val resolved = runCatching { cur.provider.resolveStream(rawStream) }.getOrElse {
+            return NativePlaybackResponse(ok = false, error = it.message ?: "Could not open this source.")
+        }
         val chosenSub = when {
             subtitleIndex in cur.subtitles.indices -> cur.subtitles[subtitleIndex].url
             !resolved.subtitleUrl.isNullOrBlank() -> resolved.subtitleUrl
@@ -511,7 +536,9 @@ object KotlinBackend {
             ?: return NativeActionResponse(ok = false, error = "No active title loaded.")
         val rawStream = cur.streams.getOrNull(streamIndex)
             ?: return NativeActionResponse(ok = false, error = "Stream unavailable.")
-        val resolved = runCatching { cur.provider.resolveStream(rawStream) }.getOrDefault(rawStream)
+        val resolved = runCatching { cur.provider.resolveStream(rawStream) }.getOrElse {
+            return NativeActionResponse(ok = false, error = it.message ?: "Could not open this source.")
+        }
         if (!resolved.url.startsWith("http", true)) {
             return NativeActionResponse(ok = false, error = "Only HTTP/HTTPS streams can be downloaded.")
         }

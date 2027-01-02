@@ -1,5 +1,6 @@
 package com.moviebox.tv.backend.providers
 
+import java.io.IOException
 import com.moviebox.tv.backend.BackendProvider
 import com.moviebox.tv.backend.MetadataParser
 import com.moviebox.tv.backend.NetworkModule
@@ -398,7 +399,8 @@ class FourKHdHubProvider : BackendProvider {
         if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.contains(".m3u8")) {
             return stream.copy(headers = defaultHeaders)
         }
-        val resolved = resolveHubCloudOrMirror(stream.url, depth = 0) ?: return stream.copy(headers = defaultHeaders)
+        val resolved = resolveHubCloudOrMirror(stream.url, depth = 0)
+            ?: throw IOException("This mirror did not give a playable link. Try another one.")
         return stream.copy(url = resolved, headers = defaultHeaders)
     }
 
@@ -451,9 +453,9 @@ class FourKHdHubProvider : BackendProvider {
         val doc = Jsoup.parse(html, page1Url)
 
         val jsNext = JS_URL_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim()
-        val dlBtn = doc.selectFirst(
+        val dlBtn = doc.select(
             "a#download, a.btn-primary, a.btn-success, a[href*='gamerxyt.com'], a[href*='hubcloud.php'], a[href*='/download/']"
-        )?.absUrl("href")?.trim()?.takeIf { it.startsWith("http") } ?: jsNext
+        ).map { it.absUrl("href").trim() }.firstOrNull { it.startsWith("http") } ?: jsNext
 
         val (page2Url, page2Html) = if (!dlBtn.isNullOrBlank() && dlBtn != page1Url) {
             fetchHtml(dlBtn, referer = page1Url) ?: (page1Url to html)
@@ -463,14 +465,9 @@ class FourKHdHubProvider : BackendProvider {
 
         val doc2 = Jsoup.parse(page2Html, page2Url)
         val anchorCandidates = doc2.select("a[href]")
-            .map { it.absUrl("href").trim() }
-            .map { unwrapWatchOnlineUrl(it) ?: it }
-            .filter {
-                val l = it.lowercase(Locale.US)
-                l.startsWith("http") &&
-                    (l.contains("fsl.") || l.contains("r2.dev") || l.contains("workers.dev") ||
-                        l.contains("pixeldrain") || l.contains("googleusercontent") ||
-                        l.contains("cdn.") || l.endsWith(".mkv") || l.endsWith(".mp4"))
+            .mapNotNull { a ->
+                val raw = a.absUrl("href").trim()
+                unwrapWatchOnlineUrl(raw) ?: raw.takeIf { !isNoiseLink(it, a.text()) }
             }
             .map {
                 if (it.contains("pixeldrain.com/u/", true)) {
@@ -486,11 +483,26 @@ class FourKHdHubProvider : BackendProvider {
 
         val candidates = (anchorCandidates + scriptPixelDrain).distinct()
 
-        for (cand in candidates.take(6)) {
+        for (cand in candidates.take(8)) {
             if (!NetworkModule.isPublicUrl(cand)) continue
             if (probeDirectVideo(cand)) return cand
         }
-        return candidates.firstOrNull()
+        return null
+    }
+
+    private fun isNoiseLink(raw: String, label: String): Boolean {
+        val url = raw.toHttpUrlOrNull() ?: return true
+        val host = url.host.lowercase(Locale.US)
+        val path = url.encodedPath.lowercase(Locale.US)
+        val text = label.trim().lowercase(Locale.US)
+        val assets = listOf(".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".zip", ".rar", ".7z", ".apk", ".exe")
+        val badHosts = listOf("fonts.googleapis.com", "use.fontawesome.com", "cdn.jsdelivr.net", "one.one.one.one", "snvhost.com", "tinyurl.com", "gamerxyt.com", "t.me")
+        return path == "/" || assets.any { path.endsWith(it) } ||
+            text in listOf("login", "vpn", "idm", "ida") ||
+            text.contains("telegram") || text.contains("watch tutorial") || text.contains("tbox") ||
+            badHosts.any { host == it || host.endsWith(".$it") } || host.startsWith("hdhub4u.") ||
+            path.contains("/drive/admin") || path.contains("/drive/zd/") ||
+            path.contains("/tg/go") || path.contains("/play4u")
     }
 
     private fun probeDirectVideo(url: String): Boolean {

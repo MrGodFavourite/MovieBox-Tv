@@ -175,7 +175,7 @@ class AniFamProvider : BackendProvider {
     ): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
         val eps = fetchEpisodes(details.id)
         val epTarget = episode.coerceAtLeast(1)
-        val epId = eps.firstOrNull { it.first == epTarget }?.second ?: eps.firstOrNull()?.second
+        val epId = eps.firstOrNull { it.first == epTarget }?.second
             ?: return emptyList<ProviderStream>() to emptyList()
 
         val playPath = "episodes/$epId/play"

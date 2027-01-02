@@ -162,9 +162,10 @@ class BuiltInPlayerActivity : ComponentActivity() {
 
         val mediaBuilder = MediaItem.Builder().setUri(Uri.parse(streamUrl))
         if (!subtitleUrl.isNullOrBlank()) {
+            val subPath = subtitleUrl.substringBefore('?')
             val mime = when {
-                subtitleUrl.endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
-                subtitleUrl.endsWith(".ass", true) || subtitleUrl.endsWith(".ssa", true) -> MimeTypes.TEXT_SSA
+                subPath.endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
+                subPath.endsWith(".ass", true) || subPath.endsWith(".ssa", true) -> MimeTypes.TEXT_SSA
                 else -> MimeTypes.APPLICATION_SUBRIP
             }
             val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))

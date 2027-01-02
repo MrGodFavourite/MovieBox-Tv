@@ -4,6 +4,7 @@ package com.moviebox.tv.backend.providers
  * MX Player provider. Ported from AnyFilm (MIT License, Copyright (c) 2026 solo12345689).
  */
 
+import java.net.URLDecoder
 import com.moviebox.tv.backend.BackendProvider
 import com.moviebox.tv.backend.MetadataParser
 import com.moviebox.tv.backend.NetworkModule
@@ -152,12 +153,15 @@ class MxPlayerProvider : BackendProvider {
     private fun fetchEpisodes(seasonId: String): List<JSONObject> {
         val all = mutableListOf<JSONObject>()
         var next = ""
-        for (pageIdx in 0 until 20) {
+        for (pageIdx in 0 until 40) {
             val query = mutableListOf("type" to "season", "id" to seasonId, "sortOrder" to "0")
             if (next.isNotBlank()) {
                 for (pair in next.split("&")) {
                     val idx = pair.indexOf('=')
-                    if (idx > 0) query.add(pair.substring(0, idx) to pair.substring(idx + 1))
+                    if (idx > 0) query.add(
+                        URLDecoder.decode(pair.substring(0, idx), "UTF-8") to
+                            URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                    )
                 }
             }
             val page = call("/detail/tab/tvshowepisodes", query) ?: break
@@ -252,12 +256,12 @@ class MxPlayerProvider : BackendProvider {
         val video: JSONObject = if (isShow(kind)) {
             val seList = fetchSeasons(kind, id)
             val seId = seList.firstOrNull { it.first == season.coerceAtLeast(1) }?.second
-                ?: seList.firstOrNull()?.second ?: return emptyList<ProviderStream>() to emptyList()
+                ?: return emptyList<ProviderStream>() to emptyList()
             val eps = fetchEpisodes(seId)
             val epNum = episode.coerceAtLeast(1)
             eps.withIndex().firstOrNull { (i, e) ->
                 (e.optInt("episodeNo", 0).takeIf { it > 0 } ?: (i + 1)) == epNum
-            }?.value ?: eps.firstOrNull() ?: return emptyList<ProviderStream>() to emptyList()
+            }?.value ?: return emptyList<ProviderStream>() to emptyList()
         } else {
             call("/detail/video", listOf("type" to kind, "id" to id)) ?: return emptyList<ProviderStream>() to emptyList()
         }

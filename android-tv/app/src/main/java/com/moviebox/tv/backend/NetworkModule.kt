@@ -164,6 +164,22 @@ object NetworkModule {
         resp
     }
 
+    /** Last HTTP or network failure, shown next to empty results. */
+    @Volatile
+    var lastFailure: String? = null
+
+    private val failureRecorder = Interceptor { chain ->
+        val host = chain.request().url.host
+        try {
+            chain.proceed(chain.request()).also {
+                if (it.code >= 400) lastFailure = "HTTP ${it.code} from $host"
+            }
+        } catch (e: IOException) {
+            lastFailure = "${e.javaClass.simpleName} from $host"
+            throw e
+        }
+    }
+
     val sharedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(dynamicDns)
@@ -175,6 +191,7 @@ object NetworkModule {
             .followRedirects(true)
             .followSslRedirects(true)
             .addNetworkInterceptor(redirectDowngradeBlocker)
+            .addInterceptor(failureRecorder)
             .build()
     }
 

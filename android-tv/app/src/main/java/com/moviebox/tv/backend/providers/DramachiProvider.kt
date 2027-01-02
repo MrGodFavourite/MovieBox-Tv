@@ -32,7 +32,7 @@ class DramachiProvider : BackendProvider {
         private const val API_BASE = "https://api.nodeobjects.com/"
         private const val THUMB_BASE = "https://static.nodeobjects.com/thumbnail/"
         private val HOME_QUERIES = listOf("love", "the", "my")
-        private val EP_NUM_REGEX = Regex("""(?i)(?:\bEP?|\bEpisode)\s*0*(\d{1,3})\b""")
+        private val EP_NUM_REGEX = Regex("""(?i)(?:(?<![a-z])(?:episode|ep\.?|e)|(?<=\d)e)[\s._-]*(\d{1,4})""")
         private val LEADING_NUM_REGEX = Regex("""(\d+)""")
     }
 
@@ -205,7 +205,12 @@ class DramachiProvider : BackendProvider {
         episode: Int
     ): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
         val baseId = details.id.substringBefore("::")
-        val explicitRip = details.id.substringAfter("::", "")
+        val pickedRip = details.id.substringAfter("::", "")
+        // A version picked for another season must not override the selected season.
+        val pickedFits = season <= 0 || details.dubs.none {
+            it.subjectId == details.id && !it.label.startsWith("S$season ")
+        }
+        val explicitRip = if (pickedFits) pickedRip else ""
         val candidateRips = if (explicitRip.isNotEmpty()) {
             listOf(explicitRip)
         } else {
@@ -233,7 +238,10 @@ class DramachiProvider : BackendProvider {
                 val ft = ep.optString("f_title", ep.optString("title", ""))
                 parseEpisodeNum(ft, idx + 1) == targetEp
             }.ifEmpty {
-                listOfNotNull(eps.getOrNull((targetEp - 1).coerceIn(0, eps.lastIndex)))
+                val numbered = eps.any { ep ->
+                    EP_NUM_REGEX.containsMatchIn(ep.optString("f_title", ep.optString("title", "")))
+                }
+                if (numbered) emptyList() else listOfNotNull(eps.getOrNull(targetEp - 1))
             }
             for (epObj in matched.take(3)) {
                 val fid = epObj.optString("fid", epObj.optString("id", "")).trim()

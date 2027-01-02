@@ -71,7 +71,7 @@ class LocalRelayProxy {
                 url.contains(".mkv", true) -> "video.mkv"
                 else -> "video.mp4"
             }
-            "http://127.0.0.1:${ss.localPort}/proxy?url=${enc(url)}&file=$ext"
+            "http://127.0.0.1:${ss.localPort}/$ext"
         }.getOrNull()
     }
 

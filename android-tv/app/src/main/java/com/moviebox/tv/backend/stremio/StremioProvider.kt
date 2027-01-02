@@ -255,7 +255,8 @@ class StremioProvider(
                 else -> cached?.videoIds?.values?.firstOrNull() ?: metaId
             }
         } else {
-            metaId
+            (manager.getCachedMeta(details.id) ?: manager.resolveMeta(addon, type, metaId, details.id, label))
+                ?.videoIds?.get(0 to 0) ?: metaId
         }
 
         val aggregated = manager.fetchStreamsAndSubtitles(

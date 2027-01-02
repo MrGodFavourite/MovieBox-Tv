@@ -42,13 +42,33 @@ class StremioAddonManager(
         private const val MAX_TOTAL_STREAMS = 300
         private const val MAX_STREAMS_PER_ADDON = 60
         private const val ADDON_TIMEOUT_SEC = 15L
-        private const val STREAM_TIMEOUT_SEC = 35L
+        private const val STREAM_TIMEOUT_SEC = 40L
         private const val STREAM_RETRY_DELAY_MS = 700L
         private const val CATALOG_CACHE_MAX = 24
         private const val CATALOG_CACHE_TTL_MS = 5 * 60_000L
         private const val META_CACHE_MAX = 32
         private const val META_CACHE_TTL_MS = 15 * 60_000L
         private const val TORRENT_PROBE_TTL_MS = 15_000L
+
+        /** Same built-in addon list as Moviebox-Desktop (DEFAULT_ADDONS). */
+        val DEFAULT_ADDON_URLS = listOf(
+            "https://torrentio.strem.fun/manifest.json",
+            "https://addon.notorrent2.workers.dev/manifest.json",
+            "https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjEwODBwLDcyMHAsNDgwcCIsInNvcnQiOiJkZXNjIn0/manifest.json",
+            "https://cinema.debrid.in/manifest.json",
+            "https://pengu.uk/manifest.json",
+            "https://87d6a6ef6b58-webstreamrmbg.baby-beamup.club/manifest.json",
+            "https://flixnest.app/flix-streams/manifest.json",
+            "https://torrentclaw.com/api/stremio/manifest.json",
+            "https://nebulastreams.onrender.com/manifest.json",
+            "https://animestream-addon.keypop3750.workers.dev/manifest.json",
+            "https://yastream.tamthai.de/manifest.json",
+            "https://pipe.boringways.workers.dev/manifest.json",
+            "https://cncverse.dpdns.org/manifest.json",
+            "https://showbox.codiv.dpdns.org/manifest.json",
+            "https://hd.plavio.site/manifest.json",
+            "https://manifest.desitvhub.eu.org/manifest.json"
+        )
 
         /** Built-in Cinemeta manifest snapshot so first launch needs zero network wait. */
         fun defaultCinemetaManifest(): StremioManifest = StremioManifest(
@@ -274,10 +294,13 @@ class StremioAddonManager(
      * Fetches a JSON response body with a strict byte cap so a 1 GB TV never runs out of memory.
      * Never includes the full URL (which may hold private keys) in exception messages.
      */
+    private val ADDON_UA = "MovieBox-Tui/1.0 (Addon-Client)"
+
     fun fetchJson(
         url: String,
         timeoutSec: Long = ADDON_TIMEOUT_SEC,
-        allowBadRequestJson: Boolean = false
+        allowBadRequestJson: Boolean = false,
+        userAgent: String = ADDON_UA
     ): String {
         val client = if (timeoutSec == ADDON_TIMEOUT_SEC) {
             addonClient
@@ -290,11 +313,11 @@ class StremioAddonManager(
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
-            .header("User-Agent", NetworkModule.CHROME_UA)
+            .header("User-Agent", userAgent)
             .get()
             .build()
         client.newCall(req).execute().use { resp ->
-            val acceptBody = resp.isSuccessful || (allowBadRequestJson && resp.code == 400)
+            val acceptBody = resp.isSuccessful || allowBadRequestJson
             if (!acceptBody) {
                 throw HttpStatusException(resp.code)
             }
@@ -346,6 +369,10 @@ class StremioAddonManager(
                 return fetchJson(url, timeoutSec, allowBadRequestJson)
             } catch (e: HttpStatusException) {
                 lastError = e
+                // Some addon hosts only accept browser user agents.
+                if (e.code == 403) {
+                    return fetchJson(url, timeoutSec, allowBadRequestJson, NetworkModule.CHROME_UA)
+                }
                 if (e.code == 400 || e.code == 404) {
                     val altUrl = StremioParser.buildAlternateColonUrl(url)
                     if (altUrl != null) {
@@ -389,11 +416,56 @@ class StremioAddonManager(
         }
     }
 
+    /**
+     * Adds each built-in addon once, one at a time in the background to stay light on 1 GB TVs.
+     * Added URLs are remembered, so removed addons stay removed. Unreachable ones are retried
+     * on the next app start.
+     */
+    fun seedDefaultAddons() {
+        Thread {
+            runCatching {
+                val marker = File(addonsFile.parentFile, "stremio_addons_seeded.json")
+                val seeded = LinkedHashSet<String>()
+                runCatching {
+                    val arr = JSONArray(marker.readText())
+                    for (i in 0 until arr.length()) seeded.add(arr.getString(i))
+                }
+                for (url in DEFAULT_ADDON_URLS) {
+                    if (url in seeded) continue
+                    val manifest = runCatching {
+                        StremioParser.parseManifest(fetchJsonResilient(url, timeoutSec = 15L))
+                    }.getOrNull() ?: continue
+                    synchronized(lock) {
+                        // Never overwrite an addon the user already configured.
+                        if (addons.none { it.id.equals(manifest.id, true) || it.manifestUrl == url }) {
+                            addons.add(
+                                InstalledStremioAddon(
+                                    id = manifest.id,
+                                    manifestUrl = url,
+                                    enabled = true,
+                                    installedAt = System.currentTimeMillis(),
+                                    manifest = manifest
+                                )
+                            )
+                            saveLocked()
+                        }
+                    }
+                    seeded.add(url)
+                    writeAtomically(marker, JSONArray(seeded.toList()).toString())
+                }
+            }
+        }.apply {
+            name = "stremio-seed"
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }.start()
+    }
+
     fun installAddon(rawUrl: String): Pair<Boolean, String> {
         val normalized = StremioUrl.normalizeManifestUrl(rawUrl)
             ?: return false to "Invalid Stremio addon URL. Use https://.../manifest.json, http://... (LAN), or stremio://..."
         val json = try {
-            fetchJson(normalized, timeoutSec = 15L)
+            fetchJsonResilient(normalized, timeoutSec = 15L)
         } catch (e: Exception) {
             return false to "Could not fetch addon manifest (${e.message ?: "network error"})."
         }
@@ -568,11 +640,16 @@ class StremioAddonManager(
         episode: Int = 0
     ): StremioStreamAggregation {
         val enabled = listAddons().filter { it.enabled }
+        val liveType = type.equals("tv", true) || type.equals("channel", true)
+        val genericType = if (season > 0 || episode > 0) "series" else "movie"
+        val candidateTypes = if (liveType) listOf(type) else listOf(type, genericType).distinct()
+        fun requestType(a: InstalledStremioAddon, resource: String): String? =
+            candidateTypes.firstOrNull { a.manifest.supportsResource(resource, it, videoId) }
+
         val streamAddons = enabled.filter {
-            it.manifest.supportsResource("stream", type, videoId) ||
-                it.manifest.supportsStreamFallback(type, videoId)
+            requestType(it, "stream") != null || it.manifest.supportsStreamFallback(type, videoId)
         }
-        val subAddons = enabled.filter { it.manifest.supportsResource("subtitles", type, videoId) }
+        val subAddons = enabled.filter { requestType(it, "subtitles") != null }
 
         if (streamAddons.isEmpty() && subAddons.isEmpty()) {
             return StremioStreamAggregation(emptyList(), emptyList(), 0)
@@ -580,7 +657,7 @@ class StremioAddonManager(
 
         val streamFutures: List<Pair<InstalledStremioAddon, Future<ParsedStreamsResult>>> = streamAddons.map { addon ->
             addon to queryExecutor.submit(Callable {
-                val url = StremioParser.buildStreamUrl(addon.baseUrl, type, videoId)
+                val url = StremioParser.buildStreamUrl(addon.baseUrl, requestType(addon, "stream") ?: type, videoId)
                 val json = fetchJsonResilient(
                     url = url,
                     timeoutSec = STREAM_TIMEOUT_SEC,
@@ -601,7 +678,7 @@ class StremioAddonManager(
 
         val subFutures: List<Future<List<ProviderSubtitle>>> = subAddons.map { addon ->
             queryExecutor.submit(Callable {
-                val url = StremioParser.buildSubtitlesUrl(addon.baseUrl, type, videoId)
+                val url = StremioParser.buildSubtitlesUrl(addon.baseUrl, requestType(addon, "subtitles") ?: type, videoId)
                 val json = fetchJsonResilient(url, timeoutSec = ADDON_TIMEOUT_SEC)
                 StremioParser.parseSubtitlesResponse(json, addon.manifest.name)
             })

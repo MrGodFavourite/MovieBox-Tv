@@ -134,10 +134,10 @@ class StremioBackendTest {
         val searchable = m.searchableCatalogs()
         assertEquals(listOf("popular", "search_only"), searchable.map { it.id })
 
-        // Invalid manifest (missing id) must throw
+        // Invalid manifest (missing name and id) must throw
         var threw = false
         try {
-            StremioParser.parseManifest("""{"name":"NoId","resources":["stream"]}""")
+            StremioParser.parseManifest("""{"resources":["stream"]}""")
         } catch (_: IllegalArgumentException) {
             threw = true
         }
@@ -267,16 +267,16 @@ class StremioBackendTest {
 
         // Percent-encoding for colons in video/meta IDs and colon fallback URL
         assertEquals(
-            "https://addon.example.com/cfg/meta/anime/kitsu%3A12345.json",
+            "https://addon.example.com/cfg/meta/anime/kitsu:12345.json",
             StremioParser.buildMetaUrl(base, "anime", "kitsu:12345")
         )
         val streamUrl = StremioParser.buildStreamUrl(base, "series", "tt0903747:1:2")
         assertEquals(
-            "https://addon.example.com/cfg/stream/series/tt0903747%3A1%3A2.json",
+            "https://addon.example.com/cfg/stream/series/tt0903747:1:2.json",
             streamUrl
         )
         assertEquals(
-            "https://addon.example.com/cfg/stream/series/tt0903747:1:2.json",
+            "https://addon.example.com/cfg/stream/series/tt0903747%3A1%3A2.json",
             StremioParser.buildAlternateColonUrl(streamUrl)
         )
         assertEquals(

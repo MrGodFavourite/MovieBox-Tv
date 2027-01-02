@@ -91,8 +91,9 @@ object KotlinBackend {
                 MxPlayerProvider(),
                 AniFamProvider()
             )
-            // Zero startup network requests: Cinemeta is seeded from a built-in manifest snapshot.
+            // Cinemeta comes from a built-in snapshot; the other defaults are added in the background.
             stremio = StremioAddonManager(configDir)
+            stremio.seedDefaultAddons()
             initialized = true
             true
         }

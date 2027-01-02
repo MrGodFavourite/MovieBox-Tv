@@ -354,6 +354,9 @@ object StremioUrl {
         return sb.toString()
     }
 
+    /** Like [encodePathSegment] but keeps ":" raw, as official clients and static addons expect. */
+    fun encodeIdSegment(value: String): String = encodePathSegment(value).replace("%3A", ":")
+
     fun encodeQueryValue(value: String): String =
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
@@ -417,7 +420,7 @@ object StremioParser {
     private val MULTI_EP_PACK_RE = Regex("""(?i)(?:s\d{1,2}e\d{1,3}\s*[-–~]\s*e?\d{1,3}|complete|season\s*pack|\bs\d{1,2}\s*[-–]\s*s?\d{1,2}\b)""")
 
     fun isSeriesType(type: String): Boolean = when (type.trim().lowercase(Locale.US)) {
-        "series", "anime", "tv", "show", "shows", "drama" -> true
+        "series", "anime", "show", "shows", "drama" -> true
         else -> false
     }
 
@@ -494,10 +497,14 @@ object StremioParser {
             throw IllegalArgumentException("Invalid manifest: response is not valid JSON.")
         }
 
-        val id = root.optNonEmptyString("id")
-            ?: throw IllegalArgumentException("Invalid manifest: missing 'id'.")
-        val name = root.optNonEmptyString("name")
+        if (root.optJSONArray("scrapers") != null && !root.has("resources")) {
+            throw IllegalArgumentException(
+                "Invalid manifest: JavaScript scraper repositories are not supported. Use a Stremio addon URL."
+            )
+        }
+        val name = root.optNonEmptyString("name") ?: root.optNonEmptyString("id")
             ?: throw IllegalArgumentException("Invalid manifest: missing 'name'.")
+        val id = root.optNonEmptyString("id") ?: name
         val version = root.optNonEmptyString("version") ?: "0.0.0"
         val description = root.optNonEmptyString("description").orEmpty()
         val logo = root.optNonEmptyString("logo")
@@ -715,13 +722,13 @@ object StremioParser {
     }
 
     fun buildMetaUrl(baseUrl: String, type: String, metaId: String): String =
-        "${baseUrl.trimEnd('/')}/meta/${StremioUrl.encodePathSegment(type)}/${StremioUrl.encodePathSegment(metaId)}.json"
+        "${baseUrl.trimEnd('/')}/meta/${StremioUrl.encodePathSegment(type)}/${StremioUrl.encodeIdSegment(metaId)}.json"
 
     fun buildStreamUrl(baseUrl: String, type: String, videoId: String): String =
-        "${baseUrl.trimEnd('/')}/stream/${StremioUrl.encodePathSegment(type)}/${StremioUrl.encodePathSegment(videoId)}.json"
+        "${baseUrl.trimEnd('/')}/stream/${StremioUrl.encodePathSegment(type)}/${StremioUrl.encodeIdSegment(videoId)}.json"
 
     fun buildSubtitlesUrl(baseUrl: String, type: String, videoId: String): String =
-        "${baseUrl.trimEnd('/')}/subtitles/${StremioUrl.encodePathSegment(type)}/${StremioUrl.encodePathSegment(videoId)}.json"
+        "${baseUrl.trimEnd('/')}/subtitles/${StremioUrl.encodePathSegment(type)}/${StremioUrl.encodeIdSegment(videoId)}.json"
 
     /**
      * Toggles `%3A` <-> `:` in the path portion of a Stremio resource URL.
@@ -834,7 +841,7 @@ object StremioParser {
         val imdbId = metaId.takeIf { it.startsWith("tt", ignoreCase = true) }
 
         val parsedVideos = parseVideos(meta.optJSONArray("videos"))
-        val isSeries = parsedVideos.isNotEmpty() || isSeriesType(type)
+        val isSeries = parsedVideos.isNotEmpty() || (isSeriesType(type) && type != "anime")
         val videoIds = LinkedHashMap<Pair<Int, Int>, String>()
         val episodesBySeason = LinkedHashMap<Int, MutableList<Int>>()
 
@@ -847,6 +854,11 @@ object StremioParser {
         }
 
         // Order regular seasons 1..N first, then Season 0 (Specials) at the end so Season 1 is default.
+        if (parsedVideos.isEmpty()) {
+            meta.optJSONObject("behaviorHints")?.optNonEmptyString("defaultVideoId")
+                ?.let { videoIds[0 to 0] = it }
+        }
+
         val sortedSeasons = episodesBySeason.entries
             .sortedBy { if (it.key == 0) Int.MAX_VALUE else it.key }
             .map { (seasonNum, eps) ->
@@ -1099,9 +1111,11 @@ object StremioParser {
         season: Int = 0,
         episode: Int = 0
     ): ParsedStreamsResult {
-        val root = runCatching { JSONObject(jsonText) }.getOrNull()
-            ?: return ParsedStreamsResult(emptyList(), emptyList(), 0)
-        val arr = root.optJSONArray("streams")
+        val arr = (if (jsonText.trimStart().startsWith("[")) {
+            runCatching { JSONArray(jsonText) }.getOrNull()
+        } else {
+            runCatching { JSONObject(jsonText) }.getOrNull()?.optJSONArray("streams")
+        })
             ?: return ParsedStreamsResult(emptyList(), emptyList(), 0)
 
         val streams = mutableListOf<ProviderStream>()

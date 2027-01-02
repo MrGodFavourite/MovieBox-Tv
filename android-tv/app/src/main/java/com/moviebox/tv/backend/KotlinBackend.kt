@@ -3,6 +3,7 @@ package com.moviebox.tv.backend
 import android.content.Context
 import android.os.Environment
 import com.moviebox.tv.backend.cloudstream.CloudStreamManager
+import com.moviebox.tv.backend.cloudstream.CloudStreamProviderAdapter
 import com.moviebox.tv.backend.providers.AniFamProvider
 import com.moviebox.tv.backend.providers.FourKHdHubProvider
 import com.moviebox.tv.backend.providers.MovieBoxProvider
@@ -55,6 +56,9 @@ object KotlinBackend {
 
     @Volatile
     private var lastSession: DetailsSession? = null
+
+    @Volatile
+    private var lastHomeProvider: String = "MovieBox"
 
     val isReady: Boolean
         get() = initialized
@@ -182,30 +186,40 @@ object KotlinBackend {
 
     fun home(providerName: String, tabId: String, page: Int): NativeHomeResponse {
         val prov = resolveProvider(providerName)
+        lastHomeProvider = prov.label
         val providers = enabledProviderLabels()
         val cw = continueWatchingCards()
         val favs = favoriteCards()
         val safePage = page.coerceAtLeast(1)
         val preset = tabId.removePrefix("preset:").takeIf { tabId.startsWith("preset:") }?.toIntOrNull()
+        val csTitles = (prov as? CloudStreamProviderAdapter)?.mainPageTitles().orEmpty()
         val defaultTitle = when (prov.key) {
             "moviebox" -> "Trending Now"
             "fourkhdhub" -> "Latest on 4KHDHub"
             "mxplayer" -> "MX Player"
             "anifam" -> "AniFam"
-            else -> prov.label
+            else -> csTitles.firstOrNull()?.let { "${prov.label} • $it" } ?: prov.label
         }
-        val title = when (preset) {
-            1 -> "Top Rated"
-            2 -> "Newest"
-            else -> defaultTitle
+        val title = if (csTitles.isNotEmpty() && preset != null) {
+            csTitles.getOrNull(preset)?.let { "${prov.label} • $it" } ?: defaultTitle
+        } else {
+            when (preset) {
+                1 -> "Top Rated"
+                2 -> "Newest"
+                else -> defaultTitle
+            }
         }
         NetworkModule.lastFailure = null
         return try {
             val found = prov.homepage(tabId, safePage)
-            val items = when (preset) {
-                1 -> found.sortedByDescending { it.rating?.toDoubleOrNull() ?: -1.0 }
-                2 -> found.sortedByDescending { it.year }
-                else -> found
+            val items = if (csTitles.isNotEmpty()) {
+                found
+            } else {
+                when (preset) {
+                    1 -> found.sortedByDescending { it.rating?.toDoubleOrNull() ?: -1.0 }
+                    2 -> found.sortedByDescending { it.year }
+                    else -> found
+                }
             }.map { it.toCard() }
             val err = if (items.isEmpty()) withReason("No titles returned from ${prov.label}.") else null
             NativeHomeResponse(
@@ -565,7 +579,10 @@ object KotlinBackend {
             sources = sources,
             csRepos = csRepos,
             csPlugins = csPlugins,
-            browsePresets = listOf("Trending", "Top Rated", "Newest")
+            browsePresets = (resolveProvider(lastHomeProvider) as? CloudStreamProviderAdapter)
+                ?.mainPageTitles()
+                ?.takeIf { it.isNotEmpty() }
+                ?: listOf("Trending", "Top Rated", "Newest")
         )
     }
 

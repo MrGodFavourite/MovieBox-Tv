@@ -200,5 +200,3 @@ object CloudStreamHttpClient {
         return execute(rb.build(), allowRedirects, timeout)
     }
 }
-
-val app: CloudStreamHttpClient = CloudStreamHttpClient

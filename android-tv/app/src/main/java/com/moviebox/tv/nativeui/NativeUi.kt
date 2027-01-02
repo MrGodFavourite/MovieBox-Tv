@@ -1151,13 +1151,9 @@ class NativeUi(
                 popup = Popup("Select Source", false, rows, emptyList(), currentIdx, emptyList(), 0)
             )
         }
-        if (state.providers.size > 1) {
-            show(state.providers)
-        } else {
-            io.execute {
-                val fresh = NativeBridge.providers()
-                handler.post { show(fresh) }
-            }
+        io.execute {
+            val fresh = NativeBridge.providers()
+            handler.post { show(fresh) }
         }
     }
 
@@ -1179,16 +1175,43 @@ class NativeUi(
         state = state.copy(popup = Popup("Help", true, emptyList(), lines, 0, emptyList(), 0))
     }
 
+    fun onCloudStreamUpdated(reopenExtensions: Boolean = false) {
+        if (io.isShutdown) return
+        io.execute {
+            val cfg = NativeBridge.settingsGet()
+            val providers = NativeBridge.providers()
+            handler.post {
+                settingsData = cfg
+                settingsTick++
+                state = state.copy(providers = providers)
+                if (reopenExtensions) {
+                    val rows = buildExtensionRows(cfg)
+                    popupMode = PopupMode.EXTENSIONS
+                    popupScroll = 0
+                    state = state.copy(
+                        providers = providers,
+                        popup = Popup("CloudStream Extensions", false, rows, emptyList(), 0, emptyList(), 0)
+                    )
+                }
+            }
+        }
+    }
+
     private fun installCloudStreamUrl(url: String) {
         state = state.copy(message = "Adding CloudStream repository\u2026")
         io.execute {
             val res = NativeBridge.settingsAction("add_cs_repo", url)
+            val cfg = NativeBridge.settingsGet()
             val providers = NativeBridge.providers()
             handler.post {
+                settingsData = cfg
+                settingsTick++
+                val msg = res.message.ifBlank { res.error }
                 state = state.copy(
                     providers = providers,
-                    message = res.message.ifBlank { res.error }
+                    message = msg
                 )
+                clearBannerMessageSoon(msg, 4000L)
                 if (popupMode == PopupMode.EXTENSIONS) openExtensionsPopup()
             }
         }
@@ -1428,11 +1451,13 @@ class NativeUi(
                     handler.post {
                         settingsData = updated
                         val rows = buildExtensionRows(updated)
+                        val msg = res.message.ifBlank { res.error }
                         state = state.copy(
                             providers = providers,
-                            message = res.message.ifBlank { res.error },
+                            message = msg,
                             popup = Popup("CloudStream Extensions", false, rows, emptyList(), idx.coerceAtMost(rows.lastIndex), emptyList(), 0)
                         )
+                        clearBannerMessageSoon(msg, 4000L)
                     }
                 }
             }
@@ -1482,7 +1507,7 @@ class NativeUi(
         val currentProvIdx = state.providers.indexOfFirst { it.equals(state.provider, ignoreCase = true) }.coerceAtLeast(0)
         closeSettings()
         menu = MenuCursor(area = area, tab = currentProvIdx)
-        if (state.providers.size <= 1 && !io.isShutdown) {
+        if (!io.isShutdown) {
             io.execute {
                 val fresh = NativeBridge.providers()
                 if (fresh.isNotEmpty()) {

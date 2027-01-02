@@ -31,3 +31,5 @@ abstract class Plugin {
         ExtractorRegistry.register(extractor)
     }
 }
+
+abstract class BasePlugin : Plugin()

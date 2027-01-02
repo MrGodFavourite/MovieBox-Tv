@@ -204,6 +204,35 @@ interface LoadResponse {
     var backgroundPosterUrl: String?
     var contentRating: String?
     var uniqueUrl: String
+
+    companion object {
+        fun LoadResponse.addTrailer(url: String?, referer: String? = null, addRaw: Boolean = false) {
+            if (!url.isNullOrBlank()) {
+                trailers.add(TrailerData(url, referer, addRaw))
+            }
+        }
+
+        fun LoadResponse.addActors(actorsList: List<String>?) {
+            if (actorsList.isNullOrEmpty()) return
+            actors = actorsList.map { ActorData(Actor(it)) }
+        }
+
+        fun LoadResponse.addImdbId(id: String?) {
+            if (!id.isNullOrBlank()) syncData["imdb"] = id
+        }
+
+        fun LoadResponse.addTmdbId(id: String?) {
+            if (!id.isNullOrBlank()) syncData["tmdb"] = id
+        }
+
+        fun LoadResponse.addMalId(id: Int?) {
+            if (id != null) syncData["mal"] = id.toString()
+        }
+
+        fun LoadResponse.addAniListId(id: Int?) {
+            if (id != null) syncData["anilist"] = id.toString()
+        }
+    }
 }
 
 data class MovieLoadResponse(

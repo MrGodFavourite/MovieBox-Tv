@@ -232,18 +232,44 @@ class CloudStreamManager(
     fun parseRepoManifest(jsonText: String, fallbackUrl: String): Triple<String, String, List<String>> =
         Companion.parseRepoManifest(jsonText, fallbackUrl)
 
+    private fun candidateUrls(url: String): List<String> {
+        val mirror = rawGithubToJsDelivr(url)
+        return if (mirror != null && mirror != url) listOf(url, mirror) else listOf(url)
+    }
+
+    private fun rawGithubToJsDelivr(url: String): String? {
+        val prefix = "https://raw.githubusercontent.com/"
+        if (!url.startsWith(prefix, ignoreCase = true)) return null
+        val rest = url.substring(prefix.length)
+        val parts = rest.split('/', limit = 4)
+        if (parts.size < 4) return null
+        val owner = parts[0]
+        val repo = parts[1]
+        val branch = parts[2]
+        val path = parts[3]
+        if (owner.isBlank() || repo.isBlank() || branch.isBlank() || path.isBlank()) return null
+        return "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+    }
+
     private fun fetchText(url: String): String {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", NetworkModule.CHROME_UA)
-            .header("Accept", "application/json, text/plain, */*")
-            .build()
-        NetworkModule.sharedClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code} fetching $url")
-            }
-            return resp.body?.string().orEmpty()
+        var lastErr: Throwable? = null
+        for (candidate in candidateUrls(url)) {
+            val req = Request.Builder()
+                .url(candidate)
+                .header("User-Agent", NetworkModule.CHROME_UA)
+                .header("Accept", "application/json, text/plain, */*")
+                .build()
+            val text = runCatching {
+                NetworkModule.sharedClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("HTTP ${resp.code} fetching $candidate")
+                    }
+                    resp.body?.string().orEmpty()
+                }
+            }.onFailure { lastErr = it }.getOrNull()
+            if (text != null) return text
         }
+        throw (lastErr ?: IllegalStateException("Could not fetch $url"))
     }
 
     /**
@@ -365,15 +391,25 @@ class CloudStreamManager(
         val tmpFile = File(pluginsDir, "$safeFile.tmp")
 
         val downloadErr = runCatching {
-            val req = Request.Builder()
-                .url(target.url)
-                .header("User-Agent", NetworkModule.CHROME_UA)
-                .build()
-            NetworkModule.sharedClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                val bytes = resp.body?.bytes() ?: throw IllegalStateException("Empty plugin download")
-                tmpFile.writeBytes(bytes)
+            var downloadedBytes: ByteArray? = null
+            var lastDlErr: Throwable? = null
+            for (candidate in candidateUrls(target.url)) {
+                val req = Request.Builder()
+                    .url(candidate)
+                    .header("User-Agent", NetworkModule.CHROME_UA)
+                    .build()
+                val bytes = runCatching {
+                    NetworkModule.sharedClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                        resp.body?.bytes() ?: throw IllegalStateException("Empty plugin download")
+                    }
+                }.onFailure { lastDlErr = it }.getOrNull()
+                if (bytes != null) {
+                    downloadedBytes = bytes
+                    break
+                }
             }
+            tmpFile.writeBytes(downloadedBytes ?: throw (lastDlErr ?: IllegalStateException("Download failed")))
             // Validate ZIP structure contains classes.dex
             ZipFile(tmpFile).use { zip ->
                 val hasDex = zip.getEntry("classes.dex") != null
@@ -396,16 +432,16 @@ class CloudStreamManager(
         }
 
         val loadResult = synchronized(lock) {
+            val candidate = target.copy(installed = true, enabled = true, localFile = destFile.absolutePath)
+            val res = loadSinglePluginLocked(candidate)
             val list = loadPlugins()
             val updated = list.map { p ->
                 if (p.internalName.equals(target.internalName, ignoreCase = true)) {
-                    p.copy(installed = true, enabled = true, localFile = destFile.absolutePath)
+                    p.copy(installed = true, enabled = res.first, localFile = destFile.absolutePath)
                 } else p
             }
             savePluginsLocked(updated)
-            loadSinglePluginLocked(
-                target.copy(installed = true, enabled = true, localFile = destFile.absolutePath)
-            )
+            res
         }
 
         return if (loadResult.first) {
@@ -428,21 +464,33 @@ class CloudStreamManager(
         }
 
         val newEnabled = !current.enabled
-        synchronized(lock) {
+        val loadErr: String? = synchronized(lock) {
             val list = loadPlugins()
-            val updated = list.map { p ->
-                if (p.internalName.equals(current.internalName, ignoreCase = true)) {
-                    p.copy(enabled = newEnabled)
-                } else p
-            }
-            savePluginsLocked(updated)
             if (newEnabled) {
-                loadSinglePluginLocked(current.copy(enabled = true))
+                val res = loadSinglePluginLocked(current.copy(enabled = true))
+                val updated = list.map { p ->
+                    if (p.internalName.equals(current.internalName, ignoreCase = true)) {
+                        p.copy(enabled = res.first)
+                    } else p
+                }
+                savePluginsLocked(updated)
+                if (res.first) null else res.second
             } else {
                 unloadPluginLocked(current.internalName)
+                val updated = list.map { p ->
+                    if (p.internalName.equals(current.internalName, ignoreCase = true)) {
+                        p.copy(enabled = false)
+                    } else p
+                }
+                savePluginsLocked(updated)
+                null
             }
         }
-        return true to "${current.name}: ${if (newEnabled) "Enabled" else "Disabled"}"
+        return if (loadErr != null) {
+            false to "Failed to enable ${current.name}: $loadErr"
+        } else {
+            true to "${current.name}: ${if (newEnabled) "Enabled" else "Disabled"}"
+        }
     }
 
     fun removePlugin(internalName: String): Pair<Boolean, String> {

@@ -30,6 +30,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.HorizontalScrollView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -58,7 +59,8 @@ class DialogManager(
     private val onCheckUpdates: () -> Unit,
     private val onRunSelfTest: () -> Unit,
     private val onExportDiagnostics: () -> Unit,
-    private val onExitApp: () -> Unit
+    private val onExitApp: () -> Unit,
+    private val onCloudStreamUpdated: (Boolean) -> Unit = {}
 ) {
     private var menuDialog: Dialog? = null
     private var tvInputDialog: Dialog? = null
@@ -201,8 +203,19 @@ class DialogManager(
             )
         }
         refreshProviderPills()
+        val providerScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                providerBar,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
         outer.addView(
-            providerBar,
+            providerScroll,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -954,6 +967,7 @@ class DialogManager(
             textSize = 14f
             setPadding(0, dp(10), 0, dp(12))
         }
+        var addedAny = false
         val server = CloudStreamWebServer { rawUrl ->
             val safeUrl = rawUrl.trim()
             if (safeUrl.isEmpty() || safeUrl.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) {
@@ -963,9 +977,11 @@ class DialogManager(
             activity.runOnUiThread { statusTv.text = "Fetching: $safeUrl" }
             val res = com.moviebox.tv.nativeui.NativeBridge.settingsAction("add_cs_repo", safeUrl)
             val msg = if (res.ok) res.message.ifBlank { "Repository added." } else (res.error ?: "Failed to add repository.")
+            if (res.ok) addedAny = true
             activity.runOnUiThread {
                 statusTv.text = msg
                 Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                if (res.ok) onCloudStreamUpdated(false)
             }
             res.ok to msg
         }
@@ -1015,6 +1031,7 @@ class DialogManager(
         dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.setOnDismissListener {
             server.stop()
+            onCloudStreamUpdated(addedAny)
         }
         dlg.show()
         closeBtn.requestFocus()

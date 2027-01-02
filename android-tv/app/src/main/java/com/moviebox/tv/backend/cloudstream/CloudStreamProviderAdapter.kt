@@ -19,6 +19,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.moviebox.tv.backend.BackendProvider
 import com.moviebox.tv.backend.MetadataParser
+import com.moviebox.tv.backend.NetworkModule
 import com.moviebox.tv.backend.ProviderCatalogItem
 import com.moviebox.tv.backend.ProviderDetails
 import com.moviebox.tv.backend.ProviderSeason
@@ -71,26 +72,57 @@ class CloudStreamProviderAdapter(
         )
     }
 
+    fun mainPageTitles(): List<String> = api.mainPage.mapNotNull { it.name.trim().takeIf { n -> n.isNotEmpty() } }
+
     override fun homepage(tabId: String, page: Int): List<ProviderCatalogItem> {
         val safePage = page.coerceAtLeast(1)
         return runBlocking(Dispatchers.IO) {
-            val resp = if (api.mainPage.isNotEmpty()) {
-                val idx = tabId.removePrefix("cs_tab:").toIntOrNull() ?: 0
-                val mp = api.mainPage.getOrElse(idx) { api.mainPage.first() }
-                api.getMainPage(safePage, MainPageRequest(mp.name, mp.data, mp.horizontalImages))
-            } else if (api.hasMainPage) {
-                api.getMainPage(safePage, MainPageRequest("", "", false))
-            } else {
-                null
-            }
+            val requestedIdx = when {
+                tabId.startsWith("cs_tab:") -> tabId.removePrefix("cs_tab:").toIntOrNull()
+                tabId.startsWith("preset:") -> tabId.removePrefix("preset:").toIntOrNull()
+                else -> null
+            } ?: 0
+
             val seen = HashSet<String>()
             val out = mutableListOf<ProviderCatalogItem>()
-            resp?.items?.forEach { list ->
-                list.list.forEach { sr ->
-                    if (sr.url.isNotBlank() && seen.add(sr.url)) {
-                        out.add(sr.toCatalogItem())
+            var lastErr: Throwable? = null
+
+            if (api.mainPage.isNotEmpty()) {
+                val primaryIdx = requestedIdx.coerceIn(0, api.mainPage.lastIndex)
+                val indicesToTry = if (safePage == 1) {
+                    (listOf(primaryIdx) + api.mainPage.indices.filter { it != primaryIdx }).take(3)
+                } else {
+                    listOf(primaryIdx)
+                }
+                for (idx in indicesToTry) {
+                    val mp = api.mainPage[idx]
+                    val resp = runCatching {
+                        api.getMainPage(safePage, MainPageRequest(mp.name, mp.data, mp.horizontalImages))
+                    }.onFailure { lastErr = it }.getOrNull()
+                    resp?.items?.forEach { list ->
+                        list.list.forEach { sr ->
+                            if (sr.url.isNotBlank() && seen.add(sr.url)) {
+                                out.add(sr.toCatalogItem())
+                            }
+                        }
+                    }
+                    if (out.isNotEmpty()) break
+                }
+            } else if (api.hasMainPage) {
+                val resp = runCatching {
+                    api.getMainPage(safePage, MainPageRequest("", "", false))
+                }.onFailure { lastErr = it }.getOrNull()
+                resp?.items?.forEach { list ->
+                    list.list.forEach { sr ->
+                        if (sr.url.isNotBlank() && seen.add(sr.url)) {
+                            out.add(sr.toCatalogItem())
+                        }
                     }
                 }
+            }
+
+            if (out.isEmpty() && lastErr != null && NetworkModule.lastFailure == null) {
+                NetworkModule.lastFailure = lastErr?.message ?: lastErr?.javaClass?.simpleName
             }
             out
         }
@@ -101,14 +133,29 @@ class CloudStreamProviderAdapter(
         if (q.isEmpty()) return emptyList()
         val safePage = page.coerceAtLeast(1)
         return runBlocking(Dispatchers.IO) {
-            val list = runCatching { api.search(q, safePage)?.items }.getOrNull()
-                ?: if (safePage == 1) runCatching { api.search(q) }.getOrNull().orEmpty() else emptyList()
+            var lastErr: Throwable? = null
+            var list = runCatching { api.search(q, safePage)?.items }
+                .onFailure { lastErr = it }
+                .getOrNull()
+            if (list.isNullOrEmpty() && safePage == 1) {
+                list = runCatching { api.search(q) }
+                    .onFailure { lastErr = it }
+                    .getOrNull()
+            }
+            if (list.isNullOrEmpty() && safePage == 1) {
+                list = runCatching { api.quickSearch(q) }
+                    .onFailure { lastErr = it }
+                    .getOrNull()
+            }
             val seen = HashSet<String>()
             val out = mutableListOf<ProviderCatalogItem>()
-            for (sr in list) {
+            for (sr in list.orEmpty()) {
                 if (sr.url.isNotBlank() && seen.add(sr.url)) {
                     out.add(sr.toCatalogItem())
                 }
+            }
+            if (out.isEmpty() && lastErr != null && NetworkModule.lastFailure == null) {
+                NetworkModule.lastFailure = lastErr?.message ?: lastErr?.javaClass?.simpleName
             }
             out
         }

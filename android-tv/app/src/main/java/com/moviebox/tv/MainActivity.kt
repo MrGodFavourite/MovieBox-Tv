@@ -115,7 +115,10 @@ class MainActivity : ComponentActivity() {
             onCheckUpdates = { updater.checkForUpdates(manual = true) },
             onRunSelfTest = ::runMovieBoxSelfTest,
             onExportDiagnostics = ::exportDiagnostics,
-            onExitApp = { finish() }
+            onExitApp = { finish() },
+            onCloudStreamUpdated = { reopen ->
+                if (::nativeUi.isInitialized) nativeUi.onCloudStreamUpdated(reopen)
+            }
         )
 
         nativeUi = NativeUi(

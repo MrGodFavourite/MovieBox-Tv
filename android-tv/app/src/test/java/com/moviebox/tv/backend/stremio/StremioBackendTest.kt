@@ -224,13 +224,19 @@ class StremioBackendTest {
         """.trimIndent()
 
         val subjectId = StremioSubjectId.encode("series", "kitsu:7442")
-        val meta = StremioParser.parseMetaResponse(metaJson, "series", "kitsu:7442", subjectId, "Kitsu")
+        val meta = StremioParser.parseMetaResponse(
+            jsonText = metaJson,
+            subjectId = subjectId,
+            providerLabel = "Kitsu",
+            fallbackType = "series",
+            fallbackMetaId = "kitsu:7442"
+        )
         assertNotNull(meta)
         meta!!
         assertEquals("Attack on Titan", meta.details.title)
         assertEquals("2013", meta.details.year)
         assertTrue(meta.details.series)
-        assertEquals(listOf(0, 1), meta.details.seasons.map { it.number })
+        assertEquals(listOf(1, 0), meta.details.seasons.map { it.number })
         assertEquals("kitsu:7442:ova:1", meta.videoIds[0 to 1])
         assertEquals("kitsu:7442:1", meta.videoIds[1 to 1])
         assertEquals("kitsu:7442:2", meta.videoIds[1 to 2])
@@ -283,7 +289,7 @@ class StremioBackendTest {
             addonName = "TestAddon",
             showTorrents = false,
             canOpenExternal = { false },
-            maxStreams = 60
+            maxPerAddon = 60
         )
         assertEquals(1, resDefault.streams.size)
         assertEquals(1, resDefault.hiddenTorrentCount)
@@ -300,7 +306,7 @@ class StremioBackendTest {
             addonName = "TestAddon",
             showTorrents = true,
             canOpenExternal = { true },
-            maxStreams = 60
+            maxPerAddon = 60
         )
         assertEquals(4, resAll.streams.size)
         assertEquals(0, resAll.hiddenTorrentCount)

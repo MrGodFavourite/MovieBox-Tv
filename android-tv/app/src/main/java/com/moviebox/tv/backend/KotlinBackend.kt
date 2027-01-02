@@ -8,9 +8,11 @@ import com.moviebox.tv.backend.providers.AniFamProvider
 import com.moviebox.tv.backend.providers.FourKHdHubProvider
 import com.moviebox.tv.backend.providers.MovieBoxProvider
 import com.moviebox.tv.backend.providers.MxPlayerProvider
+import com.moviebox.tv.backend.stremio.AddonsProvider
+import com.moviebox.tv.backend.stremio.ProgressiveStreamSession
 import com.moviebox.tv.backend.stremio.StremioAddonManager
-import com.moviebox.tv.backend.stremio.StremioProvider
 import com.moviebox.tv.backend.stremio.StremioUrl
+import com.moviebox.tv.backend.torrent.KotlinTorrentEngine
 import com.moviebox.tv.nativeui.Card
 import com.moviebox.tv.nativeui.Details
 import com.moviebox.tv.nativeui.Home
@@ -36,7 +38,9 @@ private data class DetailsSession(
     val season: Int,
     val episode: Int,
     val streams: List<ProviderStream>,
-    val subtitles: List<ProviderSubtitle>
+    val subtitles: List<ProviderSubtitle>,
+    val progressiveSession: ProgressiveStreamSession? = null,
+    val loadingMore: Boolean = false
 )
 
 /**
@@ -52,6 +56,8 @@ object KotlinBackend {
     private lateinit var movieBox: MovieBoxProvider
     private lateinit var builtInProviders: List<BackendProvider>
     private lateinit var stremio: StremioAddonManager
+    private lateinit var addonsProvider: AddonsProvider
+    private lateinit var appCacheDir: File
 
     private val proxy = LocalRelayProxy()
     private val downloader = BackendDownloadManager()
@@ -76,6 +82,7 @@ object KotlinBackend {
             val configDir = File(filesDir, "config").apply { mkdirs() }
             val dataDir = File(filesDir, "data").apply { mkdirs() }
             val cacheDir = File(appCtx.cacheDir, "moviebox").apply { mkdirs() }
+            appCacheDir = cacheDir
             val appDl = (appCtx.getExternalFilesDir("Download") ?: File(filesDir, "Download")).apply { mkdirs() }
             val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 ?.takeIf { it.canWrite() }?.absolutePath ?: appDl.absolutePath
@@ -91,9 +98,14 @@ object KotlinBackend {
                 MxPlayerProvider(),
                 AniFamProvider()
             )
-            // Cinemeta comes from a built-in snapshot; the other defaults are added in the background.
+            // Synchronously seed Cinemeta + default stream addons (zero network wait, matching Desktop).
             stremio = StremioAddonManager(configDir)
             stremio.seedDefaultAddons()
+            addonsProvider = AddonsProvider(
+                manager = stremio,
+                showTorrentsProvider = { store.loadConfig().showTorrentStreams },
+                canOpenExternal = ::canOpenExternal
+            )
             initialized = true
             true
         }
@@ -107,8 +119,7 @@ object KotlinBackend {
 
     private fun allProviders(): List<BackendProvider> {
         if (!initialized) return emptyList()
-        val showTorrents: () -> Boolean = { store.loadConfig().showTorrentStreams }
-        return builtInProviders + stremio.activeCatalogProviders(showTorrents, ::canOpenExternal)
+        return builtInProviders + addonsProvider
     }
 
     private fun resolveProvider(nameOrKey: String): BackendProvider {
@@ -119,11 +130,18 @@ object KotlinBackend {
 
         if (norm.isEmpty()) return movieBox
 
-        if (initialized && norm.startsWith("stremio:")) {
-            val addonId = nameOrKey.trim().substringAfter(':')
-            val addon = stremio.findAddonById(addonId)
-            if (addon != null) {
-                return UnavailableProvider(addon.manifest.name.ifBlank { addon.id })
+        // Route legacy per-addon history/favorite keys (e.g. `stremio:com.linvo.cinemeta`, `Cinemeta`, `Animxe`)
+        // to the unified Addons provider.
+        if (initialized) {
+            if (norm == "stremio" || norm.startsWith("stremio:") || norm == "cinemeta") {
+                return addonsProvider
+            }
+            if (stremio.listAddons().any {
+                    it.id.equals(norm, ignoreCase = true) ||
+                        it.manifest.name.equals(norm, ignoreCase = true)
+                }
+            ) {
+                return addonsProvider
             }
         }
         return UnavailableProvider(nameOrKey.trim())
@@ -150,6 +168,7 @@ object KotlinBackend {
         "fourkhdhub" -> cfg.fourkhdhubEnabled
         "mxplayer" -> cfg.mxplayerEnabled
         "anifam" -> cfg.anifamEnabled
+        AddonsProvider.KEY -> cfg.addonsEnabled
         else -> true
     }
 
@@ -233,7 +252,7 @@ object KotlinBackend {
         val favs = favoriteCards()
         val safePage = page.coerceAtLeast(1)
         val preset = tabId.removePrefix("preset:").takeIf { tabId.startsWith("preset:") }?.toIntOrNull()
-        val customPresets = (prov as? StremioProvider)?.browsePresets().orEmpty()
+        val customPresets = (prov as? AddonsProvider)?.browsePresets().orEmpty()
         val defaultTitle = when (prov.key) {
             "moviebox" -> "Trending Now"
             "fourkhdhub" -> "Latest on 4KHDHub"
@@ -416,15 +435,24 @@ object KotlinBackend {
                 id = session.subjectId,
                 provider = session.provider.label,
                 subtitles = uiSubs,
-                loadingMore = false
+                loadingMore = session.loadingMore
             )
         )
     }
 
-    private fun emptyStreamsError(prov: BackendProvider, fallbackMessage: String): String {
-        val hiddenTorrents = (prov as? StremioProvider)?.lastHiddenTorrentCount ?: 0
-        if (hiddenTorrents > 0) {
-            return "$hiddenTorrents torrent stream${if (hiddenTorrents == 1) "" else "s"} hidden. Enable Show Torrent Streams in Settings > Sources & Addons."
+    private fun emptyStreamsError(
+        prov: BackendProvider,
+        fallbackMessage: String,
+        diagnosticError: String? = null
+    ): String {
+        if (!diagnosticError.isNullOrBlank()) return diagnosticError
+        val addons = prov as? AddonsProvider
+        if (addons != null) {
+            if (!addons.lastDiagnosticError.isNullOrBlank()) return addons.lastDiagnosticError!!
+            val hiddenTorrents = addons.lastHiddenTorrentCount
+            if (hiddenTorrents > 0) {
+                return "$hiddenTorrents torrent stream${if (hiddenTorrents == 1) "" else "s"} hidden. Enable Show Torrent Streams in Settings > Sources & Addons."
+            }
         }
         return withReason(fallbackMessage)
     }
@@ -449,12 +477,34 @@ object KotlinBackend {
                     ?: 1
             } else 0
 
-            val (st, subs) = runCatching { prov.streams(d, resolvedSeason, resolvedEpisode) }
-                .onFailure { NetworkModule.lastFailure = it.message ?: it.javaClass.simpleName }
-                .getOrDefault(emptyList<ProviderStream>() to emptyList())
-            val session = DetailsSession(prov, subjectId, d, resolvedSeason, resolvedEpisode, st, subs)
+            synchronized(sessionLock) { lastSession?.progressiveSession?.cancel() }
+            val session: DetailsSession
+            val err: String?
+            if (prov is AddonsProvider) {
+                val prog = prov.startProgressiveStreams(d, resolvedSeason, resolvedEpisode)
+                val snap = prog.awaitInitialAndSnapshot(1_500L)
+                session = DetailsSession(
+                    provider = prov,
+                    subjectId = subjectId,
+                    details = d,
+                    season = resolvedSeason,
+                    episode = resolvedEpisode,
+                    streams = snap.streams,
+                    subtitles = snap.subtitles,
+                    progressiveSession = if (snap.loadingMore) prog else null,
+                    loadingMore = snap.loadingMore
+                )
+                err = if (!snap.loadingMore && snap.streams.isEmpty()) {
+                    emptyStreamsError(prov, "No playable streams found.", snap.diagnosticError)
+                } else null
+            } else {
+                val (st, subs) = runCatching { prov.streams(d, resolvedSeason, resolvedEpisode) }
+                    .onFailure { NetworkModule.lastFailure = it.message ?: it.javaClass.simpleName }
+                    .getOrDefault(emptyList<ProviderStream>() to emptyList())
+                session = DetailsSession(prov, subjectId, d, resolvedSeason, resolvedEpisode, st, subs)
+                err = if (st.isEmpty()) emptyStreamsError(prov, "No playable streams found.") else null
+            }
             synchronized(sessionLock) { lastSession = session }
-            val err = if (st.isEmpty()) emptyStreamsError(prov, "No playable streams found.") else null
             buildDetailsResponse(session, err)
         } catch (t: Throwable) {
             NativeDetailsResponse(error = t.message ?: "Could not load details.")
@@ -469,20 +519,68 @@ object KotlinBackend {
             ?: details.seasons.firstOrNull { it.number == season }?.episodes?.firstOrNull()
             ?: 1
         NetworkModule.lastFailure = null
-        val (st, subs) = runCatching { cur.provider.streams(details, season, ep) }
-            .onFailure { NetworkModule.lastFailure = it.message ?: it.javaClass.simpleName }
-            .getOrDefault(emptyList<ProviderStream>() to emptyList())
-        val updated = cur.copy(details = details, season = season, episode = ep, streams = st, subtitles = subs)
-        synchronized(sessionLock) { lastSession = updated }
+        synchronized(sessionLock) { lastSession?.progressiveSession?.cancel() }
         val epLabel = if (season == 0) "Specials E$ep" else "S${season}E${ep}"
-        val err = if (st.isEmpty()) emptyStreamsError(cur.provider, "No playable streams found for $epLabel.") else null
+
+        val updated: DetailsSession
+        val err: String?
+        if (cur.provider is AddonsProvider) {
+            val prog = cur.provider.startProgressiveStreams(details, season, ep)
+            val snap = prog.awaitInitialAndSnapshot(1_500L)
+            updated = cur.copy(
+                details = details,
+                season = season,
+                episode = ep,
+                streams = snap.streams,
+                subtitles = snap.subtitles,
+                progressiveSession = if (snap.loadingMore) prog else null,
+                loadingMore = snap.loadingMore
+            )
+            err = if (!snap.loadingMore && snap.streams.isEmpty()) {
+                emptyStreamsError(cur.provider, "No playable streams found for $epLabel.", snap.diagnosticError)
+            } else null
+        } else {
+            val (st, subs) = runCatching { cur.provider.streams(details, season, ep) }
+                .onFailure { NetworkModule.lastFailure = it.message ?: it.javaClass.simpleName }
+                .getOrDefault(emptyList<ProviderStream>() to emptyList())
+            updated = cur.copy(
+                details = details,
+                season = season,
+                episode = ep,
+                streams = st,
+                subtitles = subs,
+                progressiveSession = null,
+                loadingMore = false
+            )
+            err = if (st.isEmpty()) emptyStreamsError(cur.provider, "No playable streams found for $epLabel.") else null
+        }
+        synchronized(sessionLock) { lastSession = updated }
         return buildDetailsResponse(updated, err)
     }
 
     fun pollStreams(): NativeDetailsResponse {
         val cur = synchronized(sessionLock) { lastSession }
             ?: return NativeDetailsResponse(error = "No active title loaded.")
-        return buildDetailsResponse(cur)
+        val prog = cur.progressiveSession ?: return buildDetailsResponse(cur)
+        val snap = prog.snapshot()
+        val updated = cur.copy(
+            streams = snap.streams,
+            subtitles = snap.subtitles,
+            progressiveSession = if (snap.loadingMore) prog else null,
+            loadingMore = snap.loadingMore
+        )
+        synchronized(sessionLock) {
+            if (lastSession?.subjectId == cur.subjectId &&
+                lastSession?.season == cur.season &&
+                lastSession?.episode == cur.episode
+            ) {
+                lastSession = updated
+            }
+        }
+        val err = if (!snap.loadingMore && snap.streams.isEmpty()) {
+            emptyStreamsError(cur.provider, "No playable streams found.", snap.diagnosticError)
+        } else null
+        return buildDetailsResponse(updated, err)
     }
 
     fun switchLanguage(languageIndex: Int): NativeDetailsResponse {
@@ -512,13 +610,24 @@ object KotlinBackend {
         }
 
         val rawIsTorrent = resolved.isTorrent || resolved.url.startsWith("magnet:", true)
-        val torrServeUrl = if (rawIsTorrent) {
-            stremio.resolveTorrentStreamUrl(resolved.url, resolved.fileIdx)
+        val episodeHint = if (cur.details.series && cur.season > 0 && cur.episode > 0) {
+            cur.season to cur.episode
         } else null
-        val isTorrent = rawIsTorrent && torrServeUrl == null
-        val effectiveUrl = torrServeUrl ?: resolved.url
+        val localTorrentUrl = if (rawIsTorrent) {
+            stremio.resolveTorrentStreamUrl(resolved.url, resolved.fileIdx)
+                ?: runCatching {
+                    KotlinTorrentEngine.preparePlaybackUrl(
+                        magnetUri = resolved.url,
+                        fileIdx0Based = resolved.fileIdx,
+                        episodeHint = episodeHint,
+                        cacheDir = appCacheDir
+                    )
+                }.getOrNull()
+        } else null
+        val isTorrent = rawIsTorrent && localTorrentUrl == null
+        val effectiveUrl = localTorrentUrl ?: resolved.url
         val isExternal = resolved.isExternal
-        val playsDirect = cur.provider.key == "mxplayer" || isTorrent || isExternal || torrServeUrl != null
+        val playsDirect = cur.provider.key == "mxplayer" || isTorrent || isExternal || localTorrentUrl != null
         val hiddenType = resolved.streamType?.takeIf { !effectiveUrl.contains(".$it", true) }
         val needsProxy = !playsDirect && (resolved.headers.isNotEmpty() || hiddenType != null)
         val (finalUrl, finalHeaders) = if (needsProxy) {
@@ -641,7 +750,7 @@ object KotlinBackend {
 
     fun settingsGet(): NativeSettingsResponse {
         val cfg = store.loadConfig()
-        val sources = builtInProviders.map { p ->
+        val sources = allProviders().map { p ->
             NativeSourceEntry(p.label, p.key, isProviderEnabled(cfg, p))
         }
         val stremioAddons = stremio.listAddons().map { a ->
@@ -666,7 +775,7 @@ object KotlinBackend {
             sources = sources,
             stremioAddons = stremioAddons,
             browsePresets = when (val activeProv = resolveProvider(lastHomeProvider)) {
-                is StremioProvider -> activeProv.browsePresets().takeIf { it.isNotEmpty() }
+                is AddonsProvider -> activeProv.browsePresets().takeIf { it.isNotEmpty() }
                     ?: listOf("Trending", "Top Rated", "Newest")
                 else -> listOf("Trending", "Top Rated", "Newest")
             }
@@ -683,6 +792,7 @@ object KotlinBackend {
                     "fourkhdhub" -> cfg.fourkhdhubEnabled = !cfg.fourkhdhubEnabled
                     "mxplayer" -> cfg.mxplayerEnabled = !cfg.mxplayerEnabled
                     "anifam" -> cfg.anifamEnabled = !cfg.anifamEnabled
+                    AddonsProvider.KEY -> cfg.addonsEnabled = !cfg.addonsEnabled
                 }
                 store.saveConfig(cfg)
                 NativeActionResponse(ok = true, message = "Updated ${p.label}")
@@ -770,10 +880,13 @@ object KotlinBackend {
 
     fun stopPlayback() {
         proxy.stop()
+        KotlinTorrentEngine.pauseAllBackground()
     }
 
     fun shutdown() {
+        synchronized(sessionLock) { lastSession?.progressiveSession?.cancel() }
         proxy.stop()
+        KotlinTorrentEngine.shutdown()
         downloader.shutdown()
         if (initialized) {
             stremio.shutdown()

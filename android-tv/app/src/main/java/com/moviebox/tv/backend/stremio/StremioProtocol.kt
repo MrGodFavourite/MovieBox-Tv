@@ -198,7 +198,18 @@ data class InstalledStremioAddon(
 ) {
     val baseUrl: String
         get() = StremioUrl.transportBaseUrl(manifestUrl)
+
+    /** Core catalog/meta addon (Cinemeta) stays installed and enabled, matching Moviebox-Desktop. */
+    fun isCore(): Boolean =
+        id.equals("com.linvo.cinemeta", ignoreCase = true) ||
+            manifestUrl.contains("v3-cinemeta.strem.io", ignoreCase = true)
 }
+
+data class StremioCatalogPreset(
+    val label: String,
+    val addon: InstalledStremioAddon,
+    val catalog: StremioCatalog
+)
 
 data class StremioVideo(
     val id: String,
@@ -377,8 +388,16 @@ object StremioSubjectId {
     /** Returns (type, metaId) if valid, or null otherwise. Preserves colons inside metaId (e.g. `kitsu:12345`). */
     fun decode(subjectId: String): Pair<String, String>? {
         val trimmed = subjectId.trim()
-        if (!trimmed.startsWith(PREFIX, ignoreCase = true)) return null
-        val rest = trimmed.substring(PREFIX.length)
+        val rest = if (trimmed.startsWith(PREFIX, ignoreCase = true)) {
+            trimmed.substring(PREFIX.length)
+        } else {
+            // Also accept Moviebox-Desktop `<type>:<metaId>` format (e.g. `movie:tt1234567`).
+            val firstColon = trimmed.indexOf(':')
+            if (firstColon <= 0) return null
+            val maybeType = trimmed.substring(0, firstColon).trim().lowercase(Locale.US)
+            if (maybeType !in StremioParser.SUPPORTED_TYPES) return null
+            trimmed
+        }
         val colon = rest.indexOf(':')
         if (colon <= 0 || colon >= rest.lastIndex) return null
         val type = rest.substring(0, colon).trim().lowercase(Locale.US)
@@ -417,7 +436,17 @@ object StremioParser {
     private val SEEDERS_TEXT_RE = Regex("""(?i)(?:\bseed(?:er)?s?\b\s*[:=]?\s*(\d+)|(\d+)\s*\bseed(?:er)?s?\b|\bS\s*:\s*(\d+))""")
     private val SEASON_EP_SXXEXX = Regex("""(?i)(?:^|[^a-z0-9])s(\d{1,2})[\s._-]*e(\d{1,3})(?:$|[^a-z0-9])""")
     private val SEASON_EP_NXM = Regex("""(?i)(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?:$|[^a-z0-9])""")
+    private val SEASON_EP_WORDS = Regex("""(?i)\bseason[\s._-]*(\d{1,2})[\s._-]*(?:episode|ep)[\s._-]*(\d{1,3})\b""")
     private val MULTI_EP_PACK_RE = Regex("""(?i)(?:s\d{1,2}e\d{1,3}\s*[-–~]\s*e?\d{1,3}|complete|season\s*pack|\bs\d{1,2}\s*[-–]\s*s?\d{1,2}\b)""")
+    private val DTS_HD_RE = Regex("""(?i)\bdts[\s._-]*hd(?:[\s._-]*ma)?\b""")
+    private val EXPLICIT_RES_RE = Regex("""(?i)(?:^|[^0-9])(2160|1440|1080|720|576|480|360)p(?:$|[^a-z0-9])""")
+    private val GENERIC_4K_RE = Regex("""(?i)(?:^|[^a-z0-9])(?:4k|uhd)(?:$|[^a-z0-9])""")
+    private val GENERIC_FHD_RE = Regex("""(?i)(?:^|[^a-z0-9])fhd(?:$|[^a-z0-9])""")
+    private val GENERIC_HD_RE = Regex("""(?i)(?:^|[^a-z0-9])hd(?:$|[^a-z0-9])""")
+    private val GENERIC_SD_RE = Regex("""(?i)(?:^|[^a-z0-9])sd(?:$|[^a-z0-9])""")
+    private val LOW_QUALITY_RE = Regex("""(?i)(?:^|[^a-z0-9])(?:hdcam|camrip|cam|hdts|telesync|ts|telecine|tc|dvdscr|screener|scr|workprint|r5)(?:$|[^a-z0-9])""")
+    private val BLOCKED_PROXY_HEADERS = setOf("host", "content-length", "connection", "transfer-encoding", "accept-encoding")
+    private const val MAX_BINGE_GROUP_LEN = 1024
 
     fun isSeriesType(type: String): Boolean = when (type.trim().lowercase(Locale.US)) {
         "series", "anime", "show", "shows", "drama" -> true
@@ -1072,7 +1101,106 @@ object StremioParser {
             val e = m.groupValues[2].toIntOrNull()
             if (s != null && e != null && s >= 0 && e > 0) return s to e
         }
+        SEASON_EP_WORDS.find(text)?.let { m ->
+            val s = m.groupValues[1].toIntOrNull()
+            val e = m.groupValues[2].toIntOrNull()
+            if (s != null && e != null && s >= 0 && e > 0) return s to e
+        }
         return null
+    }
+
+    /**
+     * Ported from Moviebox-Desktop `adapter.rs`: resolves quality in strict source priority order
+     * (`filename` -> `folderName` -> `title` -> `description` -> `bingeGroup` -> `stream.name`),
+     * preferring explicit line counts (`1080p`) over generic `UHD`/`4K` and stripping `DTS-HD` so
+     * audio codecs are never misread as 720p `HD`.
+     */
+    fun parseResolutionPriority(vararg sources: String): Int {
+        var genericFallback = 0
+        for (raw in sources) {
+            if (raw.isBlank()) continue
+            val sanitized = DTS_HD_RE.replace(raw, " ")
+            EXPLICIT_RES_RE.find(sanitized)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { num ->
+                return num
+            }
+            if (genericFallback == 0) {
+                genericFallback = when {
+                    GENERIC_4K_RE.containsMatchIn(sanitized) -> 2160
+                    GENERIC_FHD_RE.containsMatchIn(sanitized) -> 1080
+                    GENERIC_HD_RE.containsMatchIn(sanitized) -> 720
+                    GENERIC_SD_RE.containsMatchIn(sanitized) -> 480
+                    else -> 0
+                }
+            }
+        }
+        return genericFallback
+    }
+
+    /** Detects CAM / HDCAM / TS / Telesync / Screener on token boundaries (Desktop `is_low_quality_source`). */
+    fun isLowQualitySource(text: String): Boolean =
+        text.isNotBlank() && LOW_QUALITY_RE.containsMatchIn(text)
+
+    /** Formats a concise server label (`AddonName · HostTag`) matching Desktop `detect_stream_host`. */
+    fun detectStreamHost(url: String, addonName: String, rawName: String): String {
+        val cleanAddon = addonName.trim()
+        val firstLine = rawName.lineSequence().firstOrNull()?.trim().orEmpty()
+        val host = runCatching { URI(url).host?.lowercase(Locale.US)?.removePrefix("www.") }.getOrNull().orEmpty()
+        val tag = when {
+            host.contains("pixeldrain") -> "PixelDrain"
+            host.contains("hubcloud") -> "HubCloud"
+            host.contains("hubdrive") -> "HubDrive"
+            host.contains("gdflix") -> "GDFlix"
+            host.contains("fsl") || host.contains("fastserver") -> "FSL"
+            host.contains("cloudflare") || host.contains("workers.dev") -> "CF"
+            host.contains("real-debrid") -> "RD"
+            host.contains("alldebrid") -> "AD"
+            host.contains("torbox") -> "TorBox"
+            host.contains("premiumize") -> "PM"
+            host.isNotBlank() -> host.substringBefore('.').replaceFirstChar { it.titlecase(Locale.US) }
+            else -> ""
+        }
+        if (firstLine.isNotEmpty() && !firstLine.equals(cleanAddon, ignoreCase = true)) {
+            return firstLine
+        }
+        return when {
+            cleanAddon.isNotEmpty() && tag.isNotEmpty() -> "$cleanAddon · $tag"
+            cleanAddon.isNotEmpty() -> cleanAddon
+            tag.isNotEmpty() -> tag
+            else -> "Stream"
+        }
+    }
+
+    /** Formats torrent server label (`AddonName · Torrent · N seeds`) matching Desktop `torrent.rs`. */
+    fun formatTorrentServerLabel(addonName: String, seeders: Int): String {
+        val cleanAddon = addonName.trim().ifEmpty { "Torrent" }
+        return if (seeders > 0) "$cleanAddon · Torrent · $seeders seeds" else "$cleanAddon · Torrent"
+    }
+
+    /**
+     * Builds the unified curated catalog preset list across all enabled catalog addons
+     * (matching Moviebox-Desktop `curated_catalog_presets`).
+     */
+    fun curatedCatalogPresets(addons: List<InstalledStremioAddon>): List<StremioCatalogPreset> {
+        val enabled = addons.filter { it.enabled && it.manifest.browsableCatalogs().isNotEmpty() }
+        if (enabled.isEmpty()) return emptyList()
+        // Core addon (Cinemeta) first, then user-installed catalog addons in install order.
+        val ordered = enabled.sortedByDescending { it.isCore() }
+        val out = mutableListOf<StremioCatalogPreset>()
+        val usedLabels = HashSet<String>()
+        for (addon in ordered) {
+            val cats = addon.manifest.browsableCatalogs()
+            val showAddonPrefix = !addon.isCore() && ordered.size > 1
+            for (cat in cats) {
+                val baseTitle = cat.displayTitle()
+                var label = if (showAddonPrefix) "${addon.manifest.name} • $baseTitle" else baseTitle
+                if (!usedLabels.add(label.lowercase(Locale.US))) {
+                    label = "${addon.manifest.name} • $baseTitle (${cat.id})"
+                    usedLabels.add(label.lowercase(Locale.US))
+                }
+                out.add(StremioCatalogPreset(label = label, addon = addon, catalog = cat))
+            }
+        }
+        return out
     }
 
     private fun isEpisodeMismatch(text: String, expectedSeason: Int, expectedEpisode: Int): Boolean {
@@ -1132,19 +1260,30 @@ object StremioParser {
             val rawDesc = obj.optNonEmptyString("description").orEmpty()
             val hints = obj.optJSONObject("behaviorHints")
             val hintFilename = hints?.optNonEmptyString("filename").orEmpty()
+            val hintFolderName = hints?.optNonEmptyString("folderName").orEmpty()
+            val hintBingeGroup = hints?.optNonEmptyString("bingeGroup")?.take(MAX_BINGE_GROUP_LEN).orEmpty()
             val hintVideoSize = hints?.optFlexibleLong("videoSize") ?: 0L
 
             val epCheckText = hintFilename.ifEmpty {
-                (rawTitle.ifEmpty { rawDesc }).lineSequence().firstOrNull()?.trim().orEmpty()
+                hintFolderName.ifEmpty {
+                    (rawTitle.ifEmpty { rawDesc }).lineSequence().firstOrNull()?.trim().orEmpty()
+                }
             }
             if (isEpisodeMismatch(epCheckText, season, episode)) {
                 continue
             }
 
-            val combinedMeta = listOf(rawName, rawTitle, rawDesc, hintFilename)
+            val combinedMeta = listOf(rawName, rawTitle, rawDesc, hintFilename, hintFolderName, hintBingeGroup)
                 .filter { it.isNotEmpty() }
                 .joinToString("\n")
             val badges = MetadataParser.parseBadges(combinedMeta)
+            val resolvedResolution = parseResolutionPriority(
+                hintFilename, hintFolderName, rawTitle, rawDesc, hintBingeGroup, rawName
+            ).takeIf { it > 0 } ?: badges.resolution
+            val resolvedSource = when {
+                isLowQualitySource(combinedMeta) && badges.source == null -> "CAM"
+                else -> badges.source
+            }
             val sizeBytes = if (hintVideoSize > 0L) hintVideoSize else MetadataParser.parseSizeBytes(combinedMeta)
             val seeders = parseSeeders(combinedMeta)
             val filename = epCheckText
@@ -1175,12 +1314,12 @@ object StremioParser {
                     streams.add(
                         ProviderStream(
                             url = magnet,
-                            server = serverLabel,
+                            server = formatTorrentServerLabel(addonName, seeders),
                             addon = addonName,
                             filename = filename,
-                            resolution = badges.resolution,
+                            resolution = resolvedResolution,
                             codec = badges.codec,
-                            source = badges.source ?: "Torrent",
+                            source = resolvedSource ?: "Torrent",
                             hdr = badges.hdr,
                             imax = badges.imax,
                             language = badges.language,
@@ -1202,7 +1341,7 @@ object StremioParser {
                     if (!seenUrls.add(directUrl)) continue
                     val headers = parseProxyHeaders(hints)
                     val streamType = detectStreamType(directUrl, combinedMeta)
-                    val sourceBadge = badges.source ?: when (streamType) {
+                    val sourceBadge = resolvedSource ?: when (streamType) {
                         "m3u8" -> "HLS"
                         "mpd" -> "DASH"
                         else -> null
@@ -1210,10 +1349,10 @@ object StremioParser {
                     streams.add(
                         ProviderStream(
                             url = directUrl,
-                            server = serverLabel,
+                            server = detectStreamHost(directUrl, addonName, rawName),
                             addon = addonName,
                             filename = filename,
-                            resolution = badges.resolution,
+                            resolution = resolvedResolution,
                             codec = badges.codec,
                             source = sourceBadge,
                             hdr = badges.hdr,
@@ -1242,12 +1381,12 @@ object StremioParser {
                     streams.add(
                         ProviderStream(
                             url = magnet,
-                            server = serverLabel,
+                            server = formatTorrentServerLabel(addonName, seeders),
                             addon = addonName,
                             filename = filename,
-                            resolution = badges.resolution,
+                            resolution = resolvedResolution,
                             codec = badges.codec,
-                            source = badges.source ?: "Torrent",
+                            source = resolvedSource ?: "Torrent",
                             hdr = badges.hdr,
                             imax = badges.imax,
                             language = badges.language,
@@ -1329,7 +1468,7 @@ object StremioParser {
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()?.trim().orEmpty()
-                if (k.isEmpty()) continue
+                if (k.isEmpty() || k.lowercase(Locale.US) in BLOCKED_PROXY_HEADERS) continue
                 val raw = obj.opt(k)
                 if (raw is JSONObject || raw is JSONArray || raw == null) continue
                 val v = raw.toString().trim()

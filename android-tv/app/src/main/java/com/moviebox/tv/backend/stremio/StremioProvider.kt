@@ -9,23 +9,23 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * [BackendProvider] backed by a catalog-bearing Stremio addon.
- * Key is `stremio:<addonId>` and each browsable catalog is exposed as a browse preset.
- * Multi-type addons (like Cinemeta with Movies + Series) interleave their primary catalogs
- * on Home and Search so Series are never hidden behind Movies.
- * Stream and subtitle queries fan out across all enabled Stremio addons.
+ * Unified "Addons" [BackendProvider] modeled on Moviebox-Desktop's `ProviderKind::Addons`.
+ *
+ * Exposes a single `"Addons"` source in Select Source rather than separate per-addon sources
+ * (`Cinemeta`, `Animxe`, etc.), aggregating catalogs, search, metadata, and progressive streams
+ * across all enabled Stremio addons.
  */
-class StremioProvider(
-    val addon: InstalledStremioAddon,
-    displayLabel: String,
+class AddonsProvider(
     private val manager: StremioAddonManager,
     private val showTorrentsProvider: () -> Boolean,
     private val canOpenExternal: (String) -> Boolean
 ) : BackendProvider {
 
     companion object {
-        private const val MAX_SEARCH_CATALOGS_PER_TYPE = 2
-        private const val MAX_SEARCH_CATALOGS_TOTAL = 6
+        const val LABEL = "Addons"
+        const val KEY = "addons"
+        private const val MAX_SEARCH_CATALOGS_PER_ADDON = 4
+        private const val MAX_SEARCH_CATALOGS_TOTAL = 8
 
         /** Interleaves multiple catalog result lists round-robin while deduplicating by item id. */
         fun interleaveCatalogLists(
@@ -50,25 +50,8 @@ class StremioProvider(
         }
     }
 
-    override val label: String = displayLabel
-    override val key: String = "stremio:${addon.id}"
-
-    private val browsableCatalogs: List<StremioCatalog> = addon.manifest.browsableCatalogs()
-    private val searchableCatalogs: List<StremioCatalog> = addon.manifest.searchableCatalogs()
-
-    /** One primary browsable catalog per distinct type (preferring `top`), preserving manifest order. */
-    private val primaryHomeCatalogs: List<StremioCatalog> = buildList {
-        val byType = LinkedHashMap<String, MutableList<StremioCatalog>>()
-        for (cat in browsableCatalogs) {
-            byType.getOrPut(cat.type.lowercase(Locale.US)) { mutableListOf() }.add(cat)
-        }
-        for (group in byType.values) {
-            val preferred = group.firstOrNull { it.id.equals("top", ignoreCase = true) } ?: group.first()
-            add(preferred)
-        }
-    }
-
-    private val hasAllHomePreset: Boolean = primaryHomeCatalogs.size > 1
+    override val label: String = LABEL
+    override val key: String = KEY
 
     /** Remembers page sizes per catalog so `skip` paging advances accurately. */
     private val pageSizeByCatalog = ConcurrentHashMap<String, Int>()
@@ -80,12 +63,37 @@ class StremioProvider(
     var lastHiddenTorrentCount: Int = 0
         private set
 
+    @Volatile
+    var lastDiagnosticError: String? = null
+        private set
+
+    private fun currentPresets(): List<StremioCatalogPreset> =
+        StremioParser.curatedCatalogPresets(manager.listAddons())
+
+    /** One primary browsable catalog per distinct type (preferring Cinemeta `top`), preserving order. */
+    private fun primaryHomePresets(presets: List<StremioCatalogPreset>): List<StremioCatalogPreset> {
+        val byType = LinkedHashMap<String, MutableList<StremioCatalogPreset>>()
+        for (p in presets) {
+            byType.getOrPut(p.catalog.type.lowercase(Locale.US)) { mutableListOf() }.add(p)
+        }
+        val out = mutableListOf<StremioCatalogPreset>()
+        for (group in byType.values) {
+            val preferred = group.firstOrNull { it.addon.isCore() && it.catalog.id.equals("top", true) }
+                ?: group.firstOrNull { it.catalog.id.equals("top", true) }
+                ?: group.first()
+            out.add(preferred)
+        }
+        return out
+    }
+
     fun browsePresets(): List<String> {
-        if (browsableCatalogs.isEmpty()) return emptyList()
-        val individual = browsableCatalogs.map { it.displayTitle() }
-        if (!hasAllHomePreset) return individual
-        val typesSummary = primaryHomeCatalogs
-            .map { StremioParser.displayTypeLabel(it.type) }
+        val presets = currentPresets()
+        if (presets.isEmpty()) return emptyList()
+        val primary = primaryHomePresets(presets)
+        val individual = presets.map { it.label }
+        if (primary.size <= 1) return individual
+        val typesSummary = primary
+            .map { StremioParser.displayTypeLabel(it.catalog.type) }
             .distinct()
             .take(3)
             .joinToString(" & ")
@@ -93,13 +101,14 @@ class StremioProvider(
     }
 
     private fun fetchSingleCatalog(
+        addon: InstalledStremioAddon,
         catalog: StremioCatalog,
         page: Int,
         search: String? = null,
         allowFallbackSearch: Boolean = false
     ): List<ProviderCatalogItem> {
         val safePage = page.coerceAtLeast(1)
-        val catKey = "${catalog.type}:${catalog.id}"
+        val catKey = "${addon.id}:${catalog.type}:${catalog.id}"
         val skip = if (safePage > 1) {
             val pageSize = if (search.isNullOrBlank()) (pageSizeByCatalog[catKey] ?: 20) else 20
             (safePage - 1) * pageSize
@@ -132,82 +141,76 @@ class StremioProvider(
 
     private fun rememberCatalogCards(items: List<ProviderCatalogItem>) {
         for (item in items) {
-            if (catalogCardFallback.size > 160) catalogCardFallback.clear()
+            if (catalogCardFallback.size > 200) catalogCardFallback.clear()
             catalogCardFallback[item.id] = item
         }
     }
 
     override fun homepage(tabId: String, page: Int): List<ProviderCatalogItem> {
-        if (browsableCatalogs.isEmpty()) return emptyList()
+        val presets = currentPresets()
+        if (presets.isEmpty()) return emptyList()
+        val primary = primaryHomePresets(presets)
+        val hasAllPreset = primary.size > 1
         val presetIdx = tabId.removePrefix("preset:")
             .takeIf { tabId.startsWith("preset:") }
             ?.toIntOrNull()
 
-        val useCombinedHome = hasAllHomePreset && (presetIdx == null || presetIdx == 0)
+        val useCombinedHome = hasAllPreset && (presetIdx == null || presetIdx == 0)
         if (useCombinedHome) {
             val lists = manager.fetchCatalogsParallel(
-                primaryHomeCatalogs.map { cat -> { fetchSingleCatalog(cat, page) } }
+                primary.map { p -> { fetchSingleCatalog(p.addon, p.catalog, page) } }
             )
             return interleaveCatalogLists(lists, limit = 100)
         }
 
         val catalogIdx = when {
             presetIdx == null -> 0
-            hasAllHomePreset -> presetIdx - 1
+            hasAllPreset -> presetIdx - 1
             else -> presetIdx
         }
-        val catalog = browsableCatalogs.getOrNull(catalogIdx) ?: browsableCatalogs.first()
-        return fetchSingleCatalog(catalog, page)
-    }
-
-    /**
-     * Selects the best search catalogs across distinct types:
-     * 1. Prioritizes dedicated search catalogs (`isRequired: true` for `search`), then `top`/search-named catalogs.
-     * 2. Falls back to `manifest.fallbackSearchCatalogs()` for addons that omit `extra: [{"name":"search"}]`.
-     * 3. Caps catalogs per type so multi-catalog addons don't stall search.
-     */
-    private fun selectSearchCatalogs(): Pair<List<StremioCatalog>, Boolean> {
-        val useFallback = searchableCatalogs.isEmpty()
-        val candidates = if (useFallback) addon.manifest.fallbackSearchCatalogs() else searchableCatalogs
-        if (candidates.isEmpty()) return emptyList<StremioCatalog>() to useFallback
-
-        val ranked = candidates.sortedWith(
-            compareByDescending<StremioCatalog> { it.isDedicatedSearch() }
-                .thenByDescending { it.id.contains("search", ignoreCase = true) }
-                .thenByDescending { it.id.equals("top", ignoreCase = true) }
-        )
-
-        val perTypeCount = HashMap<String, Int>()
-        val selected = mutableListOf<StremioCatalog>()
-        for (cat in ranked) {
-            val tKey = cat.type.lowercase(Locale.US)
-            val count = perTypeCount[tKey] ?: 0
-            if (count >= MAX_SEARCH_CATALOGS_PER_TYPE) continue
-            perTypeCount[tKey] = count + 1
-            selected.add(cat)
-            if (selected.size >= MAX_SEARCH_CATALOGS_TOTAL) break
-        }
-        return selected to useFallback
+        val chosen = presets.getOrNull(catalogIdx) ?: presets.first()
+        return fetchSingleCatalog(chosen.addon, chosen.catalog, page)
     }
 
     override fun search(query: String, page: Int): List<ProviderCatalogItem> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
-        val (targets, allowFallbackSearch) = selectSearchCatalogs()
-        if (targets.isEmpty()) return emptyList()
 
-        val lists = manager.fetchCatalogsParallel(
-            targets.map { cat ->
-                {
+        val enabled = manager.listAddons()
+            .filter { it.enabled && it.manifest.hasCatalogSource() }
+            .sortedByDescending { it.isCore() }
+        if (enabled.isEmpty()) return emptyList()
+
+        val tasks = mutableListOf<() -> List<ProviderCatalogItem>>()
+        for (addon in enabled) {
+            val searchable = addon.manifest.searchableCatalogs()
+            val useFallback = searchable.isEmpty()
+            val candidates = if (useFallback) addon.manifest.fallbackSearchCatalogs() else searchable
+            if (candidates.isEmpty()) continue
+
+            val ranked = candidates.sortedWith(
+                compareByDescending<StremioCatalog> { it.isDedicatedSearch() }
+                    .thenByDescending { it.id.contains("search", ignoreCase = true) }
+                    .thenByDescending { it.id.equals("top", ignoreCase = true) }
+            ).take(MAX_SEARCH_CATALOGS_PER_ADDON)
+
+            for (cat in ranked) {
+                if (tasks.size >= MAX_SEARCH_CATALOGS_TOTAL) break
+                tasks.add {
                     fetchSingleCatalog(
+                        addon = addon,
                         catalog = cat,
                         page = page,
                         search = trimmed,
-                        allowFallbackSearch = allowFallbackSearch
+                        allowFallbackSearch = useFallback
                     )
                 }
             }
-        )
+            if (tasks.size >= MAX_SEARCH_CATALOGS_TOTAL) break
+        }
+        if (tasks.isEmpty()) return emptyList()
+
+        val lists = manager.fetchCatalogsParallel(tasks)
         return interleaveCatalogLists(lists, limit = 100)
     }
 
@@ -215,7 +218,7 @@ class StremioProvider(
         val (type, metaId) = StremioSubjectId.decode(subjectId)
             ?: throw IllegalArgumentException("Invalid Stremio title id.")
         val meta = manager.resolveMeta(
-            primaryAddon = addon,
+            primaryAddon = null,
             type = type,
             metaId = metaId,
             subjectId = subjectId,
@@ -236,18 +239,10 @@ class StremioProvider(
         )
     }
 
-    override fun streams(
-        details: ProviderDetails,
-        season: Int,
-        episode: Int
-    ): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
-        val (type, metaId) = StremioSubjectId.decode(details.id)
-            ?: return emptyList<ProviderStream>() to emptyList()
-
-        // Prefer exact video.id from meta.videos; fall back to standard Stremio `metaId:season:episode`.
-        val videoId = if (details.series) {
-            val cached = manager.getCachedMeta(details.id)
-                ?: manager.resolveMeta(addon, type, metaId, details.id, label)
+    private fun resolveVideoId(details: ProviderDetails, type: String, metaId: String, season: Int, episode: Int): String {
+        val cached = manager.getCachedMeta(details.id)
+            ?: manager.resolveMeta(null, type, metaId, details.id, label)
+        return if (details.series) {
             val exactVideoId = cached?.videoIds?.get(season to episode)
             when {
                 exactVideoId != null -> exactVideoId
@@ -255,11 +250,22 @@ class StremioProvider(
                 else -> cached?.videoIds?.values?.firstOrNull() ?: metaId
             }
         } else {
-            (manager.getCachedMeta(details.id) ?: manager.resolveMeta(addon, type, metaId, details.id, label))
-                ?.videoIds?.get(0 to 0) ?: metaId
+            cached?.videoIds?.get(0 to 0) ?: metaId
         }
+    }
 
-        val aggregated = manager.fetchStreamsAndSubtitles(
+    /**
+     * Starts a non-blocking progressive stream fetch across all enabled stream & subtitle addons.
+     */
+    fun startProgressiveStreams(
+        details: ProviderDetails,
+        season: Int,
+        episode: Int
+    ): ProgressiveStreamSession {
+        val (type, metaId) = StremioSubjectId.decode(details.id)
+            ?: return ProgressiveStreamSession(emptyList(), 0)
+        val videoId = resolveVideoId(details, type, metaId, season, episode)
+        return manager.startProgressiveStreamFetch(
             type = type,
             videoId = videoId,
             showTorrents = showTorrentsProvider(),
@@ -267,7 +273,17 @@ class StremioProvider(
             season = if (details.series) season else 0,
             episode = if (details.series) episode else 0
         )
+    }
+
+    override fun streams(
+        details: ProviderDetails,
+        season: Int,
+        episode: Int
+    ): Pair<List<ProviderStream>, List<ProviderSubtitle>> {
+        val session = startProgressiveStreams(details, season, episode)
+        val aggregated = session.awaitAllAndSnapshot(37L)
         lastHiddenTorrentCount = aggregated.hiddenTorrentCount
+        lastDiagnosticError = aggregated.diagnosticError
         return aggregated.streams to aggregated.subtitles
     }
 }

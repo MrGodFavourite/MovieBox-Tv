@@ -14,6 +14,7 @@ data class BackendConfig(
     var fourkhdhubEnabled: Boolean = true,
     var mxplayerEnabled: Boolean = true,
     var anifamEnabled: Boolean = true,
+    var addonsEnabled: Boolean = true,
     var showTorrentStreams: Boolean = true
 )
 
@@ -80,6 +81,7 @@ class JsonStore(
             cfg.fourkhdhubEnabled = o.optBoolean("fourkhdhub_enabled", true)
             cfg.mxplayerEnabled = o.optBoolean("mxplayer_enabled", true)
             cfg.anifamEnabled = o.optBoolean("anifam_enabled", true)
+            cfg.addonsEnabled = o.optBoolean("addons_enabled", true)
             cfg.showTorrentStreams = o.optBoolean("show_torrent_streams", true)
         }
         cfg
@@ -95,6 +97,7 @@ class JsonStore(
             put("fourkhdhub_enabled", cfg.fourkhdhubEnabled)
             put("mxplayer_enabled", cfg.mxplayerEnabled)
             put("anifam_enabled", cfg.anifamEnabled)
+            put("addons_enabled", cfg.addonsEnabled)
             put("show_torrent_streams", cfg.showTorrentStreams)
         }
         writeAtomically(configFile, o.toString(2))

@@ -295,7 +295,7 @@ class StremioBackendTest {
             ProviderCatalogItem("stremio:series:tt3", "Cinemeta", "Series 1", "2024", true),
             ProviderCatalogItem("stremio:series:tt4", "Cinemeta", "Series 2", "2024", true)
         )
-        val interleaved = StremioProvider.interleaveCatalogLists(listOf(movies, series))
+        val interleaved = AddonsProvider.interleaveCatalogLists(listOf(movies, series))
         assertEquals(
             listOf("Movie 1", "Series 1", "Movie 2", "Series 2"),
             interleaved.map { it.title }
@@ -304,9 +304,10 @@ class StremioBackendTest {
         val tmp = Files.createTempDirectory("stremio_presets_test").toFile()
         try {
             val mgr = StremioAddonManager(tmp)
-            val providers = mgr.activeCatalogProviders({ true }, { true })
-            assertEquals(1, providers.size)
-            val presets = providers.first().browsePresets()
+            val provider = AddonsProvider(mgr, { true }, { true })
+            assertEquals("Addons", provider.label)
+            assertEquals("addons", provider.key)
+            val presets = provider.browsePresets()
             assertTrue(presets.first().startsWith("All ("))
             assertTrue(presets.first().contains("Movies"))
             assertTrue(presets.first().contains("Series"))
@@ -578,5 +579,76 @@ class StremioBackendTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun seedsDefaultStreamAddonsSynchronouslyAndProtectsCoreCinemeta() {
+        val tmp = Files.createTempDirectory("stremio_sync_seed_test").toFile()
+        try {
+            val mgr = StremioAddonManager(tmp)
+            mgr.seedDefaultAddons()
+            val list = mgr.listAddons()
+            // Cinemeta + 16 Desktop DEFAULT_ADDONS
+            assertEquals(1 + StremioAddonManager.DEFAULT_ADDONS.size, list.size)
+            assertTrue(list.first().isCore())
+
+            // Core Cinemeta cannot be disabled or removed
+            val (toggleOk, _) = mgr.toggleAddon(StremioAddonManager.CINEMETA_ID)
+            assertFalse(toggleOk)
+            val (removeOk, _) = mgr.removeAddon(StremioAddonManager.CINEMETA_ID)
+            assertFalse(removeOk)
+
+            // Deleting a default stream addon stays deleted on subsequent seedDefaultAddons()
+            val torrentio = list.first { it.manifest.name == "Torrentio" }
+            val (delOk, _) = mgr.removeAddon(torrentio.id)
+            assertTrue(delOk)
+            mgr.seedDefaultAddons()
+            assertTrue(mgr.listAddons().none { it.manifest.name == "Torrentio" })
+            mgr.shutdown()
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun desktopParityResolutionDtsHdGuardSeasonWordsAndBlockedHeaders() {
+        // Explicit 1080p in filename beats UHD in stream name, and DTS-HD is not misread as 720p HD.
+        assertEquals(1080, StremioParser.parseResolutionPriority("Movie.1080p.DTS-HD.MA.mkv", "", "4K UHD"))
+        assertEquals(0, StremioParser.parseResolutionPriority("Movie.DTS-HD.MA.5.1.mkv"))
+        assertEquals(2160, StremioParser.parseResolutionPriority("", "Movie.2160p.WEB-DL"))
+        assertEquals(2 to 5, StremioParser.parseSeasonEpisode("Season 2 Episode 5 - The Return"))
+        assertTrue(StremioParser.isLowQualitySource("Movie.2025.HDCAM.x264"))
+        assertFalse(StremioParser.isLowQualitySource("Movie.2025.1080p.WEB-DL"))
+        assertEquals("movie" to "tt0133093", StremioSubjectId.decode("movie:tt0133093"))
+
+        val json = """
+            {
+              "streams": [
+                {
+                  "name": "Addon",
+                  "title": "Movie.DTS-HD.MA.mkv",
+                  "url": "https://cdn.example.com/v.mp4",
+                  "behaviorHints": {
+                    "folderName": "Movie.2025.1080p.BluRay",
+                    "proxyHeaders": {
+                      "request": {
+                        "Host": "evil.example.com",
+                        "Content-Length": "999",
+                        "Referer": "https://ok.example.com/"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = StremioParser.parseStreamsResponse(json, "MyAddon", showTorrents = true)
+        assertEquals(1, parsed.streams.size)
+        val s = parsed.streams.first()
+        assertEquals(1080, s.resolution)
+        val hdrMap = s.headers.toMap()
+        assertEquals("https://ok.example.com/", hdrMap["Referer"])
+        assertNull(hdrMap["Host"])
+        assertNull(hdrMap["Content-Length"])
     }
 }

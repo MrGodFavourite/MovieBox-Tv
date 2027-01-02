@@ -16,7 +16,8 @@ object StorageMigration {
         "4khdhub",
         "mxplayer",
         "mx player",
-        "anifam"
+        "anifam",
+        "addons"
     )
 
     fun shouldKeepProvider(provider: String): Boolean {

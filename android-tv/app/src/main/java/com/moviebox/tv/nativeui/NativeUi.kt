@@ -726,6 +726,7 @@ class NativeUi(
                         state.copy(
                             details = shown.copy(
                                 streams = next.streams,
+                                subtitles = next.subtitles,
                                 loadingMore = next.loadingMore,
                                 error = next.error
                             )
@@ -1022,7 +1023,7 @@ class NativeUi(
             1 -> listOf(
                 SettingRow("Streaming Sources", "${cfg.sources.count { it.enabled }} Active", pick, "Turn built-in streaming providers on or off"),
                 SettingRow("Stremio Addons", "${cfg.stremioAddons.count { it.enabled }} Active • ${cfg.stremioAddons.size} Installed", pick, "Install, enable, refresh, or remove Stremio addons"),
-                SettingRow("Show Torrent Streams", "", SettingKind.TOGGLE, "Show magnet/torrent streams from Stremio addons (plays via TorrServe or external torrent app)", on = cfg.showTorrentStreams),
+                SettingRow("Show Torrent Streams", "", SettingKind.TOGGLE, "Show magnet/torrent streams from addons (streams directly via built-in Kotlin torrent engine or TorrServe)", on = cfg.showTorrentStreams),
                 SettingRow("Live TV", "Open", pick, "Go to Live TV"),
                 SettingRow("Run Self-Test", "Run", pick, "Check that MovieBox playback is working")
             )
@@ -1204,25 +1205,12 @@ class NativeUi(
     private fun openProviderPopup() {
         io.execute {
             val fresh = NativeBridge.providers().ifEmpty { listOf("MovieBox") }
-            val cfg = NativeBridge.settingsGet()
             handler.post {
-                settingsData = cfg
-                val builtInLabels = cfg.sources.mapTo(HashSet()) { it.label.lowercase(Locale.US) }
                 val currentIdx = fresh.indexOfFirst { it.equals(state.provider, ignoreCase = true) }.coerceAtLeast(0)
                 val rows = fresh.map { p ->
                     val isActive = p.equals(state.provider, ignoreCase = true)
-                    val isStremio = p.lowercase(Locale.US) !in builtInLabels
-                    val badge = when {
-                        isActive && isStremio -> "Active • Stremio"
-                        isActive -> "Active"
-                        isStremio -> "Stremio"
-                        else -> ""
-                    }
-                    PopupRow(p, badge)
-                } + PopupRow(
-                    "Manage Stremio Addons…",
-                    "${cfg.stremioAddons.count { it.enabled }} active • ${cfg.stremioAddons.size} total"
-                )
+                    PopupRow(p, if (isActive) "Active" else "")
+                }
                 popupMode = PopupMode.PROVIDER
                 popupScroll = 0
                 state = state.copy(
@@ -1475,11 +1463,6 @@ class NativeUi(
                 loadHome(state.provider, tabId = "preset:$idx")
             }
             PopupMode.PROVIDER -> {
-                if (idx == popup.rows.lastIndex && popup.rows.getOrNull(idx)?.label?.startsWith("Manage Stremio") == true) {
-                    closePopup()
-                    openAddonsPopup()
-                    return
-                }
                 val chosen = popup.rows.getOrNull(idx)?.label ?: return
                 closePopup()
                 home = home.copy(row = 0)
